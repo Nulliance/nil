@@ -1,0 +1,73 @@
+/* Menu: a small plate floating at the pointer, over everything. */
+
+.menu__scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+}
+
+.menu {
+  --rim: var(--rim-face);
+
+  position: fixed;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 180px;
+  max-width: calc(100vw - var(--space-4));
+  max-height: calc(100vh - var(--space-4));
+  padding: var(--space-1);
+  overflow-y: auto;
+  border-radius: var(--radius-md);
+  corner-shape: var(--corner);
+  background: var(--fill-panel);
+  box-shadow: var(--edge-panel), var(--lift-3);
+}
+
+.menu--flush {
+  padding: 0;
+  overflow: hidden;
+}
+
+.menu:focus-visible {
+  outline: 0;
+}
+
+.menu__item {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: var(--control-md);
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-sm);
+  corner-shape: var(--corner);
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--size-control);
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--quick) var(--ease);
+}
+
+.menu__item:hover,
+.menu__item:focus-visible {
+  background: rgb(var(--key) / 0.12);
+}
+
+.menu__item .icon {
+  flex: none;
+  color: var(--ink-2);
+}
+
+/* The quick reactions, across the top of a message's menu */
+.menu__quick {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  margin-bottom: var(--space-1);
+  padding-bottom: var(--space-1);
+  background: var(--fill-seam) bottom / 100% 2px no-repeat;
+}

@@ -1,0 +1,67 @@
+/* The emoji picker: search, kinds, then a grid. */
+
+.emoji {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: min(320px, 100%);
+}
+
+.emoji__kinds {
+  display: flex;
+  justify-content: space-between;
+}
+
+/* A search looks through every kind, so the kinds step back */
+.emoji__kinds.is-searching {
+  opacity: 0.4;
+  pointer-events: none;
+}
+
+.emoji__grid {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  align-content: start;
+  height: 216px;
+  overflow-y: auto;
+}
+
+.emoji__choice {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  height: var(--control-md);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  corner-shape: var(--corner);
+  background: transparent;
+  font-family: var(--font-emoji);
+  font-size: var(--size-emoji);
+  line-height: 1;
+  cursor: pointer;
+  transition: background var(--quick) var(--ease);
+}
+
+.emoji__kinds .emoji__choice,
+.menu__quick .emoji__choice {
+  width: var(--control-md);
+}
+
+.emoji__choice:hover,
+.emoji__choice:focus-visible {
+  background: rgb(var(--key) / 0.12);
+}
+
+.emoji__choice.is-chosen {
+  background: rgb(var(--key) / 0.2);
+}
+
+.emoji__none {
+  margin: 0;
+  padding: var(--space-2);
+  color: var(--ink-3);
+  font-size: var(--size-sm);
+}

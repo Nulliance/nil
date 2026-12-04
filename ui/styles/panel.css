@@ -1,0 +1,284 @@
+/*
+ * Panel: a hull plate that holds other things.
+ *
+ * Layers, bottom to top:
+ *   1. lift     keyline and the shadow the plate throws
+ *   2. face     panel fill, plus a faint sheen under the pointer if selectable
+ *   3. strip    light along the lower edge, rising into the face:
+ *               selected, working or fault
+ *   4. rim      1px lit border
+ *   5. spot     highlight that follows the pointer along the rim
+ *   6. content  head, body, and a footer below an engraved seam
+ *
+ * The padding is the inset that keeps corner controls concentric:
+ * panel radius = control radius + space-2.
+ */
+
+.panel {
+  --mx: 50%;
+  --my: 0px;
+  --rim: var(--rim-face);
+  --strip: var(--strip-face);
+  --sheen: 0;
+  --lit: 0;
+
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: var(--space-2);
+  border-radius: var(--radius-lg);
+  corner-shape: var(--corner);
+  background:
+    radial-gradient(240px circle at var(--mx) var(--my), rgb(var(--sheen-face) / var(--sheen)), transparent 70%),
+    radial-gradient(58% 64px at 50% 100%, rgb(var(--strip) / calc(var(--lit) * 0.13 * var(--strip-strength))), transparent),
+    var(--fill-panel);
+  box-shadow: var(--edge-panel), var(--lift-2);
+  transition:
+    --sheen var(--calm) var(--ease),
+    --lit var(--calm) var(--ease);
+}
+
+/* ---------- Rim and spot ---------- */
+
+.panel::before,
+.panel::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  padding: 1px;
+  border-radius: inherit;
+  corner-shape: inherit;
+  pointer-events: none;
+  -webkit-mask:
+    linear-gradient(var(--mask-solid) 0 0) content-box,
+    linear-gradient(var(--mask-solid) 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(var(--mask-solid) 0 0) content-box,
+    linear-gradient(var(--mask-solid) 0 0);
+  mask-composite: exclude;
+  transition: opacity var(--quick) var(--ease);
+}
+
+.panel::before {
+  background: var(--rim);
+}
+
+.panel::after {
+  background: radial-gradient(
+    120px circle at var(--mx) var(--my),
+    var(--spot-face-core),
+    var(--spot-face-fall) 40%,
+    transparent 72%
+  );
+  opacity: 0;
+}
+
+.panel:hover::after {
+  opacity: 1;
+}
+
+/* ---------- Strip ---------- */
+
+/* Runs along the straight part of the lower edge, between the corners */
+.panel__strip {
+  position: absolute;
+  right: var(--radius-lg);
+  bottom: 0;
+  left: var(--radius-lg);
+  height: 1px;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--calm) var(--ease);
+}
+
+.panel__strip::after {
+  content: "";
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(90deg, transparent, rgb(var(--strip)) 50%, transparent);
+}
+
+/* ---------- Content ---------- */
+
+.panel__head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding-left: var(--space-2);
+}
+
+.panel__titles {
+  flex: 1;
+  min-width: 0;
+  padding-top: var(--space-2);
+}
+
+.panel__title {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--size-md);
+  font-weight: var(--weight-medium);
+  letter-spacing: -0.006em;
+  line-height: 18px;
+}
+
+.panel__subtitle {
+  margin: 2px 0 0;
+  color: var(--ink-3);
+  font-size: var(--size-control-sm);
+  line-height: 16px;
+}
+
+.panel__actions {
+  display: flex;
+  flex: none;
+  gap: var(--space-1);
+}
+
+.panel__body {
+  flex: 1;
+  padding: var(--space-2);
+  color: var(--ink-2);
+  font-size: var(--size-control);
+  line-height: 20px;
+}
+
+.panel__body p {
+  margin: 0;
+}
+
+/* The seam is engraved: a dark cut with a lit lip under it */
+.panel__foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  padding-top: var(--space-2);
+  margin-top: var(--space-2);
+  background: var(--fill-seam) top / 100% 2px no-repeat;
+}
+
+/* ---------- Selectable ---------- */
+
+.panel.is-selectable {
+  cursor: pointer;
+  user-select: none;
+}
+
+.panel.is-selectable:is(:hover, :focus-visible),
+.panel.is-openable:is(:hover, :focus-within) {
+  --sheen: 0.045;
+}
+
+/* A preview of the light, unless a state has already lit the panel */
+.panel.is-selectable:not(.is-selected, .is-working, .is-fault):is(:hover, :focus-visible),
+.panel.is-openable:not(.is-waiting, .is-working, .is-fault):is(:hover, :focus-within) {
+  --lit: 0.45;
+}
+
+.panel.is-selectable:not(.is-selected, .is-working, .is-fault):is(:hover, :focus-visible) .panel__strip,
+.panel.is-openable:not(.is-waiting, .is-working, .is-fault):is(:hover, :focus-within) .panel__strip {
+  opacity: 0.45;
+}
+
+.panel.is-selectable:active {
+  background: var(--fill-raised-pressed);
+  box-shadow: var(--edge-cap-pressed);
+}
+
+/* ---------- Openable ---------- */
+
+/* The title is the control, stretched over the whole plate */
+.panel__open {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.panel__open::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-lg);
+  corner-shape: var(--corner);
+}
+
+.panel__open:focus-visible {
+  outline: 0;
+}
+
+.panel__open:focus-visible::after {
+  outline: 2px solid rgb(var(--key) / 0.85);
+  outline-offset: 2px;
+}
+
+/* Its other controls stay above that */
+.panel.is-openable :is(.panel__actions, .panel__foot) {
+  position: relative;
+  z-index: 1;
+}
+
+/* Chosen, or waiting for an answer: lit in the color of action */
+.panel.is-selected,
+.panel.is-waiting {
+  --rim: var(--rim-focus);
+  --lit: 1;
+}
+
+.panel.is-selected .panel__strip,
+.panel.is-waiting .panel__strip {
+  opacity: 1;
+}
+
+/* ---------- Working ---------- */
+
+.panel.is-working {
+  --rim: var(--rim-working);
+  --strip: var(--strip-working);
+  --lit: 0.85;
+}
+
+.panel.is-working .panel__strip {
+  opacity: 1;
+}
+
+/* A length of light travels the lower edge while the agent is busy */
+.panel.is-working .panel__strip::after {
+  width: 45%;
+  animation: light-sweep var(--sweep) var(--ease) infinite;
+}
+
+/* ---------- Fault ---------- */
+
+.panel.is-fault {
+  --rim: var(--rim-fault);
+  --strip: var(--fault);
+  --lit: 0.85;
+}
+
+.panel.is-fault .panel__strip {
+  opacity: 1;
+}
+
+.panel.is-fault .panel__title {
+  color: rgb(var(--fault));
+}
+
+.panel.is-fault::after {
+  opacity: 0;
+}
+
+/* Without motion, working shows as a steady lit edge */
+@media (prefers-reduced-motion: reduce) {
+  .panel.is-working .panel__strip::after {
+    width: 100%;
+  }
+}

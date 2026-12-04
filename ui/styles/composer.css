@@ -1,0 +1,289 @@
+/*
+ * Composer: the largest field. A bay cut into the hull, with the kit's light
+ * strip along its floor. Focus lights it; while the agent works, the light
+ * travels.
+ *
+ * Padding keeps corner controls concentric: bay radius = control radius + space-2.
+ */
+
+.composer {
+  --rim: var(--rim-well);
+  --tint: var(--key);
+  --lit: 0;
+
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  border-radius: var(--radius-lg);
+  corner-shape: var(--corner);
+  background:
+    radial-gradient(58% 70px at 50% 100%, rgb(var(--tint) / calc(var(--lit) * 0.13 * var(--strip-strength))), transparent),
+    var(--fill-field);
+  box-shadow: var(--edge-field), var(--lift-2);
+  container: composer / inline-size;
+  transition: --lit var(--calm) var(--ease);
+}
+
+.composer:focus-within {
+  --rim: var(--rim-focus);
+  --lit: 1;
+}
+
+.composer.is-working {
+  --rim: var(--rim-working);
+  --tint: var(--bounce);
+  --lit: 1;
+}
+
+.composer__strip {
+  position: absolute;
+  right: var(--radius-lg);
+  bottom: 0;
+  left: var(--radius-lg);
+  z-index: 1;
+  height: 1px;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--calm) var(--ease);
+}
+
+.composer__strip::after {
+  content: "";
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(90deg, transparent, rgb(var(--tint)) 50%, transparent);
+}
+
+.composer:focus-within .composer__strip,
+.composer.is-working .composer__strip {
+  opacity: 1;
+}
+
+.composer.is-working .composer__strip::after {
+  width: 45%;
+  animation: light-sweep var(--sweep) var(--ease) infinite;
+}
+
+.composer__files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.composer__files li {
+  min-width: 0;
+}
+
+.composer__grow {
+  display: grid;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.composer__grow::after {
+  content: attr(data-value) " ";
+  visibility: hidden;
+}
+
+.composer__grow::after,
+.composer__input {
+  grid-area: 1 / 1;
+  min-width: 0;
+  min-height: 44px;
+  padding: var(--space-2) var(--space-2);
+  font-family: var(--font-text);
+  font-size: var(--size-lg);
+  line-height: 22px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.composer__input {
+  width: 100%;
+  overflow: hidden;
+  resize: none;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  caret-color: rgb(var(--key));
+}
+
+/* The lit rim is the focus indicator for the bay */
+.composer__input:focus-visible {
+  outline: 0;
+}
+
+.composer__input::placeholder {
+  color: var(--ink-3);
+}
+
+.composer__bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.composer__hint {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-left: auto;
+  color: var(--ink-3);
+  font-size: var(--size-sm);
+  white-space: nowrap;
+}
+
+.composer__attach,
+.composer__emoji,
+.composer__send {
+  display: flex;
+  flex: none;
+}
+
+/* What the next message answers or changes */
+.composer__context {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3);
+  border-radius: var(--radius-sm);
+  corner-shape: var(--corner);
+  background:
+    linear-gradient(rgb(var(--key) / 0.7), rgb(var(--key) / 0.7)) left / 2px 100% no-repeat,
+    rgb(var(--key) / 0.07);
+}
+
+.composer__quoted {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.composer__line {
+  overflow: hidden;
+  color: var(--ink-3);
+  font-size: var(--size-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Names to call out, standing above the box */
+.composer__mentions {
+  --rim: var(--rim-face);
+
+  position: absolute;
+  bottom: calc(100% + var(--space-2));
+  left: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 200px;
+  padding: var(--space-1);
+  border-radius: var(--radius-md);
+  corner-shape: var(--corner);
+  background: var(--fill-panel);
+  box-shadow: var(--edge-panel), var(--lift-3);
+}
+
+.composer__mentions .menu__item.is-marked {
+  background: rgb(var(--key) / 0.16);
+}
+
+/* The reading beside the model shortens before its name does */
+.composer__bar .model-trigger {
+  flex: 0 1 auto;
+}
+
+.composer__detail {
+  flex: 0 100 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+  font-size: var(--size-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A narrow box drops the key hint first, then the reading beside the model */
+@container composer (max-width: 480px) {
+  .composer__hint {
+    width: 0;
+    overflow: hidden;
+    visibility: hidden;
+  }
+}
+
+@container composer (max-width: 340px) {
+  .composer__detail {
+    display: none;
+  }
+}
+
+/* ---------- Compact: one line, for messaging ---------- */
+
+.composer--compact {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: end;
+  row-gap: 0;
+}
+
+.composer--compact .composer__context {
+  grid-area: 1 / 1 / auto / -1;
+  margin-bottom: var(--space-1);
+}
+
+.composer--compact .composer__files {
+  grid-area: 2 / 1 / auto / -1;
+  margin-bottom: var(--space-1);
+}
+
+.composer--compact .composer__bar {
+  display: contents;
+}
+
+/* Attach, the line being written, emoji and send share one row */
+.composer--compact .composer__attach {
+  grid-area: 3 / 1;
+}
+
+.composer--compact .composer__grow {
+  grid-area: 3 / 2;
+}
+
+.composer--compact .composer__emoji {
+  grid-area: 3 / 3;
+}
+
+.composer--compact .composer__send {
+  grid-area: 3 / 4;
+}
+
+.composer--compact .composer__detail,
+.composer--compact .composer__hint {
+  display: none;
+}
+
+.composer--compact .composer__grow::after,
+.composer--compact .composer__input {
+  min-height: var(--control-md);
+  padding-block: 6px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer.is-working .composer__strip::after {
+    width: 100%;
+  }
+}

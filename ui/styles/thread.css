@@ -1,0 +1,202 @@
+/*
+ * Conversation: what the person said stands up as a plate; what the agent said
+ * lies on the hull; its activity and changes are bays you can look into.
+ */
+
+/* ---------- Said ---------- */
+
+.said {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-2);
+}
+
+.said__files {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+.said__text {
+  --rim: var(--rim-face);
+
+  position: relative;
+  max-width: 85%;
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-lg);
+  corner-shape: var(--corner);
+  background: var(--fill-raised);
+  box-shadow: var(--edge-cap), var(--lift-1);
+  font-size: var(--size-md);
+  line-height: 22px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- Reply ---------- */
+
+.reply__name {
+  display: flex;
+  gap: var(--space-2);
+  margin-bottom: var(--space-1);
+  color: var(--ink-3);
+  font-size: var(--size-control-sm);
+  font-weight: var(--weight-medium);
+}
+
+.reply p {
+  margin: 0;
+  font-size: var(--size-md);
+  line-height: 22px;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- Activity ---------- */
+
+.steps,
+.change {
+  --rim: var(--rim-well);
+
+  position: relative;
+  margin: 0;
+  overflow: hidden;
+  border-radius: var(--radius-md);
+  corner-shape: var(--corner);
+  background: var(--fill-field);
+  box-shadow: var(--edge-field);
+}
+
+.steps {
+  padding: var(--space-1);
+  list-style: none;
+}
+
+.step + .step {
+  background: var(--fill-seam) top / 100% 2px no-repeat;
+}
+
+.step__line {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) var(--icon-sm);
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: var(--control-md);
+  padding: var(--space-1) var(--space-3);
+  border: 0;
+  border-radius: var(--radius-sm);
+  corner-shape: var(--corner);
+  background: transparent;
+  font-size: var(--size-control);
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--quick) var(--ease);
+}
+
+.step__line:disabled {
+  color: var(--ink);
+  cursor: default;
+}
+
+.step__line:not(:disabled):hover {
+  background: rgb(var(--key) / 0.07);
+}
+
+.step__line:focus-visible {
+  outline-offset: -2px;
+}
+
+.step__detail {
+  overflow: hidden;
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+  font-size: var(--size-xs);
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.step__more {
+  display: flex;
+  color: var(--ink-3);
+}
+
+.step__more .icon {
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+  transition: transform var(--quick) var(--ease);
+}
+
+.step.is-open .step__more .icon {
+  transform: rotate(90deg);
+}
+
+.step__output {
+  margin: 0;
+  padding: var(--space-2) var(--space-3) var(--space-3);
+  overflow-x: auto;
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: var(--size-xs);
+  line-height: 18px;
+}
+
+/* ---------- Change ---------- */
+
+.change__file {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4);
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: var(--size-xs);
+}
+
+.change__file .icon {
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+}
+
+.change__lines {
+  padding: var(--space-2) 0;
+  overflow-x: auto;
+  background: var(--fill-seam) top / 100% 2px no-repeat;
+}
+
+.change__line {
+  display: flex;
+  gap: var(--space-3);
+  width: max-content;
+  min-width: 100%;
+  padding: 1px var(--space-4);
+  white-space: pre;
+}
+
+.change__line code,
+.change__sign {
+  font-family: var(--font-mono);
+  font-size: var(--size-xs);
+  line-height: 18px;
+}
+
+/* Red is reserved for faults, so old lines simply recede and new ones are lit */
+.change__line--removed {
+  color: var(--ink-3);
+}
+
+.change__line--removed code {
+  text-decoration: line-through;
+}
+
+.change__line--added {
+  background: rgb(var(--key) / 0.1);
+  color: var(--ink);
+}
+
+.change__line--added .change__sign {
+  color: rgb(var(--key));
+}

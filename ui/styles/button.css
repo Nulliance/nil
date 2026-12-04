@@ -1,0 +1,248 @@
+/*
+ * Button
+ *
+ * Layers, bottom to top:
+ *   1. cast     1px keyline and a tight contact shadow
+ *   2. face     tone fill, plus a faint sheen under the pointer
+ *   3. strip    light built into the lower edge; it brightens to answer you
+ *   4. rim      1px lit border, one per tone
+ *   5. spot     highlight that follows the pointer along the rim
+ *   6. content  icon and label
+ */
+
+/* Registered so that the light can fade instead of snapping */
+@property --sheen {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0;
+}
+
+@property --lit {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0;
+}
+
+.button {
+  --mx: 50%;
+  --my: 0px;
+  --face: var(--fill-raised);
+  --face-pressed: var(--fill-raised-pressed);
+  --rim: var(--rim-face);
+  --edge: var(--edge-cap);
+  --edge-pressed: var(--edge-cap-pressed);
+  --cast: var(--lift-1);
+  --sheen-peak: 0.03;
+  --sheen-color: var(--sheen-face);
+  --spot-core: var(--spot-face-core);
+  --spot-fall: var(--spot-face-fall);
+  --strip: var(--strip-face);
+  --lit: 0.4;
+
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  height: var(--control-md);
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-md);
+  corner-shape: var(--corner);
+  background:
+    radial-gradient(72px circle at var(--mx) var(--my), rgb(var(--sheen-color) / var(--sheen)), transparent 70%),
+    /* the strip, and the little light it throws up the face */
+    linear-gradient(90deg, transparent 16%, rgb(var(--strip) / calc(var(--lit) * var(--strip-strength))) 50%, transparent 84%)
+      bottom / 100% 1px no-repeat,
+    radial-gradient(52% 62% at 50% 100%, rgb(var(--strip) / calc(var(--lit) * 0.2 * var(--strip-strength))), transparent),
+    var(--face);
+  box-shadow: var(--edge), var(--cast);
+  color: var(--ink);
+  font-family: var(--font-text);
+  font-size: var(--size-control);
+  font-weight: var(--weight-medium);
+  letter-spacing: -0.003em;
+  line-height: 1;
+  white-space: nowrap;
+  user-select: none;
+  cursor: pointer;
+  transition:
+    --lit var(--calm) var(--ease),
+    --sheen var(--calm) var(--ease),
+    box-shadow var(--quick) var(--ease),
+    color var(--quick) var(--ease);
+}
+
+/* ---------- Rim and spot ---------- */
+
+.button::before,
+.button::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  padding: 1px;
+  border-radius: inherit;
+  corner-shape: inherit;
+  pointer-events: none;
+  /* Keep only the 1px padding ring: full box minus content box */
+  -webkit-mask:
+    linear-gradient(var(--mask-solid) 0 0) content-box,
+    linear-gradient(var(--mask-solid) 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(var(--mask-solid) 0 0) content-box,
+    linear-gradient(var(--mask-solid) 0 0);
+  mask-composite: exclude;
+  transition: opacity var(--quick) var(--ease);
+}
+
+.button::before {
+  background: var(--rim);
+}
+
+.button::after {
+  background: radial-gradient(
+    40px circle at var(--mx) var(--my),
+    var(--spot-core),
+    var(--spot-fall) 45%,
+    transparent 75%
+  );
+  opacity: 0;
+}
+
+/* ---------- Tones ---------- */
+
+/* Primary: the one action in the color of action */
+.button--primary {
+  --strip: var(--strip-key);
+  --lit: 0.6;
+  --face: var(--fill-key);
+  --face-pressed: var(--fill-key-pressed);
+  --rim: var(--rim-key);
+  --edge-pressed: var(--edge-key-pressed);
+  --sheen-peak: 0.07;
+  --sheen-color: var(--sheen-cap);
+  --spot-core: var(--spot-cap-core);
+  --spot-fall: var(--spot-cap-fall);
+
+  color: var(--ink-on-key);
+}
+
+/* Secondary is the base .button */
+
+/* Quiet: no surface at all until the pointer arrives */
+.button--quiet {
+  --face: transparent;
+  --edge: 0 0 transparent;
+  --cast: 0 0 transparent;
+  --lit: 0;
+
+  color: var(--ink-2);
+}
+
+.button--quiet::before {
+  opacity: 0;
+}
+
+.button--quiet:hover:not(:disabled) {
+  --face: var(--fill-raised);
+  --edge: var(--edge-cap);
+  --cast: var(--lift-1);
+
+  color: var(--ink);
+}
+
+.button--quiet:hover:not(:disabled)::before {
+  opacity: 1;
+}
+
+/* Working: interrupts the agent. Color stays in the rim and the icon */
+.button--working {
+  --rim: var(--rim-working);
+  --strip: var(--strip-working);
+  --lit: 0.6;
+}
+
+.button--working:not(:disabled) .icon {
+  color: rgb(var(--bounce));
+}
+
+/* ---------- States ---------- */
+
+.button:hover:not(:disabled),
+.button:focus-visible {
+  --lit: 0.85;
+}
+
+.button:hover:not(:disabled) {
+  --sheen: var(--sheen-peak);
+}
+
+.button:hover:not(:disabled)::after {
+  opacity: 1;
+}
+
+/* Pressing is immediate, releasing eases back. Nothing moves: the face sinks
+   and the strip comes fully on, so the control says it heard you */
+.button:active:not(:disabled) {
+  --face: var(--face-pressed);
+  --lit: 1;
+
+  box-shadow: var(--edge-pressed);
+  transition-duration: var(--snap);
+}
+
+.button:active:not(:disabled)::before {
+  opacity: 0.5;
+}
+
+/* Unavailable: any tone goes flat */
+.button:disabled {
+  --face: var(--fill-well);
+  --lit: 0;
+
+  background: var(--face);
+  box-shadow: var(--edge-well);
+  color: var(--ink-3);
+  cursor: default;
+}
+
+.button:disabled::before,
+.button:disabled::after {
+  opacity: 0;
+}
+
+/* ---------- Shapes and sizes ---------- */
+
+/* An icon carries its own space, so its side gets less padding */
+.button--with-icon {
+  padding-left: var(--space-2);
+}
+
+.button--icon-only {
+  width: var(--control-md);
+  padding: 0;
+}
+
+.button--small {
+  gap: var(--space-1);
+  height: var(--control-sm);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-sm);
+  font-size: var(--size-control-sm);
+}
+
+.button--small.button--with-icon {
+  padding-left: var(--space-2);
+}
+
+.button--small.button--icon-only {
+  width: var(--control-sm);
+  padding: 0;
+}
+
+.button--small .icon {
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+}

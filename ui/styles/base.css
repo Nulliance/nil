@@ -1,0 +1,121 @@
+/* Document defaults shared by every screen. */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--fill-room);
+  background-attachment: fixed;
+  color: var(--ink);
+  font-family: var(--font-text);
+  font-size: var(--size-md);
+  font-weight: var(--weight-regular);
+  letter-spacing: var(--track-body);
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+/* One quiet scrollbar everywhere: a thumb, no track and no arrows. The
+   standard scrollbar properties would switch these rules off, so use only these */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: var(--radius-xs);
+  background: var(--scroll-thumb) padding-box;
+}
+
+::selection {
+  background: rgb(var(--key) / 0.28);
+}
+
+/* ---------- Shared light ---------- */
+
+/* A 1px lit border in whatever --rim says */
+.rimmed::before,
+/* A highlight that follows the pointer along that border */
+.spotted::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  padding: 1px;
+  border-radius: inherit;
+  corner-shape: inherit;
+  pointer-events: none;
+  -webkit-mask:
+    linear-gradient(var(--mask-solid) 0 0) content-box,
+    linear-gradient(var(--mask-solid) 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(var(--mask-solid) 0 0) content-box,
+    linear-gradient(var(--mask-solid) 0 0);
+  mask-composite: exclude;
+  transition: opacity var(--quick) var(--ease);
+}
+
+.rimmed::before {
+  background: var(--rim);
+}
+
+.spotted::after {
+  background: radial-gradient(
+    72px circle at var(--mx, 50%) var(--my, 0px),
+    var(--spot-face-core),
+    var(--spot-face-fall) 42%,
+    transparent 74%
+  );
+  opacity: 0;
+}
+
+.spotted:hover:not(:disabled)::after {
+  opacity: 1;
+}
+
+/* The working light: a length 45% of its track, travelling end to end */
+@keyframes light-sweep {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(223%); }
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* One focus ring for everything reachable by keyboard */
+:focus-visible {
+  outline: 2px solid rgb(var(--key) / 0.85);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 1ms !important;
+    animation: none !important;
+  }
+}

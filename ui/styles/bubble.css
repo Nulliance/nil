@@ -1,0 +1,426 @@
+/*
+ * Messages: yours stand up to the right, lit in key or in the color of the bot
+ * you are speaking to; a bot's to the left on the plain plate. The last of a run
+ * draws one corner in, toward its speaker. Reactions are pinned over the top
+ * corner on the far side from the speaker. How all of it moves is at the end.
+ */
+
+.msg {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+}
+
+.msg--mine {
+  align-items: flex-end;
+}
+
+.msg--last {
+  margin-bottom: var(--space-3);
+}
+
+.msg__line {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-2);
+  max-width: 100%;
+}
+
+.msg__body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+  min-width: 0;
+  /* No share of the line here: it would not count while the line is sized,
+     leaving the line wider than this and a long message of yours adrift */
+  max-width: 520px;
+  border-radius: var(--radius-lg);
+  corner-shape: var(--corner);
+}
+
+.msg--mine .msg__body {
+  align-items: flex-end;
+}
+
+.msg__files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.msg__edited {
+  margin: 0 var(--space-1);
+  color: var(--ink-3);
+  font-size: var(--size-xs);
+}
+
+/* ---------- Among several bots ---------- */
+
+/* The names, bubbles and reactions line up past the column of faces */
+.msg--grouped {
+  --face: calc(var(--control-sm) + var(--space-2));
+}
+
+.msg__face {
+  display: block;
+  flex: none;
+  width: var(--control-sm);
+}
+
+/* Only the last of a run shows who it was */
+.msg__face.is-away {
+  opacity: 0;
+  visibility: hidden;
+}
+
+.msg__who {
+  margin-left: calc(var(--face) + var(--space-3));
+  color: var(--ink-3);
+  font-size: var(--size-xs);
+  font-weight: var(--weight-medium);
+}
+
+.msg--grouped .msg__edited {
+  margin-left: var(--face);
+}
+
+/* ---------- Bubble ---------- */
+
+.bubble {
+  --rim: var(--rim-face);
+
+  position: relative;
+  max-width: 100%;
+  margin: 0;
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-bubble);
+  corner-shape: var(--corner);
+  background: var(--fill-raised);
+  box-shadow: var(--edge-cap), var(--lift-1);
+  color: var(--ink);
+  font-size: var(--size-md);
+  line-height: 21px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.bubble__words {
+  display: block;
+}
+
+.msg--last .bubble {
+  border-bottom-left-radius: var(--radius-xs);
+}
+
+.msg--mine .bubble {
+  --rim: var(--rim-key);
+
+  background: var(--fill-key);
+  color: var(--ink-on-key);
+}
+
+.msg--mine.msg--last .bubble {
+  border-bottom-right-radius: var(--radius-xs);
+  border-bottom-left-radius: var(--radius-bubble);
+}
+
+/* The color of the bot it is said to, lit from above like any key surface */
+.msg--tinted .bubble {
+  background:
+    linear-gradient(180deg, rgb(var(--white) / 0.1), rgb(var(--black) / 0.06)),
+    var(--say);
+  color: var(--ink-on-tint);
+}
+
+.msg--tinted.msg--pale .bubble {
+  color: var(--ink-on-pale);
+}
+
+.mention {
+  color: rgb(var(--key));
+  font-weight: var(--weight-strong);
+}
+
+.msg--mine .mention {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* Led to from a quote */
+.msg[data-found] .bubble {
+  box-shadow: var(--edge-cap), var(--halo-found);
+}
+
+/* ---------- Quote ---------- */
+
+.quote {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  max-width: min(360px, 100%);
+  padding: var(--space-1) var(--space-3);
+  border: 0;
+  border-radius: var(--radius-sm);
+  corner-shape: var(--corner);
+  background:
+    linear-gradient(rgb(var(--key) / 0.7), rgb(var(--key) / 0.7)) left / 2px 100% no-repeat,
+    rgb(var(--key) / 0.07);
+  text-align: left;
+  cursor: pointer;
+}
+
+.quote__who {
+  color: var(--ink-2);
+  font-size: var(--size-xs);
+  font-weight: var(--weight-medium);
+}
+
+.quote__text {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--ink-3);
+  font-size: var(--size-sm);
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+/* ---------- Reactions ---------- */
+
+.msg__said {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.msg--mine .msg__said {
+  align-items: flex-end;
+}
+
+/* Over the corner, dipping a little into the bubble. It keeps its place in the
+   flow, so that however many there are they stay on the screen */
+.reactions {
+  display: none;
+  position: relative;
+  z-index: 1;
+  flex-wrap: wrap;
+  align-self: flex-end;
+  justify-content: flex-end;
+  gap: 2px;
+  max-width: calc(100% + var(--space-2));
+  margin: 0 calc(-1 * var(--space-2)) calc(var(--space-4) - var(--control-xs)) 0;
+}
+
+.reactions.is-held {
+  display: flex;
+}
+
+.msg--mine .reactions {
+  align-self: flex-start;
+  justify-content: flex-start;
+  margin-right: 0;
+  margin-left: calc(-1 * var(--space-2));
+}
+
+.reaction {
+  --rim: var(--rim-face);
+
+  display: flex;
+  position: relative;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  min-width: var(--control-sm);
+  height: var(--control-xs);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  corner-shape: var(--corner);
+  background: var(--fill-raised);
+  box-shadow: var(--edge-cap), var(--lift-1);
+  color: var(--ink-2);
+  cursor: pointer;
+  transition: background var(--quick) var(--ease);
+}
+
+.reaction:hover {
+  background:
+    linear-gradient(rgb(var(--key) / 0.1), rgb(var(--key) / 0.1)),
+    var(--fill-raised);
+}
+
+.reaction.is-yours {
+  --rim: var(--rim-focus);
+
+  color: rgb(var(--key));
+}
+
+.reaction__emoji {
+  font-family: var(--font-emoji);
+  font-size: var(--size-md);
+  line-height: 1;
+}
+
+.reaction__count {
+  display: none;
+  font-size: var(--size-xs);
+  font-weight: var(--weight-strong);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.reaction__count.is-shown {
+  display: inline;
+}
+
+/* ---------- Typing ---------- */
+
+.bubble--typing {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: var(--typing-height);
+}
+
+.bubble--typing i {
+  width: var(--mark-sm);
+  height: var(--mark-sm);
+  border-radius: var(--radius-round);
+  background: rgb(var(--bounce));
+  animation: typing var(--pulse) var(--ease) infinite;
+}
+
+.bubble--typing i:nth-child(2) {
+  animation-delay: calc(var(--pulse) / 6);
+}
+
+.bubble--typing i:nth-child(3) {
+  animation-delay: calc(var(--pulse) / 3);
+}
+
+@keyframes typing {
+  0%, 60%, 100% { opacity: 0.3; }
+  30% { opacity: 1; }
+}
+
+/* ---------- Notes ---------- */
+
+.note {
+  align-self: center;
+  max-width: 100%;
+  margin: var(--space-2) 0 var(--space-3);
+  color: var(--ink-3);
+  font-size: var(--size-xs);
+  font-weight: var(--weight-medium);
+  text-align: center;
+}
+
+.note .icon {
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+  margin-right: var(--space-2);
+  vertical-align: -2px;
+}
+
+/* A line that opens */
+.note--press {
+  padding: var(--space-1) var(--space-3);
+  border: 0;
+  border-radius: var(--radius-sm);
+  corner-shape: var(--corner);
+  background: transparent;
+  font-family: inherit;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  transition:
+    background var(--quick) var(--ease),
+    color var(--quick) var(--ease);
+}
+
+.note--press:hover {
+  background: rgb(var(--key) / 0.08);
+  color: var(--ink-2);
+}
+
+/* ---------- Movement ---------- */
+
+/*
+ * Layout lands where it belongs at once and `glide.rs` carries things there, so
+ * only light and small settlings are described here. Nothing with a border is
+ * clipped or scaled.
+ */
+
+.line {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.line > * {
+  flex: none;
+}
+
+.line.is-arriving {
+  animation: appear var(--glide) var(--ease) backwards;
+}
+
+.line.is-leaving {
+  pointer-events: none;
+  animation: vanish var(--leave) var(--ease) forwards;
+}
+
+/* A reply opening out of the sign of writing, which `glide.rs` sizes */
+.line.is-replacing .bubble__words,
+.line.is-replacing .msg__who {
+  animation: appear var(--glide) var(--ease) backwards;
+}
+
+.reaction.is-arriving {
+  animation: reaction-on var(--glide) var(--ease) backwards;
+}
+
+.reaction.is-leaving {
+  pointer-events: none;
+  animation: reaction-off var(--leave) var(--ease) forwards;
+}
+
+.changing {
+  display: inline-block;
+}
+
+.changing.is-new {
+  animation: changed var(--glide) var(--ease) backwards;
+}
+
+/* With movement turned down, what has gone is simply gone */
+@media (prefers-reduced-motion: reduce) {
+  .line.is-leaving,
+  .reaction.is-leaving {
+    display: none;
+  }
+}
+
+@keyframes appear {
+  from { opacity: 0; }
+}
+
+@keyframes vanish {
+  to { opacity: 0; }
+}
+
+@keyframes reaction-on {
+  from { opacity: 0; transform: translateY(calc(-1 * var(--space-2))); }
+}
+
+@keyframes reaction-off {
+  to { opacity: 0; transform: translateY(var(--space-1)); }
+}
+
+@keyframes changed {
+  from { opacity: 0; transform: translateY(40%); }
+}

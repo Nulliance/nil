@@ -1,0 +1,206 @@
+/*
+ * Row: quiet until reached for. The chosen row stands up from the hull and
+ * lights its lower edge.
+ */
+
+.row {
+  --rim: var(--rim-row);
+  --lit: 0;
+
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: var(--control-md);
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  border-radius: var(--radius-row);
+  corner-shape: var(--corner);
+  background: transparent;
+  color: var(--ink-2);
+  font-size: var(--size-control);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    --lit var(--calm) var(--ease),
+    color var(--quick) var(--ease);
+}
+
+.row::before {
+  opacity: 0;
+}
+
+.row .icon {
+  flex: none;
+}
+
+.row__text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.row__title,
+.row__meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row__title {
+  line-height: 18px;
+}
+
+.row__meta {
+  color: var(--ink-3);
+  font-size: var(--size-xs);
+  line-height: 15px;
+}
+
+.row:hover,
+.row.is-selected {
+  background:
+    linear-gradient(90deg, transparent 16%, rgb(var(--key) / calc(var(--lit) * var(--strip-strength))) 50%, transparent 84%)
+      bottom / 100% 1px no-repeat,
+    radial-gradient(52% 70% at 50% 100%, rgb(var(--key) / calc(var(--lit) * 0.14 * var(--strip-strength))), transparent),
+    var(--fill-row);
+  box-shadow: var(--edge-row);
+  color: var(--ink);
+}
+
+.row:hover::before,
+.row.is-selected::before {
+  opacity: 1;
+}
+
+.row.is-selected {
+  --lit: 0.8;
+}
+
+.row:active {
+  box-shadow: var(--edge-cap-pressed);
+}
+
+/* ---------- Place: a destination in the sidebar ---------- */
+
+.row--place {
+  /* The gap cut around a mark, so that it reads apart from the icon */
+  --mark-gap: var(--void);
+
+  min-height: var(--control-md);
+  padding: 0 var(--space-3);
+}
+
+.row--place:is(:hover, .is-selected) {
+  --mark-gap: var(--surface-3);
+}
+
+.row--place .icon {
+  width: var(--icon-lg);
+  height: var(--icon-lg);
+}
+
+.row--place .lamp {
+  width: var(--mark-sm);
+  height: var(--mark-sm);
+  border-radius: var(--radius-round);
+}
+
+.row--nested {
+  min-height: var(--control-sm);
+  padding-block: var(--space-1);
+}
+
+/* A bot's mark takes the place of an icon, so that names keep one line */
+.row--nested > .avatar,
+.row--nested > .faces {
+  width: var(--icon-lg);
+  height: var(--icon-lg);
+}
+
+.row--nested > .avatar {
+  padding: 2px;
+  border-radius: var(--radius-xs);
+}
+
+.row--nested .faces .avatar {
+  padding: 1px;
+}
+
+/* Anything else is led by its lamp, set in the column of the icons above */
+.row__gutter {
+  display: flex;
+  flex: none;
+  justify-content: center;
+  width: var(--icon-lg);
+}
+
+.row--place .row__gutter .lamp {
+  width: var(--lamp-long);
+  height: var(--lamp-thick);
+  border-radius: var(--radius-xs);
+}
+
+/* A long name runs out softly, where an ellipsis would crowd the edge */
+.row--nested .row__title {
+  text-overflow: clip;
+  mask-image: linear-gradient(90deg, var(--mask-solid) calc(100% - var(--space-5)), transparent);
+}
+
+/* Beside a name, a bot's lamp rides the shoulder of its mark */
+@media (min-width: 861px) {
+  .row--nested :is(.avatar, .faces) ~ .lamp {
+    position: absolute;
+    top: 2px;
+    left: calc(var(--space-3) + var(--icon-lg) - var(--space-1));
+    box-shadow: 0 0 0 2px var(--mark-gap);
+  }
+}
+
+/* In the color of action: this is how many things want an answer */
+.row__count {
+  display: grid;
+  flex: none;
+  place-items: center;
+  min-width: var(--mark-lg);
+  height: var(--mark-lg);
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-sm);
+  background: var(--fill-key);
+  color: var(--ink-on-key);
+  font-size: var(--size-xs);
+  font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+/* A narrow window keeps the icons and puts the marks on their shoulders */
+@media (max-width: 860px) {
+  .row--place {
+    justify-content: center;
+    padding: 0;
+  }
+
+  .row--place .row__text {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .row--place .row__count,
+  .row--place .lamp {
+    position: absolute;
+    top: var(--space-1);
+    left: calc(50% + var(--space-1));
+    box-shadow: 0 0 0 2px var(--mark-gap);
+  }
+
+  /* With no room for names, only what has a mark of its own can be told apart */
+  .row--nested:has(.row__gutter) {
+    display: none;
+  }
+}

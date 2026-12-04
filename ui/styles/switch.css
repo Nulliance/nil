@@ -1,0 +1,53 @@
+/* Switch: a slot cut into the hull, with a plate that slides along it. */
+
+.switch {
+  --rim: var(--rim-well);
+
+  position: relative;
+  flex: none;
+  width: 36px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  corner-shape: var(--corner);
+  background: var(--fill-field);
+  box-shadow: var(--edge-field);
+  cursor: pointer;
+}
+
+/* In a panel's corner it sits level with the title */
+.panel__actions .switch {
+  margin: var(--space-2) var(--space-1) 0 0;
+}
+
+.switch__thumb {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: var(--radius-xs);
+  corner-shape: var(--corner);
+  background: var(--ink-3);
+  box-shadow: var(--lift-1);
+  transition: transform var(--calm) var(--ease);
+}
+
+.switch[aria-checked="true"] {
+  --rim: var(--rim-key);
+
+  background: var(--fill-key);
+}
+
+.switch[aria-checked="true"] .switch__thumb {
+  background: var(--ink-on-key);
+  transform: translateX(16px);
+}
+
+.switch:disabled {
+  background: var(--fill-well);
+  box-shadow: var(--edge-well);
+  cursor: default;
+  opacity: 0.55;
+}

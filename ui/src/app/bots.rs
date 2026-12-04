@@ -1,0 +1,400 @@
+//! Bots: lasting teammates, each with a name, a job, one conversation that never
+//! ends, its own memory and its own permissions. They share this machine.
+
+use leptos::prelude::*;
+
+use super::{
+    cards::{state_word, Group, Header, Link, ModelPanel, PageHead, PermissionsPanel, Setting},
+    groups::GroupCard,
+    memory::FactItem,
+    messages::Conversation,
+    store::{Bot, Store, WORKSPACE},
+    Frame, View,
+};
+use crate::components::{
+    Avatar, Button, Glyph, Look, LookEditor, Mark, Panel, Plan, Size, State, Status, TextField,
+    Tone,
+};
+
+fn ids(store: Store) -> Vec<u32> {
+    store.bots.with(|all| all.iter().map(|b| b.id).collect())
+}
+
+/// Every bot.
+#[component]
+pub fn Bots(store: Store, frame: Frame) -> impl IntoView {
+    let count = Signal::derive(move || {
+        format!(
+            "{} on this machine, sharing {WORKSPACE}",
+            store.bots.with(Vec::len)
+        )
+    });
+    let add = Callback::new(move |()| frame.go(View::NewBot));
+    let gather = Callback::new(move |()| frame.go(View::NewGroup));
+    let groups = Memo::new(move |_| store.groups());
+
+    view! {
+        <div class="page">
+            <PageHead title=Signal::stored("Bots".to_string()) subtitle=count>
+                <Button label="New group" icon=Glyph::People on_press=gather />
+                <Button label="New bot" tone=Tone::Primary icon=Glyph::Plus on_press=add />
+            </PageHead>
+            <div class="cards cards--wide">
+                <For each=move || ids(store) key=|id| *id let:id>
+                    <BotCard store=store frame=frame id=id />
+                </For>
+            </div>
+            <Show when=move || store.bots.with(Vec::is_empty)>
+                <p class="group__more">"No bots yet. Create one to have a teammate that remembers."</p>
+            </Show>
+            <Show when=move || !groups.with(Vec::is_empty)>
+                <Group name="Groups">
+                    <div class="cards cards--wide">
+                        <For each=move || groups.get() key=|id| *id let:id>
+                            <GroupCard store=store frame=frame id=id />
+                        </For>
+                    </div>
+                </Group>
+            </Show>
+        </div>
+    }
+}
+
+#[component]
+fn BotCard(store: Store, frame: Frame, id: u32) -> impl IntoView {
+    let Some(bot) = untrack(|| store.bot(id)) else {
+        return ().into_any();
+    };
+    let name = untrack(|| store.bot_name(id));
+    let kind = untrack(|| store.bot_kind(id));
+    let job = bot.job.get_untracked();
+    let state = Memo::new(move |_| store.bot_state(id));
+    let open = Callback::new(move |()| frame.open_bot(store, id));
+    let look = Signal::derive(move || store.look(id));
+
+    view! {
+        <Panel
+            title=name
+            subtitle=kind
+            actions=move || view! { <Avatar look=look large=true state=state /> }
+            on_open=open
+            footer=move || view! {
+                <Status
+                    state=state
+                    label=Signal::derive(move || state_word(state.get()).to_string())
+                />
+            }
+            working=Signal::derive(move || state.get() == State::Working)
+            waiting=Signal::derive(move || state.get() == State::Waiting)
+            fault=Signal::derive(move || state.get() == State::Fault)
+        >
+            <p class="card__line">{job}</p>
+        </Panel>
+    }
+    .into_any()
+}
+
+/// One bot: its conversation, with what it is beside it on request.
+#[component]
+pub fn BotView(store: Store, frame: Frame, id: u32) -> impl IntoView {
+    let Some(bot) = untrack(|| store.bot(id)) else {
+        return view! {
+            <Header
+                title=Signal::stored("Bot".to_string())
+                subtitle=Signal::stored("This bot no longer exists".to_string())
+            />
+        }
+        .into_any();
+    };
+
+    let session = bot.session;
+    let name = Signal::derive(move || store.bot_name(id));
+    let kind = Signal::derive(move || store.bot_kind(id).to_string());
+    let state = Memo::new(move |_| store.bot_state(id));
+    let details = RwSignal::new(false);
+    let toggle = Callback::new(move |()| details.update(|open| *open = !*open));
+    let stop = Callback::new(move |()| store.stop(session));
+
+    view! {
+        <Header title=name subtitle=kind mark=Some(Mark::Bot(Signal::derive(move || store.look(id))))>
+            <Show when=move || state.get() == State::Working>
+                <Button label="Stop" tone=Tone::Working size=Size::Small on_press=stop />
+            </Show>
+            <Button
+                label="Details"
+                size=Size::Small
+                tone=Signal::derive(move || if details.get() { Tone::Secondary } else { Tone::Quiet })
+                on_press=toggle
+            />
+            <Status
+                framed=true
+                state=state
+                label=Signal::derive(move || state_word(state.get()).to_string())
+            />
+        </Header>
+        <div class="messenger" class:is-detailing=move || details.get()>
+            <Conversation store=store session=session />
+            <Show when=move || details.get()>
+                <Details store=store frame=frame bot=bot.clone() />
+            </Show>
+        </div>
+    }
+    .into_any()
+}
+
+/// What a bot is and what it will do: profile, schedules, memory, model,
+/// permissions and skills.
+#[component]
+fn Details(store: Store, frame: Frame, bot: Bot) -> impl IntoView {
+    let id = bot.id;
+    let session = bot.session;
+    let skills = store.skills.get_value();
+    let uses = bot.uses.clone();
+    let facts = Memo::new(move |_| {
+        store.facts.with(|all| {
+            all.iter()
+                .filter(|f| f.bot == Some(id))
+                .map(|f| f.id)
+                .collect::<Vec<_>>()
+        })
+    });
+    let routines = Memo::new(move |_| {
+        store.routines.with(|all| {
+            all.iter()
+                .filter(|r| r.bot == id)
+                .map(|r| (r.id, r.name.clone(), r.when.clone(), r.on))
+                .collect::<Vec<_>>()
+        })
+    });
+    let plan = Signal::derive(move || store.read(session, |s| s.plan.clone()));
+    let state = Signal::derive(move || store.bot_state(id));
+    let nameless = Signal::derive({
+        let name = bot.name;
+        move || {
+            name.with(|n| n.trim().is_empty())
+                .then(|| "Give the bot a name.".to_string())
+        }
+    });
+    let promote = Callback::new(move |()| store.primary.set(Some(id)));
+    let (name, job, access, look) = (bot.name, bot.job, bot.access, bot.look);
+
+    view! {
+        <aside class="details" aria-label="Details">
+            <Panel
+                title="Profile"
+                footer=move || {
+                    if store.primary.get() == Some(id) {
+                        view! { <Status label="Your primary bot" /> }.into_any()
+                    } else {
+                        view! { <Button label="Make primary" size=Size::Small on_press=promote /> }
+                            .into_any()
+                    }
+                }
+            >
+                <div class="form">
+                    <TextField label="Name" value=name error=nameless />
+                    <TextField label="Job" value=job multiline=true />
+                </div>
+            </Panel>
+            <Panel title="Avatar">
+                <LookEditor look=look />
+            </Panel>
+            <Show when=move || !plan.with(Vec::is_empty)>
+                <Group name="Plan">
+                    <Plan steps=plan state=state />
+                </Group>
+            </Show>
+            <Panel title="Its memory" subtitle="Shared memory is under Memory">
+                <ul class="facts">
+                    <For each=move || facts.get() key=|id| *id let:fact>
+                        <FactItem store=store id=fact />
+                    </For>
+                </ul>
+                <Show when=move || facts.with(Vec::is_empty)>
+                    <p>"Nothing of its own yet. Tell it something to remember."</p>
+                </Show>
+            </Panel>
+            <WorkLog store=store bot=id />
+            <Panel title="Schedules" subtitle="What it starts on its own">
+                <div class="list">
+                    <For each=move || routines.get() key=|r| r.0 let:routine>
+                        <Link
+                            title=routine.1.clone()
+                            meta=Signal::derive(move || {
+                                if routine.3.get() { routine.2.clone() } else { "Paused".to_string() }
+                            })
+                            on_press=Callback::new(move |()| frame.go(View::Schedules))
+                        />
+                    </For>
+                </div>
+                <Show when=move || routines.with(Vec::is_empty)>
+                    <p>"Nothing scheduled."</p>
+                </Show>
+            </Panel>
+            <PermissionsPanel edit=access.edit_freely run=access.run_freely />
+            <ModelPanel choice=store.model_choice(Some(id)) />
+            <Panel title="Skills" subtitle="What it may reach for">
+                {skills
+                    .into_iter()
+                    .zip(uses)
+                    .map(|(skill, on)| {
+                        let blocked = Signal::derive(move || {
+                            (!skill.on.get()).then(|| "Off everywhere".to_string())
+                        });
+                        view! { <Setting label=skill.name on=on blocked=blocked /> }
+                    })
+                    .collect_view()}
+            </Panel>
+            <Removal store=store frame=frame id=id />
+        </aside>
+    }
+}
+
+/// What a bot has done, by day. This is what it carries forward.
+#[component]
+fn WorkLog(store: Store, bot: u32) -> impl IntoView {
+    let days = Memo::new(move |_| {
+        store.log.with(|all| {
+            let mut days: Vec<(&str, Vec<(&str, String)>)> = Vec::new();
+            for work in all.iter().filter(|work| work.bot == bot) {
+                let line = (work.at, work.what.clone());
+                match days.last_mut() {
+                    Some((day, lines)) if *day == work.day => lines.push(line),
+                    _ => days.push((work.day, vec![line])),
+                }
+            }
+            days
+        })
+    });
+
+    view! {
+        <Panel title="Work log" subtitle="What it carries forward, by day">
+            {move || {
+                days.get()
+                    .into_iter()
+                    .map(|(day, lines)| {
+                        view! {
+                            <h3 class="log__day">{day}</h3>
+                            <ul class="log">
+                                {lines
+                                    .into_iter()
+                                    .map(|(at, what)| view! {
+                                        <li><span class="log__at">{at}</span><span>{what}</span></li>
+                                    })
+                                    .collect_view()}
+                            </ul>
+                        }
+                    })
+                    .collect_view()
+            }}
+            <p class="log__note">
+                {move || {
+                    if days.with(Vec::is_empty) {
+                        "Nothing done yet."
+                    } else {
+                        "It works from this and its memory, so the conversation never has to end."
+                    }
+                }}
+            </p>
+        </Panel>
+    }
+}
+
+/// Deleting a bot takes two presses, and says what is lost.
+#[component]
+fn Removal(store: Store, frame: Frame, id: u32) -> impl IntoView {
+    let sure = RwSignal::new(false);
+    let ask = Callback::new(move |()| sure.set(true));
+    let keep = Callback::new(move |()| sure.set(false));
+    let delete = Callback::new(move |()| {
+        frame.go(View::Bots);
+        store.delete_bot(id);
+    });
+
+    view! {
+        <Panel
+            title="Delete bot"
+            footer=move || {
+                if sure.get() {
+                    view! {
+                        <Button label="Keep it" tone=Tone::Quiet size=Size::Small on_press=keep />
+                        <Button label="Delete for good" size=Size::Small on_press=delete />
+                    }
+                    .into_any()
+                } else {
+                    view! { <Button label="Delete…" size=Size::Small on_press=ask /> }.into_any()
+                }
+            }
+        >
+            <p>"Its conversation, memory and schedules are erased and cannot be recovered."</p>
+        </Panel>
+    }
+}
+
+/// Makes a new bot.
+#[component]
+pub fn NewBot(store: Store, frame: Frame) -> impl IntoView {
+    let name = RwSignal::new(String::new());
+    let job = RwSignal::new(String::new());
+    // Its look follows its name until one is picked
+    let look = RwSignal::new(Look::suggested(""));
+    let picked = RwSignal::new(false);
+    Effect::new(move |_| {
+        let name = name.get();
+        if !picked.get_untracked() {
+            look.set(Look::suggested(&name));
+        }
+    });
+    let pick = Callback::new(move |()| picked.set(true));
+    let nameless = Signal::derive(move || name.with(|n| n.trim().is_empty()));
+    let cancel = Callback::new(move |()| frame.go(View::Bots));
+    let create = Callback::new(move |()| {
+        let id = store.create_bot(
+            name.get_untracked().trim().to_string(),
+            job.get_untracked().trim().to_string(),
+            look.get_untracked(),
+        );
+        frame.open_bot(store, id);
+    });
+
+    view! {
+        <div class="page">
+            <PageHead
+                title=Signal::stored("New bot".to_string())
+                subtitle=Signal::stored("A teammate with a name and a job".to_string())
+            />
+            <Panel
+                footer=move || view! {
+                    <Button label="Cancel" tone=Tone::Quiet size=Size::Small on_press=cancel />
+                    <Button
+                        label="Create bot"
+                        tone=Tone::Primary
+                        size=Size::Small
+                        disabled=nameless
+                        on_press=create
+                    />
+                }
+            >
+                <div class="form">
+                    <TextField
+                        label="Name"
+                        value=name
+                        placeholder="Scribe"
+                        autofocus=true
+                    />
+                    <TextField
+                        label="Job"
+                        value=job
+                        multiline=true
+                        placeholder="Drafts release notes from merged changes."
+                        hint="What it is for, what it should look at, and when it should ask you."
+                    />
+                    <LookEditor look=look on_edit=pick />
+                </div>
+            </Panel>
+            <p class="group__more">
+                "It starts with the model and permissions set in Settings."
+            </p>
+        </div>
+    }
+}

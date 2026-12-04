@@ -1,0 +1,153 @@
+/*
+ * Lamp and status
+ *
+ * The lamp is the light strip on its own: a short slot cut into the hull.
+ *   idle     unlit
+ *   working  amber, a length of light travelling the slot
+ *   waiting  key, steady: it is your move
+ *   fault    red, steady
+ */
+
+.lamp {
+  --tint: var(--key);
+
+  position: relative;
+  flex: none;
+  width: var(--lamp-long);
+  height: var(--lamp-thick);
+  overflow: hidden;
+  border-radius: var(--radius-xs);
+  background: var(--fill-lamp);
+  box-shadow: var(--edge-lamp);
+}
+
+.lamp__light {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, rgb(var(--tint) / 0.7), rgb(var(--tint)) 50%, rgb(var(--tint) / 0.7));
+  box-shadow: inset 0 1px 0 rgb(var(--white) / 0.35);
+  opacity: 0;
+  transition: opacity var(--calm) var(--ease);
+}
+
+.lamp.is-working,
+.lamp.is-waiting,
+.lamp.is-fault {
+  box-shadow: none;
+}
+
+.lamp.is-working .lamp__light,
+.lamp.is-waiting .lamp__light,
+.lamp.is-fault .lamp__light {
+  opacity: 1;
+}
+
+.lamp.is-working {
+  --tint: var(--bounce);
+
+  background: rgb(var(--bounce) / 0.42);
+}
+
+.lamp.is-working .lamp__light {
+  right: auto;
+  width: 60%;
+  background: linear-gradient(90deg, transparent, rgb(var(--tint)) 50%, transparent);
+  box-shadow: none;
+  animation: lamp-travel var(--sweep) var(--ease) infinite;
+}
+
+@keyframes lamp-travel {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(167%); }
+}
+
+.lamp.is-fault {
+  --tint: var(--fault);
+}
+
+/* ---------- Readout ---------- */
+
+.status {
+  --tint: var(--key);
+  --lit: 0;
+
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  max-width: 100%;
+  color: var(--ink-2);
+  font-size: var(--size-control-sm);
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.status__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.status__detail {
+  overflow: hidden;
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+  font-size: var(--size-xs);
+  text-overflow: ellipsis;
+}
+
+.status.is-working {
+  --tint: var(--bounce);
+  --rim: var(--rim-working);
+  --lit: 1;
+
+  color: var(--ink);
+}
+
+.status.is-waiting {
+  --rim: var(--rim-focus);
+  --lit: 1;
+
+  color: var(--ink);
+}
+
+.status.is-fault {
+  --tint: var(--fault);
+  --rim: var(--rim-fault);
+  --lit: 1;
+
+  color: rgb(var(--fault));
+}
+
+/* Framed: a bay in the hull, since a readout is not something you press */
+.status--framed {
+  --rim: var(--rim-well);
+
+  position: relative;
+  height: var(--control-sm);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-sm);
+  corner-shape: var(--corner);
+  background:
+    radial-gradient(60% 80% at 20% 100%, rgb(var(--tint) / calc(var(--lit) * 0.14)), transparent),
+    var(--fill-field);
+  box-shadow: var(--edge-field);
+  transition: --lit var(--calm) var(--ease);
+}
+
+.status--framed.is-working {
+  --rim: var(--rim-working);
+}
+
+.status--framed.is-waiting {
+  --rim: var(--rim-focus);
+}
+
+.status--framed.is-fault {
+  --rim: var(--rim-fault);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lamp.is-working .lamp__light {
+    width: 100%;
+  }
+}

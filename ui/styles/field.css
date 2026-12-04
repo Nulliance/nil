@@ -1,0 +1,310 @@
+/*
+ * Text field
+ *
+ * A button is a plate that stands up from the hull; a field is a bay cut into
+ * it. Same layers, with the light reversed:
+ *   1. cut      shade under the top edge, light caught by the lip below
+ *   2. well     field fill
+ *   3. strip    the light strip, opening out from the center on focus
+ *   4. rim      1px border, darker above and lighter below
+ *   5. spot     highlight that follows the pointer along the rim
+ *   6. content  icon, text and clear button
+ */
+
+/* Registered so that the strip can open smoothly */
+@property --reach {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: 0%;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.field__label {
+  color: var(--ink-2);
+  font-size: var(--size-control-sm);
+  font-weight: var(--weight-medium);
+  line-height: 1;
+}
+
+/* ---------- Box ---------- */
+
+.field__box {
+  --mx: 50%;
+  --my: 0px;
+  --rim: var(--rim-well);
+  --strip: var(--strip-face);
+  --lit: 0;
+  --reach: 30%;
+
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: var(--control-md);
+  border-radius: var(--radius-md);
+  corner-shape: var(--corner);
+  background:
+    linear-gradient(90deg, transparent, rgb(var(--strip) / calc(var(--lit) * var(--strip-strength))) 50%, transparent)
+      50% calc(100% - 1px) / var(--reach) 1px no-repeat,
+    radial-gradient(calc(var(--reach) * 0.6) 70% at 50% 100%, rgb(var(--strip) / calc(var(--lit) * 0.12 * var(--strip-strength))), transparent),
+    var(--fill-field);
+  box-shadow: var(--edge-field);
+  cursor: text;
+  transition:
+    --lit var(--calm) var(--ease),
+    --reach var(--calm) var(--ease);
+}
+
+.field__box::before,
+.field__box::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  padding: 1px;
+  border-radius: inherit;
+  corner-shape: inherit;
+  pointer-events: none;
+  -webkit-mask:
+    linear-gradient(var(--mask-solid) 0 0) content-box,
+    linear-gradient(var(--mask-solid) 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(var(--mask-solid) 0 0) content-box,
+    linear-gradient(var(--mask-solid) 0 0);
+  mask-composite: exclude;
+  transition: opacity var(--quick) var(--ease);
+}
+
+.field__box::before {
+  background: var(--rim);
+}
+
+.field__box::after {
+  background: radial-gradient(
+    64px circle at var(--mx) var(--my),
+    var(--spot-face-core),
+    var(--spot-face-fall) 45%,
+    transparent 75%
+  );
+  opacity: 0;
+}
+
+/* ---------- Content ---------- */
+
+.field__icon {
+  display: flex;
+  align-self: stretch;
+  align-items: center;
+  padding-left: var(--space-3);
+  color: var(--ink-3);
+  transition: color var(--quick) var(--ease);
+}
+
+.field__input {
+  width: 100%;
+  min-width: 0;
+  height: var(--control-md);
+  padding: 0 var(--space-3);
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-text);
+  font-size: var(--size-control);
+  line-height: 20px;
+  text-overflow: ellipsis;
+  caret-color: rgb(var(--key));
+}
+
+.field__icon + .field__input,
+.field__icon + .field__grow .field__input {
+  padding-left: var(--space-2);
+}
+
+/* The lit rim and strip are the focus indicator */
+.field__input:focus-visible {
+  outline: 0;
+}
+
+.field__input::placeholder {
+  color: var(--ink-3);
+}
+
+/* Sits concentric in the corner: field radius, less the inset */
+.field__action {
+  display: flex;
+  align-self: flex-start;
+  flex: none;
+  padding: calc((var(--control-md) - var(--control-sm)) / 2);
+  padding-left: 0;
+  cursor: default;
+}
+
+/* ---------- Several lines ---------- */
+
+.field__grow {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  max-height: 200px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--surface-3) transparent;
+}
+
+/* The hidden copy of the text sizes the grid cell */
+.field__grow::after {
+  content: attr(data-value) " ";
+  visibility: hidden;
+}
+
+.field__grow::after,
+.field__grow .field__input {
+  grid-area: 1 / 1;
+  min-width: 0;
+  min-height: 76px;
+  height: auto;
+  padding: var(--space-2) var(--space-3);
+  font-family: var(--font-text);
+  font-size: var(--size-control);
+  line-height: 20px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.field__grow .field__input {
+  overflow: hidden;
+  resize: none;
+}
+
+/* ---------- Note ---------- */
+
+.field__note {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1);
+  margin: 0;
+  color: var(--ink-3);
+  font-size: var(--size-control-sm);
+  line-height: 16px;
+}
+
+.field__note .icon {
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+  margin-top: 1.5px;
+}
+
+/* ---------- States ---------- */
+
+.field__box:hover {
+  --lit: 0.4;
+  --reach: 58%;
+}
+
+.field__box:hover::after {
+  opacity: 1;
+}
+
+.field__box:focus-within {
+  --rim: var(--rim-focus);
+  --lit: 1;
+  --reach: 100%;
+}
+
+.field__box:focus-within .field__icon {
+  color: rgb(var(--key));
+}
+
+.field.is-invalid .field__box {
+  --rim: var(--rim-fault);
+  --strip: var(--fault);
+  --lit: 0.75;
+  --reach: 100%;
+}
+
+.field.is-invalid .field__box:focus-within {
+  --lit: 1;
+}
+
+.field.is-invalid .field__note {
+  color: rgb(var(--fault));
+}
+
+.field.is-invalid .field__input {
+  caret-color: rgb(var(--fault));
+}
+
+/* The pointer light stays off a fault, so the warning reads cleanly */
+.field.is-invalid .field__box::after {
+  opacity: 0;
+}
+
+/* Read only: nothing is cut into the hull, but the text can still be selected */
+.field.is-read-only .field__box {
+  --lit: 0;
+
+  background: transparent;
+  box-shadow: var(--edge-well);
+}
+
+.field.is-read-only .field__box:focus-within {
+  --lit: 1;
+}
+
+.field.is-read-only .field__input {
+  color: var(--ink-2);
+}
+
+/* Unavailable: flat and dark, like the buttons */
+.field.is-disabled .field__box {
+  --lit: 0;
+
+  background: var(--fill-well);
+  box-shadow: var(--edge-well);
+  cursor: default;
+}
+
+.field.is-disabled .field__box::before,
+.field.is-disabled .field__box::after {
+  opacity: 0;
+}
+
+.field.is-disabled :is(.field__label, .field__input, .field__input::placeholder, .field__icon) {
+  color: var(--ink-3);
+}
+
+/* ---------- Small ---------- */
+
+.field--small .field__box {
+  min-height: var(--control-sm);
+  border-radius: var(--radius-sm);
+}
+
+.field--small .field__input {
+  height: var(--control-sm);
+  font-size: var(--size-control-sm);
+}
+
+.field--small .field__icon {
+  padding-left: var(--space-2);
+}
+
+.field--small .field__icon .icon {
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+}
+
+.field--small .field__action {
+  padding: calc((var(--control-sm) - var(--control-xs)) / 2);
+  padding-left: 0;
+}
+
+.field--small .field__action .button {
+  width: var(--control-xs);
+  height: var(--control-xs);
+}

@@ -1,0 +1,172 @@
+/* Avatar: a bot's pattern lit on a small dark glass. The glass is the same by
+   day and night, so that every color reads on it. */
+
+.avatar {
+  --rim: var(--rim-mark);
+
+  position: relative;
+  display: block;
+  flex: none;
+  width: var(--control-sm);
+  height: var(--control-sm);
+  padding: 3px;
+  border-radius: var(--radius-sm);
+  corner-shape: var(--corner);
+  background: var(--fill-mark);
+  box-shadow: var(--edge-cap), var(--lift-1);
+}
+
+.avatar svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.avatar--large {
+  width: calc(var(--control-md) + var(--space-1));
+  height: calc(var(--control-md) + var(--space-1));
+  padding: var(--space-1);
+  border-radius: var(--radius-md);
+}
+
+/* ---------- Motion ---------- */
+
+.avatar .px-sig { animation: px-sig var(--px-sig) steps(2, end) var(--px-d) infinite; }
+.avatar .px-scan { animation: px-scan var(--px-scan) var(--ease) var(--px-d) infinite; }
+.avatar .px-pipe { animation: px-pipe var(--px-pipe) ease-in-out var(--px-d) infinite; }
+.avatar .px-bit { animation: px-bit var(--px-bit) steps(2, end) var(--px-d) infinite; }
+.avatar .px-hold { animation: px-hold var(--px-hold) ease-in-out var(--px-d) infinite; }
+
+.avatar.is-working .px-sig { animation-duration: var(--px-sig-busy); }
+.avatar.is-working .px-scan { animation-duration: var(--px-scan-busy); }
+.avatar.is-working .px-pipe { animation-duration: var(--px-pipe-busy); }
+.avatar.is-working .px-bit { animation-duration: var(--px-bit-busy); }
+.avatar.is-working .px-hold { animation-duration: var(--px-hold-busy); }
+
+/* Waiting for an answer: only the signal calls */
+.avatar.is-waiting g[class] { animation: none; }
+.avatar.is-waiting .px-sig { animation: px-sig var(--px-call) ease-in-out var(--px-d) infinite; }
+
+@keyframes px-sig { 0%, 44%, 100% { opacity: 1; } 52%, 86% { opacity: 0.16; } }
+@keyframes px-scan { 0%, 100% { opacity: 0.96; } 22% { opacity: 0.32; } 44% { opacity: 0.96; } }
+@keyframes px-pipe { 0%, 100% { opacity: 0.95; } 35% { opacity: 0.34; } 70% { opacity: 0.95; } }
+@keyframes px-bit { 0%, 48% { opacity: 1; } 52%, 100% { opacity: 0.38; } }
+@keyframes px-hold { 0%, 82%, 100% { opacity: 0.96; } 90% { opacity: 0.62; } }
+
+/* ---------- A group: two marks, one behind the other ---------- */
+
+.faces {
+  position: relative;
+  display: block;
+  flex: none;
+  width: var(--control-sm);
+  height: var(--control-sm);
+}
+
+.faces--large {
+  width: calc(var(--control-md) + var(--space-1));
+  height: calc(var(--control-md) + var(--space-1));
+}
+
+.faces .avatar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 70%;
+  height: 70%;
+  padding: 2px;
+  border-radius: var(--radius-xs);
+}
+
+.faces .avatar:nth-child(2) {
+  top: auto;
+  right: 0;
+  bottom: 0;
+  left: auto;
+}
+
+/* ---------- Choosing a look ---------- */
+
+.look {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.look__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.look__head .look__note {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  color: var(--ink-3);
+  font-size: var(--size-sm);
+}
+
+.look__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.look__pattern {
+  display: flex;
+  padding: 3px;
+  border: 0;
+  border-radius: var(--radius-md);
+  corner-shape: var(--corner);
+  background: transparent;
+  cursor: pointer;
+  transition: background var(--quick) var(--ease);
+}
+
+.look__pattern:hover {
+  background: rgb(var(--key) / 0.12);
+}
+
+.look__pattern.is-chosen {
+  background: var(--fill-key);
+}
+
+.look__color {
+  position: relative;
+  width: var(--control-sm);
+  height: var(--control-sm);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  corner-shape: var(--corner);
+  background: var(--swatch);
+  background-clip: content-box;
+  cursor: pointer;
+  transition: padding var(--quick) var(--ease);
+}
+
+/* The chosen one is ringed, with a gap so that the ring reads on any color */
+.look__color.is-chosen {
+  padding: 4px;
+  box-shadow: inset 0 0 0 2px rgb(var(--key));
+}
+
+.look__color--own {
+  background: var(--fill-spectrum);
+  background-clip: content-box;
+}
+
+.look__color--own input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.look__color--own:focus-within {
+  outline: 2px solid rgb(var(--key) / 0.85);
+  outline-offset: 2px;
+}

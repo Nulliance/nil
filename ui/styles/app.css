@@ -1,0 +1,866 @@
+/*
+ * The frame of the app and the layout of its screens: a rail in the room, and
+ * the work on one large plate beside it. Layout only: surfaces and light come
+ * from the parts.
+ */
+
+.app {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-columns: 240px minmax(0, 1fr);
+  gap: var(--space-2);
+  height: 100%;
+  padding: var(--space-2);
+}
+
+/* ---------- Rail ---------- */
+
+.rail {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  padding: var(--space-2) var(--space-1) var(--space-1);
+  overflow-y: auto;
+}
+
+.rail > :not(.rail__body) {
+  flex: none;
+}
+
+.rail > .logo {
+  margin: var(--space-1) 0 var(--space-2);
+}
+
+.rail__group,
+.rail__end {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: var(--space-2);
+  padding-top: var(--space-2);
+  background: var(--fill-seam) top / 100% 2px no-repeat;
+}
+
+/* Your chats and bots take the middle, and scroll there if they outgrow it, so
+   that the places above and below them stay put */
+.rail__body {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-height: 120px;
+  overflow-y: auto;
+}
+
+.rail__body > * {
+  flex: none;
+}
+
+/* A bar here would pull these rows out of line with the rest of the sidebar */
+.rail__body::-webkit-scrollbar {
+  display: none;
+}
+
+/* ---------- Main plate ---------- */
+
+.main {
+  --rim: var(--rim-face);
+
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: var(--radius-lg);
+  corner-shape: var(--corner);
+  background: var(--fill-panel);
+  box-shadow: var(--edge-panel), var(--lift-2);
+  container: main / inline-size;
+}
+
+.head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4);
+  background: var(--fill-seam) bottom / 100% 2px no-repeat;
+}
+
+.head__titles {
+  flex: 1;
+  min-width: 0;
+}
+
+.head__titles h1,
+.head__titles p {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.head__titles h1 {
+  font-size: var(--size-md);
+  font-weight: var(--weight-medium);
+  line-height: 18px;
+}
+
+.head__titles p {
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+  font-size: var(--size-xs);
+  line-height: 16px;
+}
+
+/* ---------- Page heading ---------- */
+
+/* Flush with the edges of everything under it: loose text gets no inset */
+.page-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.page-head__titles {
+  flex: 1;
+  min-width: 0;
+}
+
+.page-head h1 {
+  margin: 0;
+  font-size: var(--size-heading);
+  font-weight: var(--weight-medium);
+  letter-spacing: var(--track-title);
+}
+
+.page-head p {
+  margin: var(--space-1) 0 0;
+  color: var(--ink-3);
+  font-size: var(--size-sm);
+}
+
+/* ---------- Shared arrangements ---------- */
+
+/* Every page shares one width, and keeps room for a scrollbar whether or not it
+   needs one, so that edges stay put from tab to tab */
+.page {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-4);
+  min-height: 0;
+  padding: var(--space-4);
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
+.page > * {
+  flex: none;
+  width: min(var(--width-page), 100%);
+}
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: var(--space-3);
+}
+
+.cards--wide {
+  grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr));
+}
+
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.group__heading {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: var(--size-xs);
+  font-weight: var(--weight-medium);
+}
+
+.group__heading::before {
+  content: "";
+  display: inline-block;
+  width: var(--eyebrow-width);
+  height: 1px;
+  margin-right: var(--eyebrow-gap);
+  background: rgb(var(--key));
+  vertical-align: middle;
+}
+
+.group__more {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: var(--size-sm);
+}
+
+.card__when {
+  display: block;
+  padding: var(--space-2) var(--space-2) 0;
+  color: var(--ink-3);
+  font-size: var(--size-xs);
+}
+
+.panel__body .card__line {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.panel__body .card__note {
+  margin-top: var(--space-2);
+  color: var(--ink-3);
+  font-size: var(--size-xs);
+}
+
+/* Rows inside a panel reach a little into its padding */
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0 calc(-1 * var(--space-1));
+}
+
+.choice-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.panel__body .choice-row {
+  margin-bottom: var(--space-2);
+}
+
+.panel__body .choice-row--next {
+  margin-top: var(--space-3);
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.panel__body .form .choice-row {
+  margin-bottom: 0;
+}
+
+.setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: var(--control-md);
+}
+
+.setting__name small {
+  display: block;
+  color: var(--ink-3);
+  font-size: var(--size-xs);
+  line-height: 15px;
+}
+
+.panel__foot {
+  flex-wrap: wrap;
+  /* A readout keeps its footer the height of a footer with a button in it */
+  min-height: calc(var(--control-sm) + var(--space-2));
+}
+
+.panel__foot .status {
+  align-self: center;
+  margin-right: auto;
+  padding-left: var(--space-2);
+}
+
+/* A narrow card gives its readout a line of its own, above the buttons */
+.cards--wide > .panel {
+  container: card / inline-size;
+}
+
+@container card (max-width: 420px) {
+  .panel__foot .status {
+    flex-basis: 100%;
+  }
+}
+
+/* One column of groups */
+.column {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+/* ---------- Dashboard ---------- */
+
+.dash {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 288px;
+  align-items: start;
+  gap: var(--space-4);
+}
+
+.dash__main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  min-width: 0;
+}
+
+.dash__side {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+@container main (max-width: 820px) {
+  .dash {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ---------- A chat: conversation and work ---------- */
+
+.chat {
+  display: grid;
+  flex: 1;
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-columns: minmax(300px, 400px) minmax(0, 1fr);
+  min-height: 0;
+}
+
+.chat--solo {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.chat__sides {
+  display: none;
+  padding: var(--space-2) var(--space-4) 0;
+}
+
+.talk {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* What was asked for stays in sight, however long the conversation grows */
+.brief {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-height: 30%;
+  padding: var(--space-3) var(--space-4);
+  overflow-y: auto;
+  background: var(--fill-seam) bottom / 100% 2px no-repeat;
+}
+
+.brief > * {
+  flex: none;
+  width: min(var(--width-read), 100%);
+  margin: 0 auto;
+}
+
+.brief__label {
+  color: var(--ink-3);
+  font-size: var(--size-xs);
+  font-weight: var(--weight-medium);
+}
+
+.brief .said {
+  align-items: flex-start;
+}
+
+.brief .said__text {
+  max-width: 100%;
+}
+
+/* Reversed, so that the view rests on the newest line by itself */
+.thread {
+  display: flex;
+  flex: 1;
+  flex-direction: column-reverse;
+  min-height: 0;
+  padding: var(--space-4);
+  overflow-y: auto;
+}
+
+.thread__column {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--space-4);
+  width: min(var(--width-read), 100%);
+  min-height: 100%;
+  margin: 0 auto;
+}
+
+.thread__column > * {
+  flex: none;
+}
+
+.dock {
+  width: min(var(--width-read) + 2 * var(--space-3), 100%);
+  margin: 0 auto;
+  padding: 0 var(--space-3) var(--space-3);
+}
+
+.pointer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+/* Beside the work there is no call to point at it */
+.pointer__show {
+  display: none;
+}
+
+.work {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+  min-height: 0;
+  padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4);
+  background: var(--fill-seam-upright) left / 2px 100% no-repeat;
+}
+
+.work > * {
+  flex: none;
+}
+
+.work > .work__body {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-height: 0;
+  padding: 2px;
+  overflow-y: auto;
+}
+
+.work__body > * {
+  flex: none;
+}
+
+.work__empty {
+  margin: var(--space-2);
+  color: var(--ink-3);
+  font-size: var(--size-sm);
+}
+
+.files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.output {
+  --rim: var(--rim-well);
+
+  position: relative;
+  margin: 0;
+  overflow: hidden;
+  border-radius: var(--radius-md);
+  corner-shape: var(--corner);
+  background: var(--fill-field);
+  box-shadow: var(--edge-field);
+}
+
+.output figcaption {
+  padding: var(--space-2) var(--space-4);
+  color: var(--ink-2);
+  font-size: var(--size-control-sm);
+}
+
+.output pre {
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  overflow-x: auto;
+  background: var(--fill-seam) top / 100% 2px no-repeat;
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: var(--size-xs);
+  line-height: 18px;
+}
+
+/* Where there is only room for one side at a time */
+@container main (max-width: 700px) {
+  .chat {
+    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .chat--solo {
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  .chat__sides {
+    display: flex;
+  }
+
+  .pointer__show {
+    display: flex;
+  }
+
+  .work {
+    display: none;
+    background: none;
+  }
+
+  .chat.is-showing-work:not(.chat--solo) .talk {
+    display: none;
+  }
+
+  .chat.is-showing-work:not(.chat--solo) .work {
+    display: flex;
+  }
+}
+
+/* ---------- A bot: its conversation, and its details on request ---------- */
+
+.messenger {
+  display: grid;
+  flex: 1;
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  min-height: 0;
+}
+
+.messenger.is-detailing {
+  grid-template-columns: minmax(0, 1fr) 340px;
+}
+
+/* Positioned, so that its movement can be measured from it */
+.thread__column.thread__column--messages {
+  position: relative;
+  justify-content: flex-end;
+  gap: 2px;
+}
+
+/* Going back to the newest message is a movement too */
+/* The room for a bar is kept on both sides, so that one coming or going never
+   shifts a message, and the column stays in line with the composer */
+.thread--messages {
+  overflow-x: hidden;
+  scroll-behavior: smooth;
+  scrollbar-gutter: stable both-edges;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .thread--messages {
+    scroll-behavior: auto;
+  }
+}
+
+/* A line of a chat that answers a right click */
+.entry {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  border-radius: var(--radius-md);
+  corner-shape: var(--corner);
+}
+
+.entry[data-found] {
+  box-shadow: var(--halo-found);
+}
+
+.entry__quote {
+  display: flex;
+}
+
+.entry__quote:empty {
+  display: none;
+}
+
+.entry__quote--mine {
+  justify-content: flex-end;
+}
+
+/* Anything a bot shows or asks that is not a message */
+.message-card {
+  width: min(440px, 100%);
+  margin-bottom: var(--space-3);
+}
+
+.message-card--noted {
+  align-self: center;
+}
+
+/* Only the newest thing you said carries one */
+.receipt {
+  display: none;
+  align-self: flex-end;
+  margin: calc(-1 * var(--space-2)) var(--space-1) var(--space-3);
+  color: var(--ink-3);
+  font-size: var(--size-xs);
+}
+
+.receipt.is-shown {
+  display: block;
+  animation: appear var(--glide) var(--ease) backwards;
+}
+
+.details {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-height: 0;
+  padding: var(--space-3);
+  overflow-y: auto;
+  background: var(--fill-seam-upright) left / 2px 100% no-repeat;
+}
+
+.details > * {
+  flex: none;
+}
+
+@container main (max-width: 700px) {
+  .messenger.is-detailing {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .messenger.is-detailing .talk {
+    display: none;
+  }
+
+  .details {
+    background: none;
+  }
+}
+
+/* ---------- Groups ---------- */
+
+.members {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.member {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: var(--control-md);
+}
+
+.member__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.member.is-in .member__name {
+  color: var(--ink);
+}
+
+/* ---------- Memory ---------- */
+
+.facts {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* The actions drop to their own line where there is no room beside the words */
+.fact {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-3) 0;
+}
+
+.fact__text {
+  flex: 1 1 220px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.fact__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-1);
+  margin-left: auto;
+}
+
+.fact__edit {
+  display: flex;
+  flex: 1 1 100%;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.fact + .fact {
+  background: var(--fill-seam) top / 100% 2px no-repeat;
+}
+
+.fact p {
+  color: var(--ink);
+}
+
+.fact span {
+  color: var(--ink-3);
+  font-size: var(--size-xs);
+}
+
+.remember {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.remember .field {
+  align-self: stretch;
+}
+
+/* ---------- Work log ---------- */
+
+.panel__body .log__day {
+  margin: var(--space-2) 0 var(--space-1);
+  color: var(--ink-3);
+  font-size: var(--size-xs);
+  font-weight: var(--weight-medium);
+}
+
+.log {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.log li {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  gap: var(--space-2);
+  color: var(--ink-2);
+  font-size: var(--size-sm);
+  overflow-wrap: anywhere;
+}
+
+.log__at {
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+  font-size: var(--size-xs);
+}
+
+.panel__body .log__note {
+  margin-top: var(--space-3);
+  color: var(--ink-3);
+  font-size: var(--size-xs);
+}
+
+/* ---------- Finder ---------- */
+
+.palette {
+  display: flex;
+  position: fixed;
+  inset: 0;
+  z-index: 4;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 12vh var(--space-3) var(--space-3);
+}
+
+.palette__scrim {
+  position: absolute;
+  inset: 0;
+  background: rgb(var(--black) / 0.45);
+}
+
+.palette__box {
+  --rim: var(--rim-face);
+
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: min(520px, 100%);
+  max-height: 100%;
+  padding: var(--space-2);
+  border-radius: var(--radius-lg);
+  corner-shape: var(--corner);
+  background: var(--fill-panel);
+  box-shadow: var(--edge-panel), var(--lift-3);
+}
+
+.palette__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.palette__list .row {
+  flex: none;
+}
+
+/* ---------- Narrow windows ---------- */
+
+/* The rail keeps its places but drops their names to save width */
+@media (max-width: 860px) {
+  .app {
+    grid-template-columns: 64px minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 560px) {
+  .app {
+    grid-template-columns: 48px minmax(0, 1fr);
+    gap: var(--space-1);
+    padding: var(--space-1);
+  }
+
+  .rail {
+    padding-inline: 2px;
+  }
+}
+
+@media (max-width: 720px) {
+  .head {
+    padding-left: var(--space-3);
+  }
+
+  .page {
+    padding: var(--space-3) var(--space-2);
+  }
+}
+
+/* Only the lamp is left where a title would otherwise be squeezed out */
+@media (max-width: 560px) {
+  .head .status__label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .head .status {
+    gap: 0;
+  }
+}

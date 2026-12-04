@@ -1,0 +1,60 @@
+/*
+ * The logo: the name in script. It is a mark, not a line of text, so it has its
+ * own face in every skin. A light passes across it under the pointer.
+ */
+
+.logo {
+  display: inline-flex;
+  align-self: flex-start;
+  padding: 0 var(--space-1);
+  border: 0;
+  border-radius: var(--radius-md);
+  corner-shape: var(--corner);
+  background: transparent;
+  cursor: pointer;
+}
+
+.logo__name,
+.logo__initial {
+  /* Room for the swing of the letters, which are only filled inside the box */
+  padding: var(--space-1) var(--space-3) var(--space-1) var(--space-2);
+  background:
+    linear-gradient(105deg, transparent 42%, rgb(var(--key)) 50%, transparent 58%)
+      100% 0 / 300% 100% no-repeat,
+    var(--fill-logo);
+  background-clip: text;
+  color: transparent;
+  font-family: var(--font-logo);
+  font-size: var(--size-logo);
+  font-weight: var(--weight-regular);
+  letter-spacing: normal;
+  line-height: 1.2;
+  white-space: nowrap;
+  transition: background-position var(--calm) var(--ease);
+}
+
+.logo:is(:hover, :focus-visible) :is(.logo__name, .logo__initial) {
+  background-position: 0 0, 0 0;
+}
+
+.logo__initial {
+  display: none;
+  /* The script N reaches well to the right, so it is set left to sit centred */
+  padding-inline: var(--space-1) var(--space-3);
+}
+
+/* A narrow window keeps the first letter */
+@media (max-width: 860px) {
+  .rail .logo {
+    align-self: center;
+    padding: 0;
+  }
+
+  .rail .logo__name {
+    display: none;
+  }
+
+  .rail .logo__initial {
+    display: inline;
+  }
+}

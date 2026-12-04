@@ -1,0 +1,72 @@
+/* The component bench: the temporary screen that components are built on. */
+
+.bench {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  grid-template-columns: minmax(0, 1fr);
+  min-height: 100%;
+  padding: var(--space-5);
+}
+
+.bench__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+
+.bench__choices {
+  display: flex;
+  gap: var(--space-1);
+}
+
+.fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: var(--space-5) var(--space-4);
+  align-items: start;
+  width: min(780px, 100%);
+  margin: 0 auto;
+}
+
+.panels {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: var(--space-4);
+  width: min(820px, 100%);
+  margin: 0 auto;
+}
+
+.bench__stage {
+  align-self: center;
+  min-width: 0;
+  overflow-x: auto;
+  padding: var(--space-6) var(--space-2);
+}
+
+.sheet {
+  margin: 0 auto;
+  border-collapse: collapse;
+}
+
+.sheet th {
+  color: var(--ink-3);
+  font-family: var(--font-text);
+  font-size: var(--size-control-sm);
+  font-weight: var(--weight-regular);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.sheet th,
+.sheet td {
+  padding: var(--space-3) var(--space-4);
+}
+
+.bench__note {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: var(--size-sm);
+  text-align: center;
+}

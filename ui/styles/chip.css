@@ -1,0 +1,61 @@
+/* Chip and key cap: small raised plates. */
+
+.chip {
+  --rim: var(--rim-face);
+
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 100%;
+  height: var(--control-sm);
+  padding: 0 var(--space-3) 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  corner-shape: var(--corner);
+  background: var(--fill-raised);
+  box-shadow: var(--edge-cap), var(--lift-1);
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: var(--size-xs);
+}
+
+.chip .icon {
+  flex: none;
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+  color: var(--ink-3);
+}
+
+.chip__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chip--removable {
+  padding-right: calc((var(--control-sm) - var(--control-xs)) / 2);
+}
+
+.chip .button {
+  width: var(--control-xs);
+  height: var(--control-xs);
+  border-radius: var(--radius-xs);
+}
+
+.kbd {
+  --rim: var(--rim-face);
+
+  position: relative;
+  display: inline-block;
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: var(--radius-xs);
+  corner-shape: var(--corner);
+  background: var(--fill-raised);
+  box-shadow: var(--edge-cap), var(--lift-1);
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: var(--size-xs);
+  line-height: 18px;
+  text-align: center;
+}
