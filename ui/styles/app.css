@@ -5,12 +5,77 @@
  */
 
 .app {
+  --rail-actual: clamp(180px, var(--rail-width, 240px), calc(100vw - 420px));
+
+  position: relative;
   display: grid;
   grid-template-rows: minmax(0, 1fr);
-  grid-template-columns: 240px minmax(0, 1fr);
+  grid-template-columns: var(--rail-actual) minmax(0, 1fr);
   gap: var(--space-2);
   height: 100%;
   padding: var(--space-2);
+}
+
+/* ---------- Sidebar resize handles ---------- */
+
+:root[data-resizing],
+:root[data-resizing] * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+
+.resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 3;
+  width: 10px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.resizer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  border-radius: var(--radius-xs);
+  background: rgb(var(--key) / 0.55);
+  opacity: 0;
+  transform: translateX(-50%);
+  transition: opacity var(--quick) var(--ease), background var(--quick) var(--ease);
+}
+
+.resizer:hover::after,
+.resizer:focus-visible::after {
+  opacity: 1;
+}
+
+.resizer.is-dragging::after {
+  background: rgb(var(--key) / 0.9);
+  opacity: 1;
+}
+
+.resizer:focus-visible {
+  outline: 0;
+}
+
+.resizer--rail {
+  top: var(--space-2);
+  bottom: var(--space-2);
+  left: calc(var(--space-2) + var(--rail-actual) - 1px);
+  width: calc(var(--space-2) + 2px);
+}
+
+.resizer--rail::after {
+  top: var(--radius-lg);
+  bottom: var(--radius-lg);
+}
+
+.resizer--side {
+  right: calc(var(--side-actual) - 5px);
 }
 
 /* ---------- Rail ---------- */
@@ -74,7 +139,7 @@
   overflow: hidden;
   border-radius: var(--radius-lg);
   corner-shape: var(--corner);
-  background: var(--fill-panel);
+  background: var(--fill-plate);
   box-shadow: var(--edge-panel), var(--lift-2);
   container: main / inline-size;
 }
@@ -133,6 +198,7 @@
   font-size: var(--size-heading);
   font-weight: var(--weight-medium);
   letter-spacing: var(--track-title);
+  text-wrap: balance;
 }
 
 .page-head p {
@@ -280,6 +346,16 @@
   padding-left: var(--space-2);
 }
 
+.panel__foot-note {
+  align-self: center;
+  margin-right: auto;
+  padding-left: var(--space-2);
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+  font-size: var(--size-xs);
+  font-variant-numeric: tabular-nums;
+}
+
 /* A narrow card gives its readout a line of its own, above the buttons */
 .cards--wide > .panel {
   container: card / inline-size;
@@ -330,10 +406,13 @@
 /* ---------- A chat: conversation and work ---------- */
 
 .chat {
+  --side-actual: clamp(240px, var(--side-width, 320px), calc(100% - 280px));
+
+  position: relative;
   display: grid;
   flex: 1;
   grid-template-rows: minmax(0, 1fr);
-  grid-template-columns: minmax(300px, 400px) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) var(--side-actual);
   min-height: 0;
 }
 
@@ -360,21 +439,14 @@
   flex-direction: column;
   gap: var(--space-1);
   max-height: 30%;
-  padding: var(--space-3) var(--space-4);
+  padding: var(--space-4) var(--space-4) 0;
   overflow-y: auto;
-  background: var(--fill-seam) bottom / 100% 2px no-repeat;
 }
 
 .brief > * {
   flex: none;
   width: min(var(--width-read), 100%);
   margin: 0 auto;
-}
-
-.brief__label {
-  color: var(--ink-3);
-  font-size: var(--size-xs);
-  font-weight: var(--weight-medium);
 }
 
 .brief .said {
@@ -520,6 +592,10 @@
     background: none;
   }
 
+  .chat > .resizer--side {
+    display: none;
+  }
+
   .chat.is-showing-work:not(.chat--solo) .talk {
     display: none;
   }
@@ -532,6 +608,7 @@
 /* ---------- A bot: its conversation, and its details on request ---------- */
 
 .messenger {
+  position: relative;
   display: grid;
   flex: 1;
   grid-template-rows: minmax(0, 1fr);
@@ -540,7 +617,9 @@
 }
 
 .messenger.is-detailing {
-  grid-template-columns: minmax(0, 1fr) 340px;
+  --side-actual: clamp(240px, var(--side-width, 320px), calc(100% - 280px));
+
+  grid-template-columns: minmax(0, 1fr) var(--side-actual);
 }
 
 /* Positioned, so that its movement can be measured from it */
@@ -639,6 +718,10 @@
 
   .details {
     background: none;
+  }
+
+  .messenger > .resizer--side {
+    display: none;
   }
 }
 
@@ -825,6 +908,10 @@
 @media (max-width: 860px) {
   .app {
     grid-template-columns: 64px minmax(0, 1fr);
+  }
+
+  .resizer--rail {
+    display: none;
   }
 }
 

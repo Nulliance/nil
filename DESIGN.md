@@ -36,12 +36,12 @@ apart from light and dark, and every skin comes in both. Both choices are kept
 for next time.
 
 - Default is the look these rules describe.
-- Nulliance follows nulliance.com: warm near-black paper under a field of stars
-  (plain pale grey by day), off-white ink, a quiet blue as key, plain round
-  corners, pill-shaped places, Instrument Sans, no strips of light on controls, a
-  plain pointer light, a primary button struck in ink, and a short rule before
-  each section name.
-- A skin is tokens and nothing else (`tokens.css`, then `tokens-nulliance.css`
+- Modern is a clean, contemporary desktop skin: neutral zinc surfaces in a
+  three-step hierarchy (canvas, workspace plate, elevated cards), hairline 1px
+  borders, an indigo accent, concentric rounded corners, Instrument Sans with
+  Geist Mono, crisp exponential motion, no light strips, and restrained pointer
+  feedback.
+- A skin is tokens and nothing else (`tokens.css`, then `tokens-modern.css`
   over it). Layout, parts, words and motion are shared. Where skins need to
   differ, add a token; no other stylesheet asks which skin is on.
 - A skin's light block repeats every color its dark one sets.

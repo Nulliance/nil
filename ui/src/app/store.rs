@@ -17,7 +17,9 @@ use std::time::Duration;
 use leptos::prelude::*;
 
 use super::models;
-use crate::components::{Look, ModelChoice, PlanStep, Progress, State, Step, Submission};
+use crate::components::{
+    LivePlan, Look, ModelChoice, PlanStep, Progress, State, Step, Submission, TextStream,
+};
 
 /// A lasting teammate: a name, a job, one conversation, and what it is allowed
 /// to do.
@@ -90,6 +92,10 @@ pub enum Kind {
         files: Vec<String>,
     },
     Reply(String),
+    /// A chat reply streaming in from the model. Bots send instant replies instead.
+    Streaming(TextStream),
+    /// A live-updating step-by-step checklist generated for a non-simple chat task.
+    Plan(LivePlan),
     Steps(Vec<Step>),
     Change {
         file: String,
@@ -281,6 +287,7 @@ impl Session {
             newest()
                 .find_map(|kind| match kind {
                     Kind::Reply(text) => Some(text.clone()),
+                    Kind::Streaming(stream) => Some(stream.text()),
                     _ => None,
                 })
                 .unwrap_or_default()
@@ -299,6 +306,7 @@ impl Session {
                             "" => step.title.clone(),
                             detail => format!("{} · {detail}", step.title),
                         }),
+                    Kind::Plan(plan) => plan.active_title(),
                     _ => None,
                 })
                 .unwrap_or_else(|| "Working on it".into()),
@@ -438,6 +446,7 @@ impl Store {
                 CHIEF_SESSION,
                 "Chief",
                 "Your main point of contact. Keeps track of everything, and hands work to the bot best placed to do it.",
+                models::SONNET,
                 &[0, 1, 2, 5],
             ),
             store.make_bot(
@@ -445,6 +454,7 @@ impl Store {
                 ENGINEER_SESSION,
                 "Engineer",
                 "Looks after the code in ~/projects/lantern and keeps its tests honest.",
+                models::ASTRA,
                 &[0, 1],
             ),
             store.make_bot(
@@ -452,6 +462,7 @@ impl Store {
                 ARCHIVIST_SESSION,
                 "Archivist",
                 "Reads, files and indexes your notes and documents.",
+                models::NEON,
                 &[0],
             ),
             store.make_bot(
@@ -459,6 +470,7 @@ impl Store {
                 WATCH_SESSION,
                 "Watch",
                 "Keeps an eye on dependencies and nightly checks, and reports what changed.",
+                models::QWEN,
                 &[1, 2, 5],
             ),
         ];
@@ -501,15 +513,19 @@ impl Store {
         store
     }
 
-    fn make_bot(&self, id: u32, session: u32, name: &str, job: &str, uses: &[usize]) -> Bot {
+    fn make_bot(
+        &self,
+        id: u32,
+        session: u32,
+        name: &str,
+        job: &str,
+        model: &'static str,
+        uses: &[usize],
+    ) -> Bot {
         let count = self.skills.with_value(Vec::len);
-        let (model, edit, run) = untrack(|| {
+        let (edit, run) = untrack(|| {
             let chat = self.chat_access;
-            (
-                chat.model.get(),
-                chat.edit_freely.get(),
-                chat.run_freely.get(),
-            )
+            (chat.edit_freely.get(), chat.run_freely.get())
         });
         self.owner.get_value().with(|| Bot {
             id,
@@ -617,6 +633,12 @@ impl Store {
             .map_or(self.chat_access, |bot| bot.access)
     }
 
+    /// The display name of a bot's own model.
+    pub fn bot_model_name(&self, id: u32) -> &'static str {
+        let model = self.access(Some(id)).model.get();
+        models::name(model)
+    }
+
     /// The model a bot uses, or that chats do, and what else it could be.
     pub fn model_choice(&self, bot: Option<u32>) -> ModelChoice {
         ModelChoice {
@@ -662,10 +684,10 @@ impl Store {
 
     // ---------- Bots ----------
 
-    pub fn create_bot(&self, name: String, job: String, look: Look) -> u32 {
+    pub fn create_bot(&self, name: String, job: String, look: Look, model: &'static str) -> u32 {
         let id = self.next_id();
         let session = self.next_id();
-        let bot = self.make_bot(id, session, &name, &job, &[0, 1]);
+        let bot = self.make_bot(id, session, &name, &job, model, &[0, 1]);
         bot.look.set(look);
         self.sessions
             .update(|all| all.push(blank(session, Some(id))));
@@ -926,8 +948,71 @@ impl Store {
         id
     }
 
+    /// Streams a reply smoothly into a chat, piece by piece, so new characters
+    /// blur into focus. Bots and groups never stream — they reply instantly.
+    fn stream_reply(&self, id: u32, run: u32, text: String) {
+        let stream = self.owner.get_value().with(TextStream::new);
+        let store = *self;
+        let mut active = false;
+        self.edit(id, |t| {
+            if t.run == run && t.is_chat() {
+                store.push(t, Kind::Streaming(stream));
+                active = true;
+            }
+        });
+        if !active {
+            return;
+        }
+
+        let pieces = TextStream::split_tokens(&text);
+        let total = pieces.len();
+        if total == 0 {
+            stream.finish();
+            self.edit(id, |t| {
+                if t.run == run {
+                    t.busy = false;
+                }
+            });
+            return;
+        }
+
+        let mut delay_ms: u64 = 0;
+        for (index, piece) in pieces.into_iter().enumerate() {
+            let pause = if piece.ends_with(['.', '!', '?', '\n']) {
+                55
+            } else if piece.ends_with([',', ';', ':']) {
+                35
+            } else {
+                22
+            };
+            let is_last = index + 1 == total;
+            let this_delay = delay_ms;
+            delay_ms += pause;
+            set_timeout(
+                move || {
+                    let still_running = untrack(|| store.read(id, |t| t.run == run));
+                    if !still_running {
+                        stream.finish();
+                        return;
+                    }
+                    stream.push(piece);
+                    if is_last {
+                        stream.finish();
+                        store.edit(id, |t| {
+                            if t.run == run {
+                                t.busy = false;
+                            }
+                        });
+                    }
+                },
+                Duration::from_millis(this_delay),
+            );
+        }
+    }
+
     pub fn send(&self, id: u32, submission: Submission, reply_to: Option<u32>) {
         let store = *self;
+        let plan_steps = plan_for_task(&submission.text, !submission.files.is_empty());
         let run = self.begin(id, |t| {
             t.fault = None;
             let Submission { text, files } = submission;
@@ -949,17 +1034,86 @@ impl Store {
                 entry.reply_to = reply_to;
             }
         });
-        self.later(id, run, 1800, |store, t| {
-            t.busy = false;
-            store.push(
-                t,
-                Kind::Reply(
-                    "This is a mockup with no model connected, so nothing ran. \
-                     Your message is kept here."
-                        .into(),
-                ),
-            );
-        });
+        let model = models::name(untrack(|| self.chat_access.model.get()));
+        let is_chat = untrack(|| self.read(id, |t| t.run == run && t.is_chat()));
+
+        if is_chat {
+            if let Some(titles) = plan_steps {
+                let count = titles.len();
+                let reply = format!(
+                    "Walked through all {count} steps with {model}. No live model backend is \
+                     connected yet, so nothing ran on your machine — this previews how complex \
+                     tasks track progress step by step and stream their summary."
+                );
+                self.run_chat_plan(id, run, titles, reply);
+                return;
+            }
+        }
+
+        let reply = format!(
+            "Streaming with {model}. No live model backend is connected yet, so nothing ran on \
+             your machine — your message is kept here so you can preview the streaming response."
+        );
+        set_timeout(
+            move || {
+                let active_chat = untrack(|| store.read(id, |t| t.run == run && t.is_chat()));
+                if active_chat {
+                    store.stream_reply(id, run, reply);
+                } else {
+                    store.edit(id, |t| {
+                        if t.run == run {
+                            t.busy = false;
+                            store.push(t, Kind::Reply(reply));
+                        }
+                    });
+                }
+            },
+            Duration::from_millis(260),
+        );
+    }
+
+    /// Generates an inline step-by-step checklist in a chat, advances each step
+    /// live as work progresses, and streams the closing reply once finished.
+    fn run_chat_plan(&self, id: u32, run: u32, titles: Vec<String>, reply: String) {
+        let store = *self;
+        let step_count = titles.len();
+        set_timeout(
+            move || {
+                let plan = store.owner.get_value().with(|| LivePlan::new(titles));
+                let mut inserted = false;
+                store.edit(id, |t| {
+                    if t.run == run && t.is_chat() {
+                        store.push(t, Kind::Plan(plan));
+                        inserted = true;
+                    }
+                });
+                if !inserted {
+                    return;
+                }
+
+                let mut elapsed_ms: u64 = 0;
+                for index in 0..step_count {
+                    elapsed_ms += 680 + (index as u64 % 2) * 140;
+                    let is_last = index + 1 == step_count;
+                    let reply = is_last.then(|| reply.clone());
+                    set_timeout(
+                        move || {
+                            let still_running = untrack(|| store.read(id, |t| t.run == run));
+                            if !still_running {
+                                plan.stop();
+                                return;
+                            }
+                            plan.advance();
+                            if let Some(reply) = reply {
+                                store.stream_reply(id, run, reply);
+                            }
+                        },
+                        Duration::from_millis(elapsed_ms),
+                    );
+                }
+            },
+            Duration::from_millis(160),
+        );
     }
 
     /// Does something to a conversation a moment from now.
@@ -975,12 +1129,21 @@ impl Store {
             t.busy = false;
             let speaker = t.typing.take().or(t.bot);
             for entry in &mut t.entries {
-                if let Kind::Steps(steps) = &mut entry.kind {
-                    for step in steps.iter_mut().filter(|step| step.state == State::Working) {
-                        step.state = State::Idle;
-                        step.detail = "stopped".into();
-                        entry.revision += 1;
+                match &mut entry.kind {
+                    Kind::Steps(steps) => {
+                        for step in steps.iter_mut().filter(|step| step.state == State::Working) {
+                            step.state = State::Idle;
+                            step.detail = "stopped".into();
+                            entry.revision += 1;
+                        }
                     }
+                    Kind::Streaming(stream) if stream.is_streaming_untracked() => {
+                        stream.finish();
+                    }
+                    Kind::Plan(plan) => {
+                        plan.stop();
+                    }
+                    _ => {}
                 }
             }
             pause(&mut t.plan);
@@ -1011,10 +1174,16 @@ impl Store {
         let store = *self;
 
         if answer == Answer::Declined {
-            self.edit(id, |t| {
-                pause(&mut t.plan);
-                store.push_from(t, bot, Kind::Reply(request.refused.into()));
-            });
+            let is_chat = untrack(|| self.read(id, Session::is_chat));
+            if is_chat {
+                let run = self.begin(id, |t| pause(&mut t.plan));
+                self.stream_reply(id, run, request.refused.into());
+            } else {
+                self.edit(id, |t| {
+                    pause(&mut t.plan);
+                    store.push_from(t, bot, Kind::Reply(request.refused.into()));
+                });
+            }
             return;
         }
         if answer == Answer::Always {
@@ -1049,8 +1218,15 @@ impl Store {
                 store.record(bot, format!("{} · {}", action.done, action.result));
                 if next.is_none() {
                     t.plan.iter_mut().for_each(|s| s.progress = Progress::Done);
-                    t.busy = false;
-                    store.push_from(t, bot, Kind::Reply(outcome.into()));
+                    if t.is_chat() {
+                        set_timeout(
+                            move || store.stream_reply(id, run, outcome.into()),
+                            Duration::from_millis(120),
+                        );
+                    } else {
+                        t.busy = false;
+                        store.push_from(t, bot, Kind::Reply(outcome.into()));
+                    }
                 }
             });
         }
@@ -1146,6 +1322,149 @@ fn shorten(text: &str, limit: usize) -> String {
     } else {
         let cut: String = line.chars().take(limit).collect();
         format!("{}…", cut.trim_end())
+    }
+}
+
+/// Decides whether a chat message is a non-simple task that warrants a live
+/// step-by-step checklist, and returns tailored steps for it.
+fn plan_for_task(text: &str, has_files: bool) -> Option<Vec<String>> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() && !has_files {
+        return None;
+    }
+
+    let lower = trimmed.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
+        .filter(|w| !w.is_empty())
+        .collect();
+
+    let has_word = |list: &[&str]| words.iter().any(|w| list.contains(w));
+
+    let audit_verbs = [
+        "audit", "review", "inspect", "evaluate", "assess", "critique",
+    ];
+    let fix_verbs = [
+        "fix",
+        "debug",
+        "investigate",
+        "diagnose",
+        "resolve",
+        "troubleshoot",
+    ];
+    let build_verbs = [
+        "implement",
+        "build",
+        "create",
+        "add",
+        "design",
+        "setup",
+        "configure",
+        "integrate",
+        "wire",
+        "write",
+        "make",
+    ];
+    let refactor_verbs = [
+        "refactor", "clean", "cleanup", "optimize", "migrate", "redesign", "rename", "extract",
+        "convert", "replace", "upgrade", "update",
+    ];
+    let general_verbs = [
+        "analyze",
+        "analyse",
+        "compare",
+        "plan",
+        "check",
+        "deploy",
+        "benchmark",
+        "profile",
+        "document",
+        "test",
+        "verify",
+    ];
+
+    let multi_part = trimmed.contains('\n')
+        || trimmed.contains(';')
+        || trimmed.contains(',')
+        || lower.contains(" and ")
+        || lower.contains(" then ")
+        || lower.contains(" also ")
+        || lower.contains("set up")
+        || lower.contains("hook up");
+
+    let is_complex = has_files
+        || multi_part
+        || words.len() >= 7
+        || has_word(&audit_verbs)
+        || has_word(&fix_verbs)
+        || has_word(&build_verbs)
+        || has_word(&refactor_verbs)
+        || has_word(&general_verbs);
+
+    if !is_complex {
+        return None;
+    }
+
+    let steps: &[&str] = if has_word(&audit_verbs) {
+        &[
+            "Load project guidelines and design rules",
+            "Read relevant source files and styles",
+            "Check layout, contrast and edge cases",
+            "Verify against existing checks and tests",
+            "Write up ranked findings",
+        ]
+    } else if has_word(&fix_verbs) {
+        &[
+            "Locate relevant files and trace the issue",
+            "Isolate root cause and check edge cases",
+            "Draft a focused fix",
+            "Verify behavior and check for regressions",
+        ]
+    } else if has_word(&refactor_verbs) {
+        &[
+            "Map current structure and call sites",
+            "Plan safe incremental changes",
+            "Apply the updates cleanly",
+            "Verify formatting and tests",
+        ]
+    } else if has_word(&build_verbs) {
+        &[
+            "Inspect existing architecture and conventions",
+            "Outline components and state changes",
+            "Implement the requested changes",
+            "Run checks and verify edge cases",
+        ]
+    } else {
+        &[
+            "Gather context from the workspace",
+            "Inspect relevant files and constraints",
+            "Work through the requested task",
+            "Verify results and summarize",
+        ]
+    };
+
+    Some(steps.iter().map(|s| (*s).to_string()).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plan_for_task;
+
+    #[test]
+    fn simple_messages_skip_plan_and_complex_tasks_generate_one() {
+        assert!(plan_for_task("hello", false).is_none());
+        assert!(plan_for_task("what is 2 + 2?", false).is_none());
+        assert!(plan_for_task("explain closures briefly", false).is_none());
+
+        let audit = plan_for_task("Audit the UI", false).expect("audit should generate a plan");
+        assert_eq!(audit.len(), 5);
+        assert!(audit[0].contains("guidelines"));
+
+        let multi = plan_for_task("Read the config and summarize changes", false)
+            .expect("multi-clause task should generate a plan");
+        assert!(multi.len() >= 4);
+
+        assert!(plan_for_task("Look at this", true).is_some());
     }
 }
 

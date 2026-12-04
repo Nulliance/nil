@@ -5,13 +5,14 @@ use leptos::{ev, html, prelude::*};
 
 use super::{
     cards::{state_word, Header},
+    layout::{Edge, ResizeHandle},
     memory::Remembered,
     message_menu::{reveal, MessageMenu, Pickable, Picked},
     store::{Answer, Entry, Kind, Store},
 };
 use crate::components::{
     choices, Button, Change, Chip, Composer, Glyph, Note, Panel, Plan, Quote, Reply, Said, Size,
-    State, Status, Steps, Submission, Tone,
+    State, Status, Steps, StreamingReply, Submission, Tone,
 };
 
 /// Which side shows where there is only room for one.
@@ -141,7 +142,6 @@ pub fn ChatView(store: Store, id: u32) -> impl IntoView {
                         }
                     }
                 >
-                    <span class="brief__label">"Request"</span>
                     <Said text=brief files=brief_files />
                 </div>
                 <div class="thread" node_ref=scroll>
@@ -187,6 +187,7 @@ pub fn ChatView(store: Store, id: u32) -> impl IntoView {
                 </div>
             </section>
             <Show when=move || has_work.get()>
+                <ResizeHandle edge=Edge::Side />
                 <Work store=store id=id state=state showing=showing />
             </Show>
         </div>
@@ -248,6 +249,13 @@ fn line(
             </Pickable>
         }
         .into_any(),
+        Kind::Streaming(stream) => view! {
+            <Pickable menu=menu session=session entry=id>
+                <StreamingReply stream=stream />
+            </Pickable>
+        }
+        .into_any(),
+        Kind::Plan(plan) => view! { <Plan steps=plan.steps state=plan.state /> }.into_any(),
         Kind::Steps(steps) => view! { <Steps steps=steps /> }.into_any(),
         Kind::Change { file, .. } => view! {
             <div class="pointer">

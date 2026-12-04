@@ -6,14 +6,16 @@ use leptos::prelude::*;
 use super::{
     cards::{state_word, Group, Header, Link, ModelPanel, PageHead, PermissionsPanel, Setting},
     groups::GroupCard,
+    layout::{Edge, ResizeHandle},
     memory::FactItem,
     messages::Conversation,
+    models,
     store::{Bot, Store, WORKSPACE},
     Frame, View,
 };
 use crate::components::{
-    Avatar, Button, Glyph, Look, LookEditor, Mark, Panel, Plan, Size, State, Status, TextField,
-    Tone,
+    Avatar, Button, Glyph, Look, LookEditor, Mark, ModelChoice, ModelPicker, Panel, Plan, Size,
+    State, Status, TextField, Tone,
 };
 
 fn ids(store: Store) -> Vec<u32> {
@@ -66,7 +68,7 @@ fn BotCard(store: Store, frame: Frame, id: u32) -> impl IntoView {
         return ().into_any();
     };
     let name = untrack(|| store.bot_name(id));
-    let kind = untrack(|| store.bot_kind(id));
+    let subtitle = untrack(|| format!("{} · {}", store.bot_kind(id), store.bot_model_name(id)));
     let job = bot.job.get_untracked();
     let state = Memo::new(move |_| store.bot_state(id));
     let open = Callback::new(move |()| frame.open_bot(store, id));
@@ -75,7 +77,7 @@ fn BotCard(store: Store, frame: Frame, id: u32) -> impl IntoView {
     view! {
         <Panel
             title=name
-            subtitle=kind
+            subtitle=subtitle
             actions=move || view! { <Avatar look=look large=true state=state /> }
             on_open=open
             footer=move || view! {
@@ -109,14 +111,15 @@ pub fn BotView(store: Store, frame: Frame, id: u32) -> impl IntoView {
 
     let session = bot.session;
     let name = Signal::derive(move || store.bot_name(id));
-    let kind = Signal::derive(move || store.bot_kind(id).to_string());
+    let subtitle =
+        Signal::derive(move || format!("{} · {}", store.bot_kind(id), store.bot_model_name(id)));
     let state = Memo::new(move |_| store.bot_state(id));
     let details = RwSignal::new(false);
     let toggle = Callback::new(move |()| details.update(|open| *open = !*open));
     let stop = Callback::new(move |()| store.stop(session));
 
     view! {
-        <Header title=name subtitle=kind mark=Some(Mark::Bot(Signal::derive(move || store.look(id))))>
+        <Header title=name subtitle=subtitle mark=Some(Mark::Bot(Signal::derive(move || store.look(id))))>
             <Show when=move || state.get() == State::Working>
                 <Button label="Stop" tone=Tone::Working size=Size::Small on_press=stop />
             </Show>
@@ -135,6 +138,7 @@ pub fn BotView(store: Store, frame: Frame, id: u32) -> impl IntoView {
         <div class="messenger" class:is-detailing=move || details.get()>
             <Conversation store=store session=session />
             <Show when=move || details.get()>
+                <ResizeHandle edge=Edge::Side />
                 <Details store=store frame=frame bot=bot.clone() />
             </Show>
         </div>
@@ -336,6 +340,12 @@ fn Removal(store: Store, frame: Frame, id: u32) -> impl IntoView {
 pub fn NewBot(store: Store, frame: Frame) -> impl IntoView {
     let name = RwSignal::new(String::new());
     let job = RwSignal::new(String::new());
+    let model = RwSignal::new(store.chat_access.model.get_untracked());
+    let choice = ModelChoice {
+        models: &models::MODELS,
+        chosen: model,
+        favorites: store.favorites,
+    };
     // Its look follows its name until one is picked
     let look = RwSignal::new(Look::suggested(""));
     let picked = RwSignal::new(false);
@@ -353,6 +363,7 @@ pub fn NewBot(store: Store, frame: Frame) -> impl IntoView {
             name.get_untracked().trim().to_string(),
             job.get_untracked().trim().to_string(),
             look.get_untracked(),
+            model.get_untracked(),
         );
         frame.open_bot(store, id);
     });
@@ -389,11 +400,26 @@ pub fn NewBot(store: Store, frame: Frame) -> impl IntoView {
                         placeholder="Drafts release notes from merged changes."
                         hint="What it is for, what it should look at, and when it should ask you."
                     />
+                    <div class="field">
+                        <span class="field__label">"Model"</span>
+                        <div class="choice-row">
+                            <ModelPicker choice=choice framed=true />
+                        </div>
+                        <p class="field__note">
+                            {move || {
+                                if models::is_local(model.get()) {
+                                    "Runs on this machine and works offline."
+                                } else {
+                                    "What it is sent leaves this machine."
+                                }
+                            }}
+                        </p>
+                    </div>
                     <LookEditor look=look on_edit=pick />
                 </div>
             </Panel>
             <p class="group__more">
-                "It starts with the model and permissions set in Settings."
+                "It starts with the permissions set in Settings."
             </p>
         </div>
     }

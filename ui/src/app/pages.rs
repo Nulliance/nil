@@ -4,6 +4,7 @@ use leptos::prelude::*;
 
 use super::{
     cards::{BotPicker, ModelPanel, PageHead, PermissionsPanel},
+    layout::Layout,
     memory::FactItem,
     store::{Routine, Store},
     Frame, View,
@@ -348,6 +349,20 @@ pub fn Memory(store: Store) -> impl IntoView {
 #[component]
 pub fn Settings(store: Store, frame: Frame, appearance: Appearance) -> impl IntoView {
     let components = Callback::new(move |()| frame.go(View::Components));
+    let layout = expect_context::<Layout>();
+    let reset_sidebars = Callback::new(move |()| layout.reset());
+    let sidebars_default = Signal::derive(move || layout.is_default());
+    let sidebars_note = Signal::derive(move || {
+        if layout.is_default() {
+            "Sidebars at default width".to_string()
+        } else {
+            format!(
+                "Left {:.0}px · Right {:.0}px",
+                layout.rail.get(),
+                layout.side.get()
+            )
+        }
+    });
     let server_state = Signal::derive(move || {
         if store.server_unreached() {
             State::Fault
@@ -371,7 +386,18 @@ pub fn Settings(store: Store, frame: Frame, appearance: Appearance) -> impl Into
                 subtitle=Signal::stored("Looks, and how chats behave".to_string())
             />
             <div class="cards cards--wide">
-                <Panel title="Appearance">
+                <Panel
+                    title="Appearance"
+                    footer=move || view! {
+                        <span class="panel__foot-note">{move || sidebars_note.get()}</span>
+                        <Button
+                            label="Reset sidebars"
+                            size=Size::Small
+                            disabled=sidebars_default
+                            on_press=reset_sidebars
+                        />
+                    }
+                >
                     <div class="choice-row" role="group" aria-label="Mode">
                         {choices(&THEMES, appearance.theme)}
                     </div>
@@ -379,7 +405,7 @@ pub fn Settings(store: Store, frame: Frame, appearance: Appearance) -> impl Into
                     <div class="choice-row choice-row--next" role="group" aria-label="Skin">
                         {choices(&SKINS, appearance.skin)}
                     </div>
-                    <p>"The skin sets color, shape and type. Nulliance follows nulliance.com."</p>
+                    <p>"The skin sets color, shape and type. Modern uses clean neutral surfaces, hairline borders and no light strips."</p>
                 </Panel>
                 <Panel title="Local model server" fault=Signal::derive(move || server_state.get() == State::Fault)>
                     <div class="form">

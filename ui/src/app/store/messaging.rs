@@ -296,6 +296,7 @@ impl Store {
                     Some((true, e.from, text))
                 }
                 Kind::Reply(text) => Some((false, e.from, text.clone())),
+                Kind::Streaming(stream) => Some((false, e.from, stream.text())),
                 _ => None,
             })
         });

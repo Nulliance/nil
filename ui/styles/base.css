@@ -16,6 +16,7 @@ body {
   background: var(--fill-room);
   background-attachment: fixed;
   color: var(--ink);
+  accent-color: rgb(var(--key));
   font-family: var(--font-text);
   font-size: var(--size-md);
   font-weight: var(--weight-regular);

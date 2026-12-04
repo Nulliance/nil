@@ -28,11 +28,11 @@ pub const THEMES: [(&str, Theme); 3] = [
 pub enum Skin {
     #[default]
     Default,
-    /// After nulliance.com.
-    Nulliance,
+    /// A clean, modern desktop skin.
+    Modern,
 }
 
-pub const SKINS: [(&str, Skin); 2] = [("Default", Skin::Default), ("Nulliance", Skin::Nulliance)];
+pub const SKINS: [(&str, Skin); 2] = [("Default", Skin::Default), ("Modern", Skin::Modern)];
 
 /// How the app looks, as chosen.
 #[derive(Clone, Copy)]
@@ -59,7 +59,7 @@ pub fn use_appearance() -> Appearance {
             "data-skin",
             match skin.get() {
                 Skin::Default => "default",
-                Skin::Nulliance => "nulliance",
+                Skin::Modern => "modern",
             },
         );
         // Only once a frame in the new look is painted. The second callback comes

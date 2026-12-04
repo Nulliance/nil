@@ -65,6 +65,7 @@
   --ink-on-tint: #ffffff; /* words on a bot's own color */
 
   /* ---------- Fills: every surface is one of these ---------- */
+  --fill-plate: var(--fill-panel);
   --fill-panel: linear-gradient(180deg, var(--surface-2), var(--surface-1));
   --fill-raised: linear-gradient(180deg, var(--surface-3), #171d29);
   --fill-well: var(--surface-1);
@@ -257,10 +258,12 @@
   --calm: 380ms; /* light moving across surfaces */
   --glide: 280ms; /* things arriving, and making room */
   --leave: 180ms; /* things going, a little quicker than they came */
+  --stream-in: 220ms; /* each arriving token resolving into focus */
   /* The sign of writing, which a reply grows out of */
   --typing-width: 64px;
   --typing-height: 37px;
   --sweep: 2.4s; /* one pass of the working light */
+  --spin: 0.9s; /* one turn of a live step indicator */
   --pulse: 1.2s; /* one round of the typing dots */
   /* One round of each way a bot's pattern moves, and quicker while it works */
   --px-sig: 2.4s;

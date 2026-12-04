@@ -180,7 +180,13 @@
 @media (max-width: 860px) {
   .row--place {
     justify-content: center;
+    min-height: calc(var(--control-md) + var(--space-1));
     padding: 0;
+  }
+
+  .row--place .icon {
+    width: calc(var(--icon-lg) + 2px);
+    height: calc(var(--icon-lg) + 2px);
   }
 
   .row--place .row__text {
@@ -199,8 +205,49 @@
     box-shadow: 0 0 0 2px var(--mark-gap);
   }
 
+  /* With names hidden, bot and group marks have room to sit at full size */
+  .row--nested {
+    min-height: calc(var(--control-md) + var(--space-2));
+    padding-block: var(--space-1);
+  }
+
+  .row--nested > .avatar,
+  .row--nested > .faces {
+    width: calc(var(--control-sm) + var(--space-1));
+    height: calc(var(--control-sm) + var(--space-1));
+  }
+
+  .row--nested > .avatar {
+    padding: 3px;
+    border-radius: var(--radius-sm);
+  }
+
+  .row--nested .faces .avatar {
+    padding: 2px;
+  }
+
+  .row--nested .lamp {
+    left: calc(50% + var(--space-3));
+  }
+
   /* With no room for names, only what has a mark of its own can be told apart */
   .row--nested:has(.row__gutter) {
     display: none;
+  }
+}
+
+@media (max-width: 560px) {
+  .row--nested {
+    min-height: calc(var(--control-md) + var(--space-1));
+  }
+
+  .row--nested > .avatar,
+  .row--nested > .faces {
+    width: var(--control-sm);
+    height: var(--control-sm);
+  }
+
+  .row--nested .lamp {
+    left: calc(50% + var(--space-2) + 2px);
   }
 }

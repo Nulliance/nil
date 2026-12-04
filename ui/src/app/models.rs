@@ -37,6 +37,8 @@ const fn model(
 
 pub const QWEN: &str = "qwen4-35b";
 pub const SONNET: &str = "claude-sonnet-5-5";
+pub const ASTRA: &str = "gpt-6.2-astra";
+pub const NEON: &str = "gemini-4-neon";
 
 /// The current line of each maker, as of December 2026.
 pub static MODELS: [Model; 17] = [
@@ -63,6 +65,14 @@ pub static MODELS: [Model; 17] = [
         &GOOGLE,
     ),
 ];
+
+/// The display name for a model id.
+pub fn name(id: &'static str) -> &'static str {
+    MODELS
+        .iter()
+        .find(|model| model.id == id)
+        .map_or(id, |model| model.name)
+}
 
 /// Whether a model runs here, so that nothing it is sent leaves.
 pub fn is_local(id: &str) -> bool {

@@ -7,6 +7,7 @@ mod chat;
 mod chats;
 mod dashboard;
 mod groups;
+mod layout;
 mod memory;
 mod message_menu;
 mod messages;
@@ -22,6 +23,7 @@ use crate::{
     bench::Bench,
     theme::{use_appearance, Appearance},
 };
+use layout::{Edge, Layout, ResizeHandle};
 use rail::Rail;
 use store::Store;
 
@@ -87,6 +89,8 @@ impl Frame {
 #[component]
 pub fn App() -> impl IntoView {
     let appearance = use_appearance();
+    let layout = Layout::new();
+    provide_context(layout);
     let store = Store::new();
     let frame = Frame {
         view: RwSignal::new(View::Dashboard),
@@ -125,6 +129,7 @@ fn Shell(store: Store, frame: Frame, appearance: Appearance) -> impl IntoView {
     view! {
         <div class="app">
             <Rail store=store frame=frame />
+            <ResizeHandle edge=Edge::Rail />
             <main class="main rimmed">
                 {move || match frame.view.get() {
                     View::Dashboard | View::Components => {

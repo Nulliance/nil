@@ -4,6 +4,7 @@ use leptos::prelude::*;
 
 use super::{
     cards::{state_word, Header, PageHead},
+    layout::{Edge, ResizeHandle},
     messages::Conversation,
     store::{Store, GROUP_SIZE},
     Frame, View,
@@ -108,6 +109,7 @@ pub fn GroupView(store: Store, frame: Frame, id: u32) -> impl IntoView {
         <div class="messenger" class:is-detailing=move || details.get()>
             <Conversation store=store session=id />
             <Show when=move || details.get()>
+                <ResizeHandle edge=Edge::Side />
                 <aside class="details" aria-label="Details">
                     <Panel title="Group">
                         <TextField

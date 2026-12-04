@@ -520,7 +520,7 @@ fn card(store: Store, session: u32, grouped: bool, entry: Entry) -> AnyView {
     let id = entry.id;
     let from = entry.from;
     match entry.kind {
-        Kind::Said { .. } | Kind::Reply(_) => ().into_any(),
+        Kind::Said { .. } | Kind::Reply(_) | Kind::Streaming(_) | Kind::Plan(_) => ().into_any(),
         Kind::Steps(steps) => view! { <Steps steps=steps /> }.into_any(),
         Kind::Change {
             file,

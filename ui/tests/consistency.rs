@@ -4,7 +4,7 @@
 
 use std::{fs, path::Path};
 
-const SOURCES_OF_TRUTH: [&str; 2] = ["tokens.css", "tokens-nulliance.css"];
+const SOURCES_OF_TRUTH: [&str; 2] = ["tokens.css", "tokens-modern.css"];
 
 /// Returns why a CSS line breaks the rules, if it does.
 fn violation(line: &str) -> Option<&'static str> {

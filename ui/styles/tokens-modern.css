@@ -1,0 +1,231 @@
+/*
+ * The Modern skin: neutral zinc surfaces, crisp 1px hairline borders, a clear
+ * three-step surface ladder (canvas -> workspace plate -> elevated cards),
+ * clean solid fills with no glowing light strips, concentric rounded corners,
+ * indigo accent, and snappy exponential motion.
+ *
+ * Like `tokens.css`, which it overrides, this may hold raw values. Anything not
+ * named here is shared with the default skin. The light block repeats every
+ * color the dark one sets.
+ */
+
+@font-face {
+  /* SIL Open Font License, Latin subset, variable weight */
+  font-family: "Instrument Sans";
+  src: url("fonts/instrument-sans-latin-wght-normal.woff2") format("woff2");
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+:root[data-skin="modern"] {
+  /* ---------- Semantic accent & state channels ---------- */
+  --key: 129 140 248;
+  --bounce: 245 158 11;
+  --fault: 248 113 113;
+  --shade: 9 9 11;
+
+  /* ---------- Ground and surfaces: neutral obsidian-zinc ladder ---------- */
+  --void: #09090b;
+  --surface-1: #0f0f13;
+  --surface-2: #16161c;
+  --surface-3: #1f1f27;
+  --fill-room: var(--void);
+
+  /* ---------- Text (WCAG AA+ contrast on dark surfaces) ---------- */
+  --ink-bright: #fafafa;
+  --ink: #ececef;
+  --ink-2: #a1a1aa;
+  --ink-3: #82828e;
+  --ink-on-key: #ffffff;
+
+  /* ---------- Fills: flat, layered surfaces without decorative gradients ---------- */
+  --fill-plate: var(--surface-1);
+  --fill-panel: var(--surface-2);
+  --fill-raised: var(--surface-3);
+  --fill-well: #121217;
+  --fill-key: linear-gradient(180deg, #5a52f0, #4f46e5);
+  --fill-raised-pressed: #262630;
+  --fill-key-pressed: #4338ca;
+
+  /* ---------- Rims: crisp 1px hairlines ---------- */
+  --rim-face: linear-gradient(
+    180deg,
+    rgb(var(--white) / 0.11) 0%,
+    rgb(var(--white) / 0.065) 100%
+  );
+  --rim-key: linear-gradient(
+    180deg,
+    rgb(var(--white) / 0.24) 0%,
+    rgb(var(--white) / 0.06) 100%
+  );
+  --rim-working: linear-gradient(
+    180deg,
+    rgb(var(--bounce) / 0.45) 0%,
+    rgb(var(--bounce) / 0.25) 100%
+  );
+  --rim-well: linear-gradient(180deg, rgb(var(--white) / 0.1), rgb(var(--white) / 0.1));
+  --rim-focus: linear-gradient(180deg, rgb(var(--key) / 0.55), rgb(var(--key) / 0.72));
+  --rim-fault: linear-gradient(180deg, rgb(var(--fault) / 0.48), rgb(var(--fault) / 0.62));
+
+  /* Controls rely on clean borders and contrast rather than lower light strips */
+  --strip-strength: 0;
+
+  /* ---------- Fields ---------- */
+  --fill-field: #0c0c10;
+  --edge-field: 0 1px 2px rgb(var(--black) / 0.28);
+
+  /* ---------- Edges & dividers ---------- */
+  --edge-raised: inset 0 1px 0 rgb(var(--white) / 0.04);
+  --edge-well: inset 0 0 0 1px rgb(var(--white) / 0.06);
+  --edge-panel: 0 0 0 1px rgb(var(--black) / 0.45);
+  --seam-cut: rgb(var(--white) / 0.07);
+  --seam-lip: transparent;
+  --fill-lamp: rgb(var(--white) / 0.12);
+  --edge-lamp: 0 0 transparent;
+  --scroll-thumb: rgb(var(--white) / 0.15);
+  --edge-cap: 0 1px 2px rgb(var(--black) / 0.3);
+  --edge-cap-pressed: inset 0 1px 2px rgb(var(--black) / 0.35);
+  --edge-key-pressed: inset 0 1px 2px rgb(var(--black) / 0.3);
+
+  /* ---------- Pointer light: restrained hairline feedback ---------- */
+  --sheen-face: var(--white);
+  --sheen-cap: var(--white);
+  --spot-face-core: rgb(var(--white) / 0.18);
+  --spot-face-fall: rgb(var(--white) / 0.05);
+  --spot-cap-core: rgb(var(--white) / 0.45);
+  --spot-cap-fall: rgb(var(--white) / 0.12);
+
+  /* ---------- Elevation: soft, physically layered shadows ---------- */
+  --lift-1: 0 1px 2px rgb(var(--black) / 0.28);
+  --lift-2:
+    0 1px 2px rgb(var(--black) / 0.25),
+    0 8px 24px -12px rgb(var(--black) / 0.55);
+  --lift-3:
+    0 2px 4px rgb(var(--black) / 0.35),
+    0 16px 40px -12px rgb(var(--black) / 0.65);
+  --halo-off: 0 0 0 3px rgb(var(--key) / 0);
+  --halo-on: 0 0 0 3px rgb(var(--key) / 0.18);
+  --halo-found: 0 0 0 3px rgb(var(--key) / 0.55);
+
+  /* ---------- Shape: concentric rounded geometry ---------- */
+  --corner: round;
+  --radius-xs: 5px;
+  --radius-sm: 7px;
+  --radius-md: 8px;
+  --radius-lg: 16px;
+  --radius-bubble: 16px;
+  --radius-row: 8px;
+
+  /* ---------- Type ---------- */
+  --font-display: "Instrument Sans", "Geist", "Segoe UI", system-ui, sans-serif;
+  --font-text: "Instrument Sans", "Geist", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "Geist Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
+  --track-body: -0.008em;
+  --track-title: -0.022em;
+  --size-heading: 22px;
+  --eyebrow-width: 0px;
+  --eyebrow-gap: 0px;
+  --fill-logo: linear-gradient(var(--ink), var(--ink));
+
+  /* ---------- Rows ---------- */
+  --fill-row: var(--surface-3);
+  --rim-row: linear-gradient(180deg, rgb(var(--white) / 0.09), rgb(var(--white) / 0.05));
+  --edge-row: 0 1px 2px rgb(var(--black) / 0.22);
+
+  /* ---------- Motion: crisp exponential ease-out ---------- */
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --quick: 120ms;
+  --calm: 220ms;
+  --glide: 220ms;
+  --leave: 150ms;
+  --stream-in: 200ms;
+
+  /* ---------- Marks ---------- */
+  --fill-mark: linear-gradient(180deg, #1d1d24, #0d0d11);
+}
+
+:root[data-skin="modern"][data-theme="light"] {
+  --key: 79 70 229;
+  --bounce: 180 83 9;
+  --fault: 220 38 38;
+  --shade: 15 23 42;
+
+  --void: #f3f4f6;
+  --surface-1: #f9fafb;
+  --surface-2: #ffffff;
+  --surface-3: #ffffff;
+  --fill-room: var(--void);
+
+  --ink-bright: #09090b;
+  --ink: #18181b;
+  --ink-2: #52525b;
+  --ink-3: #6b6b76;
+  --ink-on-key: #ffffff;
+
+  --fill-plate: var(--surface-1);
+  --fill-panel: var(--surface-2);
+  --fill-raised: var(--surface-3);
+  --fill-well: #f0f1f4;
+  --fill-key: linear-gradient(180deg, #5850ec, #4f46e5);
+  --fill-raised-pressed: #f1f2f5;
+  --fill-key-pressed: #4338ca;
+
+  --rim-face: linear-gradient(
+    180deg,
+    rgb(var(--shade) / 0.08) 0%,
+    rgb(var(--shade) / 0.11) 100%
+  );
+  --rim-key: linear-gradient(
+    180deg,
+    rgb(var(--white) / 0.22) 0%,
+    rgb(var(--black) / 0.14) 100%
+  );
+  --rim-working: linear-gradient(
+    180deg,
+    rgb(var(--bounce) / 0.34) 0%,
+    rgb(var(--bounce) / 0.48) 100%
+  );
+  --rim-well: linear-gradient(180deg, rgb(var(--shade) / 0.14), rgb(var(--shade) / 0.14));
+  --rim-focus: linear-gradient(180deg, rgb(var(--key) / 0.52), rgb(var(--key) / 0.68));
+  --rim-fault: linear-gradient(180deg, rgb(var(--fault) / 0.48), rgb(var(--fault) / 0.62));
+
+  --fill-field: var(--surface-3);
+  --edge-field: 0 1px 2px rgb(var(--shade) / 0.04);
+
+  --edge-raised: inset 0 1px 0 rgb(var(--white) / 0.8);
+  --edge-well: inset 0 0 0 1px rgb(var(--shade) / 0.08);
+  --edge-panel: 0 0 0 1px rgb(var(--shade) / 0.03);
+  --seam-cut: rgb(var(--shade) / 0.08);
+  --seam-lip: transparent;
+  --fill-lamp: rgb(var(--shade) / 0.14);
+  --edge-lamp: 0 0 transparent;
+  --scroll-thumb: rgb(var(--shade) / 0.18);
+  --edge-cap: 0 1px 2px rgb(var(--shade) / 0.05);
+  --edge-cap-pressed: inset 0 1px 2px rgb(var(--shade) / 0.08);
+  --edge-key-pressed: inset 0 1px 2px rgb(var(--black) / 0.25);
+
+  --sheen-face: var(--shade);
+  --sheen-cap: var(--white);
+  --spot-face-core: rgb(var(--shade) / 0.2);
+  --spot-face-fall: rgb(var(--shade) / 0.05);
+  --spot-cap-core: rgb(var(--white) / 0.5);
+  --spot-cap-fall: rgb(var(--white) / 0.15);
+
+  --lift-1: 0 1px 2px rgb(var(--shade) / 0.05);
+  --lift-2:
+    0 1px 2px rgb(var(--shade) / 0.04),
+    0 6px 18px -8px rgb(var(--shade) / 0.1);
+  --lift-3:
+    0 2px 4px rgb(var(--shade) / 0.06),
+    0 16px 36px -12px rgb(var(--shade) / 0.16);
+  --halo-off: 0 0 0 3px rgb(var(--key) / 0);
+  --halo-on: 0 0 0 3px rgb(var(--key) / 0.16);
+  --halo-found: 0 0 0 3px rgb(var(--key) / 0.45);
+
+  --fill-logo: linear-gradient(var(--ink), var(--ink));
+  --fill-row: var(--surface-3);
+  --rim-row: linear-gradient(180deg, rgb(var(--shade) / 0.08), rgb(var(--shade) / 0.1));
+  --edge-row: 0 1px 2px rgb(var(--shade) / 0.05);
+
+  --fill-mark: linear-gradient(180deg, #1d1d24, #0d0d11);
+}
