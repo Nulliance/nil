@@ -22,7 +22,7 @@ const PLACES: [(View, &str); 10] = [
     (View::NewBot, "New bot"),
     (View::NewGroup, "New group"),
     (View::Schedules, "Schedules"),
-    (View::Skills, "Skills"),
+    (View::Skills, "Agent capabilities"),
     (View::Memory, "Memory"),
     (View::Settings, "Settings"),
 ];

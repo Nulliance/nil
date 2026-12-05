@@ -1434,7 +1434,7 @@ fn ToolsSection(store: Store, frame: Frame) -> impl IntoView {
         </Panel>
 
         <div class="cards cards--wide">
-            <Panel title="Web search" subtitle="Search provider used by the Web search skill">
+            <Panel title="Web search" subtitle="Search provider used by the Web search capability">
                 <div class="form">
                     <div class="choice-row" role="group" aria-label="Web search provider">
                         {choices(&WEB_SEARCH_PROVIDERS, search_provider)}
@@ -1472,7 +1472,7 @@ fn ToolsSection(store: Store, frame: Frame) -> impl IntoView {
 
             <Panel
                 title="Messaging & updates"
-                subtitle="Delivery target used by the Messages skill"
+                subtitle="Delivery target used by the Messages capability"
                 working=Signal::derive(move || msg_state.get() == State::Working)
                 fault=Signal::derive(move || msg_state.get() == State::Fault)
                 footer=move || view! {
@@ -1549,10 +1549,10 @@ fn ToolsSection(store: Store, frame: Frame) -> impl IntoView {
             </Panel>
 
             <Panel
-                title="Built-in skills"
+                title="Agent capabilities"
                 subtitle="Files, Terminal, Web search, Browser, Messages and Schedules"
                 footer=move || view! {
-                    <Button label="Open Skills" size=Size::Small icon=Glyph::Skill on_press=open_skills />
+                    <Button label="Open Capabilities" size=Size::Small icon=Glyph::Skill on_press=open_skills />
                 }
             >
                 <p>"Switch individual capabilities on or off globally, or per bot in each bot’s details."</p>

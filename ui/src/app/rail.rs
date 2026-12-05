@@ -126,7 +126,7 @@ pub fn Rail(store: Store, frame: Frame) -> impl IntoView {
             </div>
             <div class="rail__end">
                 {place("Schedules", Glyph::Clock, View::Schedules, &[], none, schedules)}
-                {place("Skills", Glyph::Skill, View::Skills, &[], none, quiet)}
+                {place("Capabilities", Glyph::Skill, View::Skills, &[], none, quiet)}
                 {place("Memory", Glyph::Memory, View::Memory, &[], none, quiet)}
                 {place("Settings", Glyph::Settings, View::Settings, &[], none, quiet)}
             </div>

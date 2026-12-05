@@ -379,7 +379,7 @@ fn Details(store: Store, frame: Frame, bot: Bot) -> impl IntoView {
                 web=access.web_freely
             />
             <ModelPanel choice=store.model_choice(Some(id)) />
-            <Panel title="Skills" subtitle="What it may reach for">
+            <Panel title="Agent capabilities" subtitle="What this bot may reach for">
                 {move || {
                     store
                         .skills

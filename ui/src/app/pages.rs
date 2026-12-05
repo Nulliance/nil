@@ -352,7 +352,7 @@ pub fn Skills(store: Store, frame: Frame) -> impl IntoView {
 
     view! {
         <div class="page">
-            <PageHead title=Signal::stored("Skills".to_string()) subtitle=count>
+            <PageHead title=Signal::stored("Agent capabilities".to_string()) subtitle=count>
                 <Button
                     label="Configure tools & MCP"
                     size=Size::Small

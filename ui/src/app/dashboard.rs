@@ -265,7 +265,7 @@ fn MachinePanel(store: Store, frame: Frame) -> impl IntoView {
                 <Link title="Model server" meta=server state=server_state on_press=go_settings(SettingsTab::Providers) />
                 <Link title="Cloud providers" meta=providers on_press=go_settings(SettingsTab::Providers) />
                 <Link title="MCP servers" meta=mcp on_press=go_settings(SettingsTab::Tools) />
-                <Link title="Skills" meta=skills on_press=go(View::Skills) />
+                <Link title="Agent capabilities" meta=skills on_press=go(View::Skills) />
                 <Link title="Memory" meta=memory on_press=go(View::Memory) />
             </div>
         </Panel>
