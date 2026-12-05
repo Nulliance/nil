@@ -1,43 +1,48 @@
 # Null Agent
 
-An agent desktop app in Rust: Leptos for the interface, Tauri for the window.
+A local-first desktop AI agent and persistent bot app built entirely in Rust: Leptos (WASM) for the interface, Tauri 2 for the native desktop shell, and an async Rust backend supporting Anthropic, OpenAI, Google Gemini, OpenAI-compatible endpoints, and local servers (Ollama / LM Studio / vLLM).
 
 ## Layout
 
-- `ui/`: the interface. Components in `ui/src/components`, styles in `ui/styles`.
-- `src-tauri/`: the desktop shell.
-- `DESIGN.md`: the design rules every component follows.
+- `ui/`: Leptos CSR frontend (`ui/src/components`, `ui/src/app`, `ui/styles`).
+- `src-tauri/`: Native Tauri 2 desktop backend (streaming providers, prompt caching, workspace tools, MCP client, subagents, cron scheduler, system tray, and atomic persistence).
+- `DESIGN.md`: Visual and token rules enforced by `ui/tests/consistency.rs`.
 
 ## Requirements
 
 ```powershell
 rustup target add wasm32-unknown-unknown
-```
-
-```powershell
 cargo install trunk --locked
-```
-
-```powershell
 cargo install tauri-cli --version "^2" --locked
 ```
 
-## Run
+## Development
 
-Desktop app:
+Run the full desktop app (frontend + Rust backend):
 
 ```powershell
 cargo tauri dev
 ```
 
-Interface only, in a browser at http://localhost:1420:
+Run the UI preview alone in a browser at `http://localhost:1420`:
 
 ```powershell
 trunk serve
 ```
 
-## Check
+## Build Installers
+
+Build optimized release binaries and platform installers (Windows NSIS `.exe` / `.msi`, macOS `.dmg`, Linux `.AppImage` / `.deb`):
 
 ```powershell
-cargo test -p null-ui
+cargo tauri build
+```
+
+Push a version tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`) to trigger automated multi-platform release builds via `.github/workflows/release.yml`.
+
+## Tests
+
+```powershell
+cargo test --workspace
+cargo check --target wasm32-unknown-unknown -p null-ui
 ```

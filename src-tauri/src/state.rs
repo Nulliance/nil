@@ -11,7 +11,7 @@ use std::{
 
 use chrono::Local;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::{
@@ -259,9 +259,46 @@ impl AppState {
     }
 
     pub fn emit(&self, event: BackendEvent) {
+        let mut window_unfocused = false;
         if let Ok(guard) = self.emitter.lock() {
             if let Some(handle) = guard.as_ref() {
                 let _ = handle.emit(BACKEND_EVENT_CHANNEL, &event);
+                window_unfocused = handle
+                    .get_webview_window("main")
+                    .map(|w| !w.is_visible().unwrap_or(true) || !w.is_focused().unwrap_or(true))
+                    .unwrap_or(false);
+            }
+        }
+        if window_unfocused {
+            let s = self.settings();
+            if s.notifications_enabled {
+                match &event {
+                    BackendEvent::PermissionRequested { question, .. }
+                        if s.notify_permissions =>
+                    {
+                        crate::os::send_desktop_notification(
+                            "Null Agent · Permission needed".into(),
+                            question.clone(),
+                        );
+                    }
+                    BackendEvent::RunFault { message, .. } if s.notify_faults => {
+                        crate::os::send_desktop_notification(
+                            "Null Agent · Action needed".into(),
+                            message.clone(),
+                        );
+                    }
+                    BackendEvent::ScheduleStatus {
+                        last_run,
+                        last_error,
+                        ..
+                    } if s.notify_schedules => {
+                        let body = last_error
+                            .clone()
+                            .unwrap_or_else(|| format!("Schedule finished ({last_run})"));
+                        crate::os::send_desktop_notification("Null Agent · Schedule".into(), body);
+                    }
+                    _ => {}
+                }
             }
         }
     }
@@ -748,13 +785,17 @@ fn save_persisted_state(state: &PersistedState) -> std::io::Result<()> {
     fs::create_dir_all(&dir)?;
     let settings_bytes = serde_json::to_vec_pretty(&state.bootstrap.settings)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    atomic_write(&dir.join("settings.json"), &settings_bytes)?;
+    let settings_file = dir.join("settings.json");
+    atomic_write(&settings_file, &settings_bytes)?;
+    crate::os::restrict_secret_file(&settings_file);
 
     // Keep default bootstrap settings pointer synced if user configured a custom data_dir
     let default_dir = default_state_dir();
     if dir != default_dir {
         let _ = fs::create_dir_all(&default_dir);
-        let _ = atomic_write(&default_dir.join("settings.json"), &settings_bytes);
+        let default_settings = default_dir.join("settings.json");
+        let _ = atomic_write(&default_settings, &settings_bytes);
+        crate::os::restrict_secret_file(&default_settings);
     }
 
     let state_bytes = serde_json::to_vec_pretty(state)

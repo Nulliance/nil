@@ -30,12 +30,24 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "publisher": "Nulliance",
+    "copyright": "Copyright © Nulliance",
+    "category": "DeveloperTool",
+    "shortDescription": "Local-first desktop AI agent and persistent bot teammate app",
+    "longDescription": "Null Agent is a native Rust desktop application for coding agents, persistent AI bots, multi-bot groups, background schedules, MCP tools, and local or cloud LLMs.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "displayLanguageSelector": false
+      }
+    }
   }
 }

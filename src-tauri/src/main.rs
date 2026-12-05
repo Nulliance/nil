@@ -4,6 +4,7 @@
 mod agent;
 mod commands;
 mod mcp;
+mod os;
 mod protocol;
 mod providers;
 mod scheduler;
@@ -12,7 +13,12 @@ mod tools;
 
 use std::{thread, time::Duration};
 
-use tauri::{window::Color, Manager, WebviewWindow};
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    window::Color,
+    Manager, WebviewWindow, WindowEvent,
+};
 
 use crate::state::AppState;
 
@@ -39,11 +45,26 @@ fn reveal(window: &WebviewWindow) {
     }
 }
 
+fn show_and_focus(window: &WebviewWindow) {
+    let _ = window.show();
+    let _ = window.unminimize();
+    let _ = window.set_focus();
+}
+
 fn main() {
     let app_state = AppState::load();
+    let tray_state = app_state.clone();
 
     tauri::Builder::default()
         .manage(app_state.clone())
+        .on_window_event(move |window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if tray_state.settings().run_in_tray {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             dressed,
             commands::bootstrap,
@@ -99,6 +120,43 @@ fn main() {
         .setup(move |app| {
             app_state.attach_handle(app.handle().clone());
             scheduler::spawn_scheduler(app_state.clone());
+            os::sync_autostart(app_state.settings().launch_at_login);
+
+            // System tray icon & menu for running schedules/bots in the background
+            let open_item = MenuItem::with_id(app, "open", "Open Null Agent", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+            let tray_menu = Menu::with_items(app, &[&open_item, &quit_item])?;
+            let mut tray = TrayIconBuilder::with_id("main-tray")
+                .tooltip("Null Agent")
+                .menu(&tray_menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "open" => {
+                        if let Some(w) = app.get_webview_window("main") {
+                            show_and_focus(&w);
+                        }
+                    }
+                    "quit" => {
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        if let Some(w) = tray.app_handle().get_webview_window("main") {
+                            show_and_focus(&w);
+                        }
+                    }
+                });
+            if let Some(icon) = app.default_window_icon().cloned() {
+                tray = tray.icon(icon);
+            }
+            let _ = tray.build(app);
 
             let window = app
                 .get_webview_window("main")

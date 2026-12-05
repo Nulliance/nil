@@ -38,12 +38,14 @@ pub fn load_settings(state: State<'_, Shared>) -> AppSettings {
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn save_settings(state: State<'_, Shared>, settings: AppSettings) -> Result<(), String> {
+    let autostart = settings.launch_at_login;
     {
         let mut guard = state.data.lock().expect("state mutex poisoned");
         guard.bootstrap.settings = settings;
     }
     state.invalidate_mcp_cache();
     state.save();
+    crate::os::sync_autostart(autostart);
     Ok(())
 }
 
