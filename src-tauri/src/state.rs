@@ -745,24 +745,48 @@ pub fn home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+const DATA_DIR: &str = "~/.nil-agent";
+/// The folder used before the app was renamed to Nil Agent.
+const LEGACY_DATA_DIR: &str = "~/.null-agent";
+
 pub fn data_dir_for(settings: &AppSettings) -> PathBuf {
     let raw = settings.diagnostics.data_dir.trim();
-    if raw.is_empty() {
-        expand_tilde("~/.null-agent")
+    if raw.is_empty() || raw == LEGACY_DATA_DIR {
+        default_state_dir()
     } else {
         expand_tilde(raw)
     }
 }
 
+/// The default data folder. A folder left by the old name is moved to the new
+/// one on first use; if that move fails, the old folder keeps being used so no
+/// data is ever orphaned.
 fn default_state_dir() -> PathBuf {
-    expand_tilde("~/.null-agent")
+    let new = expand_tilde(DATA_DIR);
+    let legacy = expand_tilde(LEGACY_DATA_DIR);
+    if !new.exists() && legacy.is_dir() && fs::rename(&legacy, &new).is_err() {
+        return legacy;
+    }
+    new
+}
+
+/// Points a saved setting at the renamed folder.
+fn upgrade_legacy_data_dir(settings: &mut AppSettings) {
+    let legacy = settings.diagnostics.data_dir.trim() == LEGACY_DATA_DIR;
+    if legacy && default_state_dir() == expand_tilde(DATA_DIR) {
+        settings.diagnostics.data_dir = DATA_DIR.into();
+    }
 }
 
 fn load_persisted_state() -> Option<PersistedState> {
     let default_dir = default_state_dir();
     let boot_settings = fs::read_to_string(default_dir.join("settings.json"))
         .ok()
-        .and_then(|raw| serde_json::from_str::<AppSettings>(&raw).ok());
+        .and_then(|raw| serde_json::from_str::<AppSettings>(&raw).ok())
+        .map(|mut settings| {
+            upgrade_legacy_data_dir(&mut settings);
+            settings
+        });
     let active_dir = boot_settings
         .as_ref()
         .map(data_dir_for)
@@ -778,7 +802,8 @@ fn load_persisted_state() -> Option<PersistedState> {
     }?;
 
     if let Ok(raw) = fs::read_to_string(&settings_path) {
-        if let Ok(settings) = serde_json::from_str::<AppSettings>(&raw) {
+        if let Ok(mut settings) = serde_json::from_str::<AppSettings>(&raw) {
+            upgrade_legacy_data_dir(&mut settings);
             persisted.bootstrap.settings = settings;
         }
     } else if let Some(settings) = boot_settings {

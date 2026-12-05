@@ -503,7 +503,7 @@ impl Default for DiagnosticsConfig {
     fn default() -> Self {
         Self {
             log_level: LogLevel::Info,
-            data_dir: "~/.null-agent".into(),
+            data_dir: "~/.nil-agent".into(),
         }
     }
 }
