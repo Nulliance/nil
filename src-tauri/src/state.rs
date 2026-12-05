@@ -75,6 +75,8 @@ impl Default for PersistedState {
             subagents: Vec::new(),
             fault: None,
             usage: None,
+            pinned: false,
+            category: None,
         };
         let starter_chat = SessionDto {
             id: 1,
@@ -90,6 +92,8 @@ impl Default for PersistedState {
             subagents: Vec::new(),
             fault: None,
             usage: None,
+            pinned: false,
+            category: None,
         };
         Self {
             bootstrap: BootstrapState {

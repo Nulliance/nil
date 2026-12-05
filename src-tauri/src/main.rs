@@ -81,6 +81,8 @@ fn main() {
             commands::create_chat,
             commands::rename_chat,
             commands::set_chat_workspace,
+            commands::pin_chat,
+            commands::set_chat_category,
             commands::delete_chat,
             commands::clear_chats,
             commands::send_message,

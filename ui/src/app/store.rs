@@ -268,6 +268,10 @@ pub struct Session {
     pub fault: Option<String>,
     /// Latest token & latency usage for this conversation.
     pub usage: Option<UsageStats>,
+    /// Pinned chats stay at the top of the sidebar.
+    pub pinned: bool,
+    /// Optional user-assigned category / folder for organizing chats.
+    pub category: Option<String>,
     /// Counts runs, so that a stopped run cannot report back later.
     run: u32,
 }
@@ -1174,6 +1178,8 @@ impl Store {
                         busy: false,
                         fault: s.fault,
                         usage: s.usage,
+                        pinned: s.pinned,
+                        category: s.category,
                         run: 0,
                     }
                 })
@@ -2127,6 +2133,60 @@ impl Store {
             commands::SET_CHAT_WORKSPACE,
             serde_json::json!({ "id": id, "workspace": trimmed }),
         );
+    }
+
+    pub fn pin_chat(&self, id: u32, pinned: bool) {
+        self.edit(id, |s| {
+            if s.is_chat() {
+                s.pinned = pinned;
+            }
+        });
+        self.dispatch(
+            commands::PIN_CHAT,
+            serde_json::json!({ "id": id, "pinned": pinned }),
+        );
+    }
+
+    pub fn set_chat_category(&self, id: u32, category: Option<String>) {
+        let cleaned = category
+            .map(|c| c.trim().to_string())
+            .filter(|c| !c.is_empty());
+        let wire = cleaned.clone();
+        self.edit(id, |s| {
+            if s.is_chat() {
+                s.category = cleaned;
+            }
+        });
+        self.dispatch(
+            commands::SET_CHAT_CATEGORY,
+            serde_json::json!({ "id": id, "category": wire }),
+        );
+    }
+
+    /// Sorted unique categories currently assigned across chats.
+    pub fn chat_categories(&self) -> Vec<String> {
+        self.sessions.with(|all| {
+            let mut cats: Vec<String> = all
+                .iter()
+                .filter(|s| s.is_chat())
+                .filter_map(|s| s.category.clone())
+                .filter(|c| !c.trim().is_empty())
+                .collect();
+            cats.sort_by_key(|a| a.to_ascii_lowercase());
+            cats.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+            cats
+        })
+    }
+
+    /// Enables or pauses every configured schedule at once.
+    pub fn set_all_routines_enabled(&self, enabled: bool) {
+        self.routines.with_untracked(|all| {
+            for r in all {
+                if r.on.get_untracked() != enabled {
+                    r.on.set(enabled);
+                }
+            }
+        });
     }
 
     pub fn delete_chat(&self, id: u32) {
@@ -4001,6 +4061,8 @@ pub(super) fn blank(id: u32, bot: Option<u32>, workspace: &str) -> Session {
         busy: false,
         fault: None,
         usage: None,
+        pinned: false,
+        category: None,
         run: 0,
     }
 }

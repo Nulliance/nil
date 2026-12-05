@@ -36,7 +36,7 @@ pub use icon::{Glyph, Icon};
 pub use kbd::Kbd;
 pub use logo::Logo;
 pub use markdown::Markdown;
-pub use menu::{Menu, MenuItem};
+pub use menu::{Menu, MenuItem, MenuSeparator};
 pub use model_picker::{Brand, Model, ModelChoice, ModelPicker, Provider};
 pub use motion::{phase_of, presence, Changing, Phase};
 pub use panel::Panel;

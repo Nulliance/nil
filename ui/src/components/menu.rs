@@ -91,21 +91,30 @@ pub fn Menu(
         }
     };
 
-    let on_keydown = move |event: ev::KeyboardEvent| match event.key().as_str() {
-        "Escape" => {
-            event.prevent_default();
-            event.stop_propagation();
-            on_close.run(());
+    let on_keydown = move |event: ev::KeyboardEvent| {
+        let in_input = event
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+            .is_some_and(|el| {
+                let tag = el.tag_name();
+                tag.eq_ignore_ascii_case("INPUT") || tag.eq_ignore_ascii_case("TEXTAREA")
+            });
+        match event.key().as_str() {
+            "Escape" => {
+                event.prevent_default();
+                event.stop_propagation();
+                on_close.run(());
+            }
+            "ArrowDown" if !in_input => {
+                event.prevent_default();
+                walk(1);
+            }
+            "ArrowUp" if !in_input => {
+                event.prevent_default();
+                walk(-1);
+            }
+            _ => {}
         }
-        "ArrowDown" => {
-            event.prevent_default();
-            walk(1);
-        }
-        "ArrowUp" => {
-            event.prevent_default();
-            walk(-1);
-        }
-        _ => {}
     };
 
     view! {
@@ -150,4 +159,10 @@ pub fn MenuItem(
             <span>{move || label.get()}</span>
         </button>
     }
+}
+
+/// Hairline separator between logical groups inside a context menu.
+#[component]
+pub fn MenuSeparator() -> impl IntoView {
+    view! { <div class="menu__sep" role="separator"></div> }
 }

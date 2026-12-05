@@ -1,4 +1,4 @@
-use leptos::prelude::*;
+use leptos::{ev, prelude::*};
 
 use super::{light::follow_pointer, Glyph, Icon, Lamp, Mark, State};
 
@@ -29,6 +29,9 @@ pub fn Row(
     state: Signal<State>,
     #[prop(into)] selected: Signal<bool>,
     on_press: Callback<()>,
+    /// Optional right-click handler receiving pointer `(client_x, client_y)`.
+    #[prop(optional)]
+    on_contextmenu: Option<Callback<(i32, i32)>>,
 ) -> impl IntoView {
     // With no mark of its own, its lamp takes that place, lit or not
     let lamp_leads = nested && mark.is_none();
@@ -44,6 +47,12 @@ pub fn Row(
             aria-current=move || selected.get().then_some("page")
             on:pointermove=follow_pointer
             on:click=move |_| on_press.run(())
+            on:contextmenu=move |event: ev::MouseEvent| {
+                if let Some(cb) = on_contextmenu {
+                    event.prevent_default();
+                    cb.run((event.client_x(), event.client_y()));
+                }
+            }
         >
             {icon.map(|glyph| view! { <Icon glyph=glyph /> })}
             {mark.map(|mark| mark.draw(false, state))}

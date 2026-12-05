@@ -699,6 +699,10 @@ pub struct SessionDto {
     pub subagents: Vec<SubagentDto>,
     pub fault: Option<String>,
     pub usage: Option<UsageStats>,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub category: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

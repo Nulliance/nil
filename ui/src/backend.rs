@@ -971,6 +971,10 @@ pub struct SessionDto {
     pub subagents: Vec<SubagentDto>,
     pub fault: Option<String>,
     pub usage: Option<UsageStats>,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub category: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1110,6 +1114,8 @@ pub mod commands {
     pub const CREATE_CHAT: &str = "create_chat";
     pub const RENAME_CHAT: &str = "rename_chat";
     pub const SET_CHAT_WORKSPACE: &str = "set_chat_workspace";
+    pub const PIN_CHAT: &str = "pin_chat";
+    pub const SET_CHAT_CATEGORY: &str = "set_chat_category";
     pub const DELETE_CHAT: &str = "delete_chat";
     pub const CLEAR_CHATS: &str = "clear_chats";
 

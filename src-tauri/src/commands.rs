@@ -169,6 +169,8 @@ pub fn create_chat(
                     subagents: Vec::new(),
                     fault: None,
                     usage: None,
+                    pinned: false,
+                    category: None,
                 },
             );
             guard.next_id = guard.next_id.max(id.saturating_add(1));
@@ -200,6 +202,37 @@ pub fn set_chat_workspace(
         let mut guard = state.data.lock().expect("state mutex poisoned");
         if let Some(s) = guard.bootstrap.sessions.iter_mut().find(|s| s.id == id) {
             s.workspace = workspace;
+        }
+    }
+    state.save();
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn pin_chat(state: State<'_, Shared>, id: u32, pinned: bool) -> Result<(), String> {
+    {
+        let mut guard = state.data.lock().expect("state mutex poisoned");
+        if let Some(s) = guard.bootstrap.sessions.iter_mut().find(|s| s.id == id) {
+            s.pinned = pinned;
+        }
+    }
+    state.save();
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn set_chat_category(
+    state: State<'_, Shared>,
+    id: u32,
+    category: Option<String>,
+) -> Result<(), String> {
+    let cleaned = category
+        .map(|c| c.trim().to_string())
+        .filter(|c| !c.is_empty());
+    {
+        let mut guard = state.data.lock().expect("state mutex poisoned");
+        if let Some(s) = guard.bootstrap.sessions.iter_mut().find(|s| s.id == id) {
+            s.category = cleaned;
         }
     }
     state.save();
@@ -715,6 +748,8 @@ pub fn create_bot(
             subagents: Vec::new(),
             fault: None,
             usage: None,
+            pinned: false,
+            category: None,
         });
         guard.next_id = guard
             .next_id
@@ -840,6 +875,8 @@ pub fn create_group(
             subagents: Vec::new(),
             fault: None,
             usage: None,
+            pinned: false,
+            category: None,
         });
         guard.next_id = guard.next_id.max(id.saturating_add(1));
     }
