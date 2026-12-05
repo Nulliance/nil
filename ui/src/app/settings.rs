@@ -1475,8 +1475,34 @@ fn ToolsSection(store: Store, frame: Frame) -> impl IntoView {
                         {choices(&WEB_SEARCH_PROVIDERS, search_provider)}
                     </div>
                     {move || match search_provider.get() {
+                        WebSearchProvider::Parallel => view! {
+                            <p>"Free keyless web search and page extraction via Parallel — no API key required."</p>
+                            <TextField
+                                label="Parallel API key (optional)"
+                                value=search_key
+                                placeholder="Leave blank for free keyless Parallel, or add a key for higher rate limits"
+                                icon=Glyph::Key
+                                secret=true
+                                mono=true
+                                clearable=true
+                            />
+                        }
+                        .into_any(),
+                        WebSearchProvider::TinyFish => view! {
+                            <TextField
+                                label="TinyFish API key"
+                                value=search_key
+                                placeholder="Enter your TinyFish API key"
+                                hint="Free daily tier at agent.tinyfish.ai/api-keys (powers TinySearch & TinyFetch)."
+                                icon=Glyph::Key
+                                secret=true
+                                mono=true
+                                clearable=true
+                            />
+                        }
+                        .into_any(),
                         WebSearchProvider::BuiltIn => view! {
-                            <p>"Uses the built-in web search without requiring an external key."</p>
+                            <p>"Uses the built-in DuckDuckGo instant lookup without requiring an external key."</p>
                         }
                         .into_any(),
                         WebSearchProvider::Brave | WebSearchProvider::Tavily => view! {

@@ -1125,6 +1125,78 @@ async fn tool_web_search(
 
     let cfg = ctx.state.settings().web_search;
     match cfg.provider {
+        WebSearchProvider::Parallel => {
+            if !cfg.api_key.trim().is_empty() {
+                let resp = ctx
+                    .state
+                    .http
+                    .post("https://api.parallel.ai/v1/search")
+                    .header("x-api-key", cfg.api_key.trim())
+                    .json(&json!({
+                        "objective": query,
+                        "search_queries": [query],
+                        "max_results": 6
+                    }))
+                    .timeout(Duration::from_secs(20))
+                    .send()
+                    .await?;
+                if !resp.status().is_success() {
+                    let status = resp.status();
+                    let body = resp.text().await.unwrap_or_default();
+                    return Err(anyhow!("Parallel Search API returned HTTP {status}: {body}"));
+                }
+                let v: Value = resp.json().await?;
+                let items = format_parallel_results(&v);
+                Ok((
+                    format!("{} results · Parallel", items.len()),
+                    items.join("\n"),
+                ))
+            } else {
+                // Free keyless Parallel Search via Streamable HTTP MCP (no API key required)
+                let text = call_parallel_keyless_mcp(
+                    &ctx.state.http,
+                    "web_search",
+                    json!({
+                        "objective": query,
+                        "search_queries": [query],
+                        "max_results": 6
+                    }),
+                )
+                .await?;
+                Ok(("Parallel (free)".into(), text))
+            }
+        }
+        WebSearchProvider::TinyFish => {
+            let api_key = cfg.api_key.trim();
+            if api_key.is_empty() {
+                return Err(anyhow!(
+                    "Add your TinyFish API key in Settings → Tools & MCP (free tier at agent.tinyfish.ai/api-keys)."
+                ));
+            }
+            let url = reqwest::Url::parse_with_params(
+                "https://api.search.tinyfish.ai",
+                &[("query", query)],
+            )?;
+            let resp = ctx
+                .state
+                .http
+                .get(url)
+                .header("X-API-Key", api_key)
+                .timeout(Duration::from_secs(20))
+                .send()
+                .await?;
+            if !resp.status().is_success() {
+                let status = resp.status();
+                let body = resp.text().await.unwrap_or_default();
+                return Err(anyhow!("TinyFish Search API returned HTTP {status}: {body}"));
+            }
+            let v: Value = resp.json().await?;
+            let items = format_tinyfish_results(&v);
+            Ok((
+                format!("{} results · TinyFish", items.len()),
+                items.join("\n"),
+            ))
+        }
         WebSearchProvider::Brave if !cfg.api_key.trim().is_empty() => {
             let url = reqwest::Url::parse_with_params(
                 "https://api.search.brave.com/res/v1/web/search",
@@ -1254,12 +1326,161 @@ async fn tool_web_search(
             }
             if lines.is_empty() {
                 lines.push(format!(
-                    "No instant results returned for “{query}”. Configure Brave, Tavily, or SearXNG in Settings → Tools for full web search."
+                    "No instant results returned for “{query}”. Switch to Parallel (free, no key), TinyFish, Brave, Tavily, or SearXNG in Settings → Tools & MCP for full web search."
                 ));
             }
             Ok((format!("{} items", lines.len()), lines.join("\n")))
         }
     }
+}
+
+/// Calls Parallel's free keyless Streamable HTTP MCP server (`https://search.parallel.ai/mcp`)
+/// for `web_search` or `web_fetch` without requiring an API key.
+async fn call_parallel_keyless_mcp(
+    http: &reqwest::Client,
+    tool_name: &str,
+    arguments: Value,
+) -> Result<String> {
+    const ENDPOINT: &str = "https://search.parallel.ai/mcp";
+
+    let init_resp = http
+        .post(ENDPOINT)
+        .header("Accept", "application/json, text/event-stream")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": { "name": "null-agent", "version": "0.1.0" }
+            }
+        }))
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await?;
+    let session_id = init_resp
+        .headers()
+        .get("mcp-session-id")
+        .and_then(|h| h.to_str().ok())
+        .map(ToOwned::to_owned);
+
+    let mut req = http
+        .post(ENDPOINT)
+        .header("Accept", "application/json, text/event-stream")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": tool_name,
+                "arguments": arguments
+            }
+        }))
+        .timeout(Duration::from_secs(25));
+    if let Some(sid) = session_id {
+        req = req.header("Mcp-Session-Id", sid);
+    }
+
+    let resp = req.send().await?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(anyhow!("Parallel MCP returned HTTP {status}: {body}"));
+    }
+    let body = resp.text().await?;
+    let payload = parse_mcp_http_payload(&body)?;
+    if let Some(err) = payload.get("error") {
+        return Err(anyhow!("Parallel MCP error: {err}"));
+    }
+    let result = payload.get("result").unwrap_or(&payload);
+    if let Some(content) = result.get("content").and_then(Value::as_array) {
+        let parts: Vec<String> = content
+            .iter()
+            .filter_map(|c| c.get("text").and_then(Value::as_str).map(ToOwned::to_owned))
+            .collect();
+        if !parts.is_empty() {
+            return Ok(parts.join("\n\n"));
+        }
+    }
+    let formatted = format_parallel_results(result);
+    if !formatted.is_empty() {
+        return Ok(formatted.join("\n"));
+    }
+    Ok(result.to_string())
+}
+
+/// Parses either a plain JSON-RPC response or a Streamable HTTP SSE (`data: {...}`) body.
+fn parse_mcp_http_payload(raw: &str) -> Result<Value> {
+    let trimmed = raw.trim();
+    if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+        return Ok(v);
+    }
+    let mut last_json: Option<Value> = None;
+    for line in trimmed.lines() {
+        let line = line.trim();
+        if let Some(data) = line.strip_prefix("data:") {
+            let data = data.trim();
+            if data.is_empty() || data == "[DONE]" {
+                continue;
+            }
+            if let Ok(v) = serde_json::from_str::<Value>(data) {
+                last_json = Some(v);
+            }
+        }
+    }
+    last_json.ok_or_else(|| anyhow!("Could not parse Parallel MCP response"))
+}
+
+fn format_parallel_results(v: &Value) -> Vec<String> {
+    v.get("results")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .take(6)
+                .map(|r| {
+                    let title = r.get("title").and_then(Value::as_str).unwrap_or("");
+                    let url = r.get("url").and_then(Value::as_str).unwrap_or("");
+                    let excerpt = r
+                        .get("excerpts")
+                        .and_then(Value::as_array)
+                        .map(|ex| {
+                            ex.iter()
+                                .filter_map(Value::as_str)
+                                .take(2)
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        })
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| {
+                            r.get("snippet")
+                                .or_else(|| r.get("description"))
+                                .and_then(Value::as_str)
+                                .map(ToOwned::to_owned)
+                        })
+                        .unwrap_or_default();
+                    format!("- **{title}** ({url})\n  {}", truncate_str(&excerpt, 420))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn format_tinyfish_results(v: &Value) -> Vec<String> {
+    v.get("results")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .take(8)
+                .map(|r| {
+                    let title = r.get("title").and_then(Value::as_str).unwrap_or("");
+                    let url = r.get("url").and_then(Value::as_str).unwrap_or("");
+                    let snippet = r.get("snippet").and_then(Value::as_str).unwrap_or("");
+                    format!("- **{title}** ({url})\n  {}", truncate_str(snippet, 360))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 async fn tool_fetch_url(
@@ -1285,6 +1506,77 @@ async fn tool_fetch_url(
     )
     .await?;
 
+    let cfg = ctx.state.settings().web_search;
+    match cfg.provider {
+        WebSearchProvider::Parallel => {
+            if !cfg.api_key.trim().is_empty() {
+                if let Ok(resp) = ctx
+                    .state
+                    .http
+                    .post("https://api.parallel.ai/v1/extract")
+                    .header("x-api-key", cfg.api_key.trim())
+                    .json(&json!({
+                        "urls": [url],
+                        "objective": "Extract main readable content"
+                    }))
+                    .timeout(Duration::from_secs(20))
+                    .send()
+                    .await
+                {
+                    if resp.status().is_success() {
+                        if let Ok(v) = resp.json::<Value>().await {
+                            let extracted = extract_parallel_page_text(&v);
+                            if !extracted.is_empty() {
+                                return Ok((
+                                    "Parallel extract".into(),
+                                    truncate_str(&extracted, 10_000),
+                                ));
+                            }
+                        }
+                    }
+                }
+            } else if let Ok(text) = call_parallel_keyless_mcp(
+                &ctx.state.http,
+                "web_fetch",
+                json!({ "urls": [url] }),
+            )
+            .await
+            {
+                if !text.trim().is_empty() {
+                    return Ok(("Parallel fetch".into(), truncate_str(&text, 10_000)));
+                }
+            }
+        }
+        WebSearchProvider::TinyFish if !cfg.api_key.trim().is_empty() => {
+            if let Ok(resp) = ctx
+                .state
+                .http
+                .post("https://api.fetch.tinyfish.ai")
+                .header("X-API-Key", cfg.api_key.trim())
+                .json(&json!({
+                    "urls": [url],
+                    "format": "markdown"
+                }))
+                .timeout(Duration::from_secs(25))
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    if let Ok(v) = resp.json::<Value>().await {
+                        if let Some(md) = v
+                            .pointer("/results/0/text")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.trim().is_empty())
+                        {
+                            return Ok(("TinyFetch".into(), truncate_str(md, 10_000)));
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+
     let resp = ctx
         .state
         .http
@@ -1296,6 +1588,27 @@ async fn tool_fetch_url(
     let body = resp.text().await?;
     let text = strip_html_tags(&body);
     Ok((format!("HTTP {status}"), truncate_str(&text, 10_000)))
+}
+
+fn extract_parallel_page_text(v: &Value) -> String {
+    let Some(first) = v.pointer("/results/0") else {
+        return String::new();
+    };
+    if let Some(full) = first.get("full_content").and_then(Value::as_str) {
+        if !full.trim().is_empty() {
+            return full.to_string();
+        }
+    }
+    first
+        .get("excerpts")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        })
+        .unwrap_or_default()
 }
 
 fn strip_html_tags(input: &str) -> String {
@@ -2572,5 +2885,37 @@ mod tests {
         }
         assert_eq!(session_permissions(&state, None, true), (true, true, true, true));
         assert_eq!(session_permissions(&state, None, false), (false, false, false, false));
+    }
+
+    #[test]
+    fn parallel_and_tinyfish_parsers_and_mcp_sse_extract_clean_results() {
+        let parallel_json = json!({
+            "results": [{
+                "title": "Parallel Docs",
+                "url": "https://docs.parallel.ai",
+                "excerpts": ["Keyless web search for agents.", "Fast ranked citations."]
+            }]
+        });
+        let p_items = format_parallel_results(&parallel_json);
+        assert_eq!(p_items.len(), 1);
+        assert!(p_items[0].contains("Parallel Docs"));
+        assert!(p_items[0].contains("Keyless web search"));
+
+        let tinyfish_json = json!({
+            "results": [{
+                "position": 1,
+                "title": "TinyFish Search",
+                "url": "https://tinyfish.ai",
+                "snippet": "Full-browser search and markdown extraction."
+            }]
+        });
+        let tf_items = format_tinyfish_results(&tinyfish_json);
+        assert_eq!(tf_items.len(), 1);
+        assert!(tf_items[0].contains("TinyFish Search"));
+        assert!(tf_items[0].contains("Full-browser search"));
+
+        let sse = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"hello\"}]}}\n\n";
+        let parsed = parse_mcp_http_payload(sse).expect("sse payload");
+        assert_eq!(parsed["result"]["content"][0]["text"], "hello");
     }
 }

@@ -172,6 +172,8 @@ pub struct McpServerConfig {
 #[serde(rename_all = "snake_case")]
 pub enum WebSearchProvider {
     #[default]
+    Parallel,
+    TinyFish,
     BuiltIn,
     Brave,
     Tavily,
@@ -189,7 +191,7 @@ pub struct WebSearchConfig {
 impl Default for WebSearchConfig {
     fn default() -> Self {
         Self {
-            provider: WebSearchProvider::BuiltIn,
+            provider: WebSearchProvider::Parallel,
             api_key: String::new(),
             base_url: String::new(),
         }
