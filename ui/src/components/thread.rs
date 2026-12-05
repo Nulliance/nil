@@ -352,7 +352,7 @@ pub fn StreamingReply(
     by: String,
 ) -> impl IntoView {
     let by = if by.is_empty() {
-        "Null Agent".into()
+        "Nil Agent".into()
     } else {
         by
     };
@@ -406,7 +406,7 @@ pub fn Reply(
     by: String,
 ) -> impl IntoView {
     let by = if by.is_empty() {
-        "Null Agent".into()
+        "Nil Agent".into()
     } else {
         by
     };

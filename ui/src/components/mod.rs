@@ -1,4 +1,4 @@
-//! The Null Agent UI kit. Each part has one Rust file here and one stylesheet.
+//! The Nil Agent UI kit. Each part has one Rust file here and one stylesheet.
 
 mod avatar;
 mod bubble;

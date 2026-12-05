@@ -13,7 +13,7 @@ use tokio::process::Command;
 
 use crate::protocol::{AppSettings, LogLevel};
 
-/// Registers or removes Null Agent from the user's OS login startup items.
+/// Registers or removes Nil Agent from the user's OS login startup items.
 pub fn sync_autostart(enabled: bool) {
     let Ok(exe) = std::env::current_exe() else {
         return;
@@ -30,7 +30,7 @@ pub fn sync_autostart(enabled: bool) {
                     "add",
                     r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
                     "/v",
-                    "Null Agent",
+                    "Nil Agent",
                     "/t",
                     "REG_SZ",
                     "/d",
@@ -42,7 +42,7 @@ pub fn sync_autostart(enabled: bool) {
                     "delete",
                     r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
                     "/v",
-                    "Null Agent",
+                    "Nil Agent",
                     "/f",
                 ]);
             }
@@ -57,7 +57,7 @@ pub fn sync_autostart(enabled: bool) {
             let plist = home
                 .join("Library")
                 .join("LaunchAgents")
-                .join("dev.nullagent.desktop.plist");
+                .join("dev.nilagent.desktop.plist");
             if enabled {
                 if let Some(parent) = plist.parent() {
                     let _ = std::fs::create_dir_all(parent);
@@ -67,7 +67,7 @@ pub fn sync_autostart(enabled: bool) {
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>dev.nullagent.desktop</string>
+  <key>Label</key><string>dev.nilagent.desktop</string>
   <key>ProgramArguments</key><array><string>{exe_str}</string></array>
   <key>RunAtLoad</key><true/>
 </dict>
@@ -87,13 +87,13 @@ pub fn sync_autostart(enabled: bool) {
             let entry = home
                 .join(".config")
                 .join("autostart")
-                .join("null-agent.desktop");
+                .join("nil-agent.desktop");
             if enabled {
                 if let Some(parent) = entry.parent() {
                     let _ = std::fs::create_dir_all(parent);
                 }
                 let content = format!(
-                    "[Desktop Entry]\nType=Application\nName=Null Agent\nExec=\"{exe_str}\"\nX-GNOME-Autostart-enabled=true\n"
+                    "[Desktop Entry]\nType=Application\nName=Nil Agent\nExec=\"{exe_str}\"\nX-GNOME-Autostart-enabled=true\n"
                 );
                 let _ = std::fs::write(entry, content);
             } else {
@@ -126,7 +126,7 @@ pub async fn send_desktop_notification_async(title: &str, body: &str) -> anyhow:
 $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
 $xml.LoadXml('<toast><visual><binding template="ToastText02"><text id="1">{safe_title}</text><text id="2">{safe_body}</text></binding></visual></toast>')
 $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
-[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('dev.nullagent.desktop').Show($toast)"#
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('dev.nilagent.desktop').Show($toast)"#
         );
         let mut cmd = Command::new("powershell");
         cmd.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script]);
@@ -231,7 +231,7 @@ fn level_tag(level: LogLevel) -> &'static str {
     }
 }
 
-/// Appends a timestamped log line to `<data_dir>/null-agent.log` when `level`
+/// Appends a timestamped log line to `<data_dir>/nil-agent.log` when `level`
 /// meets or exceeds `settings.diagnostics.log_level`. Rotates cleanly at 2 MB.
 pub fn log_event(settings: &AppSettings, level: LogLevel, target: &str, message: &str) {
     if level_rank(level) > level_rank(settings.diagnostics.log_level) {
@@ -239,12 +239,12 @@ pub fn log_event(settings: &AppSettings, level: LogLevel, target: &str, message:
     }
     let dir = crate::state::data_dir_for(settings);
     let _ = fs::create_dir_all(&dir);
-    let log_path = dir.join("null-agent.log");
+    let log_path = dir.join("nil-agent.log");
 
     // Simple 2 MB rotation so logs never grow unbounded
     if let Ok(meta) = fs::metadata(&log_path) {
         if meta.len() > 2 * 1024 * 1024 {
-            let old = dir.join("null-agent.log.old");
+            let old = dir.join("nil-agent.log.old");
             let _ = fs::remove_file(&old);
             let _ = fs::rename(&log_path, &old);
         }
@@ -527,7 +527,7 @@ mod tests {
 
     #[test]
     fn secret_protection_roundtrip_preserves_plaintext() {
-        let secret = "sk-test-null-agent-987654321";
+        let secret = "sk-test-nil-agent-987654321";
         let protected = protect_secret(secret);
         #[cfg(target_os = "windows")]
         {

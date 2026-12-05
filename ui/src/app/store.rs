@@ -2215,12 +2215,12 @@ impl Store {
                             out.push_str("\n\n");
                         }
                         Kind::Reply(text) => {
-                            out.push_str("## Null Agent\n\n");
+                            out.push_str("## Nil Agent\n\n");
                             out.push_str(text);
                             out.push_str("\n\n");
                         }
                         Kind::Streaming(stream) => {
-                            out.push_str("## Null Agent\n\n");
+                            out.push_str("## Nil Agent\n\n");
                             out.push_str(&stream.text());
                             out.push_str("\n\n");
                         }

@@ -1399,12 +1399,12 @@ mod tests {
             &route,
             &msgs,
             &[],
-            Some("null-agent-s42"),
+            Some("nil-agent-s42"),
             0.6,
             4096,
             ReasoningEffort::Medium,
         );
-        assert_eq!(body["prompt_cache_key"], "null-agent-s42");
+        assert_eq!(body["prompt_cache_key"], "nil-agent-s42");
         assert_eq!(body["messages"][1]["reasoning_content"], "need to inspect main.rs");
     }
 

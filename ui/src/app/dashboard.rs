@@ -60,7 +60,7 @@ pub fn Dashboard(store: Store, frame: Frame) -> impl IntoView {
     view! {
         <div class="page">
             <PageHead
-                title=Signal::stored("What should Null Agent work on?".to_string())
+                title=Signal::stored("What should Nil Agent work on?".to_string())
                 subtitle=Signal::derive(summary)
             >
                 <Button

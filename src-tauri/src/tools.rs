@@ -1353,7 +1353,7 @@ async fn call_parallel_keyless_mcp(
             "params": {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {},
-                "clientInfo": { "name": "null-agent", "version": "0.1.0" }
+                "clientInfo": { "name": "nil-agent", "version": "0.1.0" }
             }
         }))
         .timeout(Duration::from_secs(15))
@@ -2093,7 +2093,7 @@ async fn tool_send_message_update(
     let title = args
         .get("title")
         .and_then(Value::as_str)
-        .unwrap_or("Null Agent update")
+        .unwrap_or("Nil Agent update")
         .trim();
     let message = args
         .get("message")
@@ -2210,7 +2210,7 @@ pub async fn deliver_message_update(
             let resp = http
                 .post(url)
                 .json(&json!({
-                    "source": "null-agent",
+                    "source": "nil-agent",
                     "title": title,
                     "message": message
                 }))

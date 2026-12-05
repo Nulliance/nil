@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const BACKEND_EVENT_CHANNEL: &str = "null-agent://event";
+pub const BACKEND_EVENT_CHANNEL: &str = "nil-agent://event";
 
 // ---------- Settings Schema ----------
 

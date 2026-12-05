@@ -316,7 +316,7 @@ fn TextFieldSheet() -> impl IntoView {
     view! {
         <div class="fields">
             <TextField label="Name" value=text("") placeholder="Name this agent" />
-            <TextField label="Workspace" value=text("null agent") clearable=true />
+            <TextField label="Workspace" value=text("nil agent") clearable=true />
             <TextField
                 label="Search"
                 value=text("")
@@ -327,7 +327,7 @@ fn TextFieldSheet() -> impl IntoView {
             <TextField
                 label="Display name"
                 value=text("")
-                placeholder="Null Agent"
+                placeholder="Nil Agent"
                 hint="Shown at the top of each chat"
             />
             <TextField label="Model address" value=address error=address_error clearable=true />

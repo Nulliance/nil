@@ -1,4 +1,4 @@
-//! The Null Agent application frame: a navigation rail and one main plate.
+//! The Nil Agent application frame: a navigation rail and one main plate.
 //! Layout is defined in `app.css`.
 
 mod bots;

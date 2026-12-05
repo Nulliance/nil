@@ -194,7 +194,7 @@ async fn stdio_rpc(server: &McpServerConfig, method: &str, params: Value) -> Res
         "params": {
             "protocolVersion": "2024-11-05",
             "capabilities": {},
-            "clientInfo": { "name": "null-agent", "version": "0.1.0" }
+            "clientInfo": { "name": "nil-agent", "version": "0.1.0" }
         }
     });
     let initialized_notif = json!({

@@ -125,17 +125,17 @@ fn main() {
             app_state.log(
                 protocol::LogLevel::Info,
                 "app",
-                "Null Agent desktop runtime started",
+                "Nil Agent desktop runtime started",
             );
             scheduler::spawn_scheduler(app_state.clone());
             os::sync_autostart(app_state.settings().launch_at_login);
 
             // System tray icon & menu for running schedules/bots in the background
-            let open_item = MenuItem::with_id(app, "open", "Open Null Agent", true, None::<&str>)?;
+            let open_item = MenuItem::with_id(app, "open", "Open Nil Agent", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let tray_menu = Menu::with_items(app, &[&open_item, &quit_item])?;
             let mut tray = TrayIconBuilder::with_id("main-tray")
-                .tooltip("Null Agent")
+                .tooltip("Nil Agent")
                 .menu(&tray_menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
@@ -177,5 +177,5 @@ fn main() {
             Ok(())
         })
         .run(tauri::generate_context!())
-        .expect("failed to run Null Agent");
+        .expect("failed to run Nil Agent");
 }

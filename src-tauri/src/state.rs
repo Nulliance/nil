@@ -236,7 +236,7 @@ impl AppState {
     pub fn load() -> Arc<Self> {
         let state = load_persisted_state().unwrap_or_default();
         let http = reqwest::Client::builder()
-            .user_agent("NullAgent/0.1")
+            .user_agent("NilAgent/0.1")
             .connect_timeout(Duration::from_secs(15))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
@@ -288,13 +288,13 @@ impl AppState {
                         if s.notify_permissions =>
                     {
                         crate::os::send_desktop_notification(
-                            "Null Agent · Permission needed".into(),
+                            "Nil Agent · Permission needed".into(),
                             question.clone(),
                         );
                     }
                     BackendEvent::RunFault { message, .. } if s.notify_faults => {
                         crate::os::send_desktop_notification(
-                            "Null Agent · Action needed".into(),
+                            "Nil Agent · Action needed".into(),
                             message.clone(),
                         );
                     }
@@ -306,7 +306,7 @@ impl AppState {
                         let body = last_error
                             .clone()
                             .unwrap_or_else(|| format!("Schedule finished ({last_run})"));
-                        crate::os::send_desktop_notification("Null Agent · Schedule".into(), body);
+                        crate::os::send_desktop_notification("Nil Agent · Schedule".into(), body);
                     }
                     _ => {}
                 }

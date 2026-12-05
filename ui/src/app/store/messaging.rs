@@ -477,7 +477,7 @@ impl Store {
             let who = match (mine, from) {
                 (true, _) => "You".to_string(),
                 (false, Some(bot)) => self.bot_name(bot),
-                (false, None) => "Null Agent".to_string(),
+                (false, None) => "Nil Agent".to_string(),
             };
             (who, text)
         })

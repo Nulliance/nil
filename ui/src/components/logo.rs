@@ -9,11 +9,11 @@ pub fn Logo(on_press: Callback<()>) -> impl IntoView {
         <button
             type="button"
             class="logo"
-            aria-label="Null Agent: go to the dashboard"
+            aria-label="Nil Agent: go to the dashboard"
             title="Dashboard"
             on:click=move |_| on_press.run(())
         >
-            <span class="logo__name" aria-hidden="true">"Null Agent"</span>
+            <span class="logo__name" aria-hidden="true">"Nil Agent"</span>
             // Where there is no room for the name
             <span class="logo__initial" aria-hidden="true">"N"</span>
         </button>

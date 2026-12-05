@@ -1163,7 +1163,7 @@ pub mod commands {
     pub const FORGET_FACT: &str = "forget_fact";
     pub const CLEAR_FACTS: &str = "clear_facts";
 
-    pub const BACKEND_EVENT_CHANNEL: &str = "null-agent://event";
+    pub const BACKEND_EVENT_CHANNEL: &str = "nil-agent://event";
 }
 
 #[cfg(test)]

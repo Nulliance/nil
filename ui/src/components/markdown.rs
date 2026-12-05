@@ -383,7 +383,7 @@ fn CodeBlock(lang: String, code: String) -> impl IntoView {
     }
 }
 
-/// Renders Markdown content using Null Agent's token typography and surfaces.
+/// Renders Markdown content using Nil Agent's token typography and surfaces.
 #[component]
 pub fn Markdown(#[prop(into)] text: String) -> impl IntoView {
     let blocks = parse_blocks(&text);

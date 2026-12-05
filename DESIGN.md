@@ -1,4 +1,4 @@
-# Null Agent design rules
+# Nil Agent design rules
 
 Consistency across everything comes first. When a new component wants to look
 different, change the shared part or the token, not just that component.
@@ -19,7 +19,7 @@ pointer. Corners are continuous curves. Color only carries meaning.
 | fault       | something needs fixing                |
 | a bot's own | who it is, and what you say to it     |
 
-The logo is the name, "Null Agent", in script (Damion, the face of the Nullbots
+The logo is the name, "Nil Agent", in script (Damion, the face of the Nullbots
 wordmark), with no sign beside it. It keeps that face in every skin, and pressing
 it goes to the dashboard. A narrow window keeps the N.
 
@@ -211,6 +211,6 @@ is a "schedule", the agent or a bot is "working", and you "stop" it.
 
 ## Enforcement
 
-`cargo test -p null-ui` fails if any stylesheet other than the token files writes
+`cargo test -p nil-ui` fails if any stylesheet other than the token files writes
 its own color, type, radius or timing. Spacing and surface choice are not
 checked automatically.

@@ -1,4 +1,4 @@
-# Null Agent
+# Nil Agent
 
 A local-first desktop AI agent and persistent bot app built entirely in Rust: Leptos (WASM) for the interface, Tauri 2 for the native desktop shell, and an async Rust backend supporting Anthropic, OpenAI, Google Gemini, OpenAI-compatible endpoints, and local servers (Ollama / LM Studio / vLLM).
 
@@ -44,5 +44,5 @@ Push a version tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`) to trigger 
 
 ```powershell
 cargo test --workspace
-cargo check --target wasm32-unknown-unknown -p null-ui
+cargo check --target wasm32-unknown-unknown -p nil-ui
 ```

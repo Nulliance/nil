@@ -85,8 +85,8 @@ pub async fn test_messaging(
     match tools::deliver_message_update(
         &state.http,
         &config,
-        "Null Agent",
-        "Test message from Null Agent Settings.",
+        "Nil Agent",
+        "Test message from Nil Agent Settings.",
     )
     .await
     {

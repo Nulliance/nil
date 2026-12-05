@@ -513,7 +513,7 @@ async fn run_single_turn(
         mcp_tools,
     };
 
-    let cache_key = format!("null-agent-s{session_id}");
+    let cache_key = format!("nil-agent-s{session_id}");
     let max_steps = settings.permissions.max_steps_per_turn.clamp(1, 50) as usize;
     let mut final_reply_text = String::new();
     let mut final_usage = UsageStats::default();
@@ -852,7 +852,7 @@ pub async fn run_subagent(
             step: None,
         });
 
-        let sub_cache_key = format!("null-agent-sub-{sub_id}");
+        let sub_cache_key = format!("nil-agent-sub-{sub_id}");
         let response = tokio::select! {
             res = providers::complete_streaming(
                 &state.http,
@@ -1083,7 +1083,7 @@ pub async fn compact_session(state: Arc<AppState>, session_id: u32) -> Result<()
     append_messages.push(ChatMessage::User(instruction.into()));
 
     let (_tx, mut rx) = watch::channel(false);
-    let cache_key = format!("null-agent-s{session_id}");
+    let cache_key = format!("nil-agent-s{session_id}");
     let raw_summary = match providers::complete_streaming(
         &state.http,
         &settings,
@@ -1367,7 +1367,7 @@ fn build_system_prompts(
 
     if let Some(b) = bot {
         static_parts.push(format!(
-            "You are {}, a persistent AI teammate in Null Agent.\nJob: {}\nOlder messages before compaction checkpoints stay searchable via search_history and read_history only when needed.",
+            "You are {}, a persistent AI teammate in Nil Agent.\nJob: {}\nOlder messages before compaction checkpoints stay searchable via search_history and read_history only when needed.",
             b.name, b.job
         ));
         if !b.instructions.trim().is_empty() {
@@ -1375,7 +1375,7 @@ fn build_system_prompts(
         }
     } else {
         static_parts.push(
-            "You are Null Agent, a calm, capable desktop AI assistant with local workspace tools."
+            "You are Nil Agent, a calm, capable desktop AI assistant with local workspace tools."
                 .into(),
         );
     }

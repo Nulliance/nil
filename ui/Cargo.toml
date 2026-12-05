@@ -1,5 +1,5 @@
 [package]
-name = "null-ui"
+name = "nil-ui"
 version.workspace = true
 edition.workspace = true
 

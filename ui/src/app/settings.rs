@@ -346,7 +346,7 @@ fn GeneralSection(store: Store, appearance: Appearance) -> impl IntoView {
                 <Setting label="Permission requests" on=notify_permissions blocked=notify_blocked />
                 <Setting label="Completed schedules" on=notify_schedules blocked=notify_blocked />
                 <Setting label="Connection or run faults" on=notify_faults blocked=notify_blocked />
-                <Setting label="Launch Null Agent at login" on=launch_at_login />
+                <Setting label="Launch Nil Agent at login" on=launch_at_login />
                 <Setting label="Keep running in system tray" on=run_in_tray />
             </Panel>
         </div>
@@ -1597,7 +1597,7 @@ fn ToolsSection(store: Store, frame: Frame) -> impl IntoView {
                             <TextField
                                 label="Webhook URL"
                                 value=msg_webhook
-                                placeholder="https://example.com/hooks/null-agent"
+                                placeholder="https://example.com/hooks/nil-agent"
                                 icon=Glyph::Key
                                 secret=true
                                 mono=true
@@ -2122,7 +2122,7 @@ fn SystemSection(store: Store, frame: Frame) -> impl IntoView {
         <div class="cards cards--wide">
             <Panel
                 title="Runtime & storage"
-                subtitle="Null Agent 0.1.0"
+                subtitle="Nil Agent 0.1.0"
                 footer=move || view! {
                     <Status state=runtime_state label=runtime_label />
                     <Button
