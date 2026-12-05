@@ -3,7 +3,8 @@
 use leptos::prelude::*;
 
 use super::{
-    cards::{state_word, Header, PageHead},
+    cards::{state_word, Group, Header, PageHead},
+    chat::SubagentCard,
     layout::{Edge, ResizeHandle},
     messages::Conversation,
     store::{Store, GROUP_SIZE},
@@ -88,6 +89,7 @@ pub fn GroupView(store: Store, frame: Frame, id: u32) -> impl IntoView {
     let details = RwSignal::new(false);
     let toggle = Callback::new(move |()| details.update(|open| *open = !*open));
     let stop = Callback::new(move |()| store.stop(id));
+    let subagents = Memo::new(move |_| store.read(id, |s| s.subagents.clone()));
 
     view! {
         <Header title=title subtitle=names mark=Some(Mark::Group(looks))>
@@ -107,7 +109,12 @@ pub fn GroupView(store: Store, frame: Frame, id: u32) -> impl IntoView {
             />
         </Header>
         <div class="messenger" class:is-detailing=move || details.get()>
-            <Conversation store=store session=id />
+            <Conversation
+                store=store
+                frame=frame
+                session=id
+                on_inspect_subagent=Callback::new(move |()| details.set(true))
+            />
             <Show when=move || details.get()>
                 <ResizeHandle edge=Edge::Side />
                 <aside class="details" aria-label="Details">
@@ -122,6 +129,17 @@ pub fn GroupView(store: Store, frame: Frame, id: u32) -> impl IntoView {
                     <Panel title="Bots" subtitle="Two to six of them">
                         <Members store=store chosen=group.members least=*GROUP_SIZE.start() />
                     </Panel>
+                    <Show when=move || !subagents.with(Vec::is_empty)>
+                        <Group name="Subagents">
+                            {move || {
+                                subagents
+                                    .get()
+                                    .into_iter()
+                                    .map(|agent| view! { <SubagentCard store=store session_id=id agent=agent /> })
+                                    .collect_view()
+                            }}
+                        </Group>
+                    </Show>
                     <Removal store=store frame=frame id=id />
                 </aside>
             </Show>
@@ -164,7 +182,7 @@ fn Removal(store: Store, frame: Frame, id: u32) -> impl IntoView {
 /// A group, as a card among the bots.
 #[component]
 pub fn GroupCard(store: Store, frame: Frame, id: u32) -> impl IntoView {
-    let title = untrack(|| store.group_name(id));
+    let title = Signal::derive(move || store.group_name(id));
     let state = Memo::new(move |_| store.read(id, |s| s.state()));
     let open = Callback::new(move |()| frame.open_group(store, id));
     let looks = Signal::derive(move || store.looks(id));

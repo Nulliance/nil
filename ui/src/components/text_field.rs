@@ -27,6 +27,12 @@ pub fn TextField(
     /// Offers a clear button, and clears on Escape.
     #[prop(optional)]
     clearable: bool,
+    /// Masks the value as a password, with a reveal button.
+    #[prop(optional)]
+    secret: bool,
+    /// Uses the monospace face, for paths, addresses, keys and expressions.
+    #[prop(optional)]
+    mono: bool,
     #[prop(optional)] disabled: bool,
     #[prop(optional)] read_only: bool,
     /// For places where the surroundings already say what the field is.
@@ -35,6 +41,9 @@ pub fn TextField(
     /// Takes the keyboard as soon as it appears.
     #[prop(optional)]
     autofocus: bool,
+    /// Called when pressing Enter in a single-line field.
+    #[prop(optional)]
+    on_submit: Option<Callback<()>>,
 ) -> impl IntoView {
     let id = format!("field-{}", NEXT_ID.fetch_add(1, Ordering::Relaxed));
     let note_id = format!("{id}-note");
@@ -62,6 +71,8 @@ pub fn TextField(
             });
         });
     }
+    let revealed = RwSignal::new(false);
+    let toggle_reveal = Callback::new(move |()| revealed.update(|shown| *shown = !*shown));
     let clear = Callback::new(move |()| {
         value.set(String::new());
         focus();
@@ -72,6 +83,15 @@ pub fn TextField(
         if event.key() == "Escape" && can_clear() {
             event.prevent_default();
             clear.run(());
+        } else if !multiline
+            && event.key() == "Enter"
+            && !event.is_composing()
+            && !event.shift_key()
+        {
+            if let Some(submit) = on_submit {
+                event.prevent_default();
+                submit.run(());
+            }
         }
     };
     let on_input = move |event| value.set(event_target_value(&event));
@@ -115,11 +135,12 @@ pub fn TextField(
         view! {
             <input
                 class="field__input"
-                type="text"
+                type=move || if secret && !revealed.get() { "password" } else { "text" }
                 id=id.clone()
                 node_ref=input
                 placeholder=placeholder
-                autocomplete="off"
+                autocomplete=if secret { "new-password" } else { "off" }
+                spellcheck=if secret || mono { "false" } else { "true" }
                 disabled=disabled
                 readonly=read_only
                 aria-invalid=move || invalid().then_some("true")
@@ -138,6 +159,9 @@ pub fn TextField(
     }
     if multiline {
         class.push_str(" field--multiline");
+    }
+    if mono {
+        class.push_str(" field--mono");
     }
     if disabled {
         class.push_str(" is-disabled");
@@ -163,6 +187,37 @@ pub fn TextField(
                     </span>
                 })}
                 {control}
+                {secret.then(|| view! {
+                    <span class="field__action">
+                        {move || {
+                            if revealed.get() {
+                                view! {
+                                    <Button
+                                        label="Hide"
+                                        tone=Tone::Quiet
+                                        size=Size::Small
+                                        icon=Glyph::EyeOff
+                                        icon_only=true
+                                        on_press=toggle_reveal
+                                    />
+                                }
+                                .into_any()
+                            } else {
+                                view! {
+                                    <Button
+                                        label="Show"
+                                        tone=Tone::Quiet
+                                        size=Size::Small
+                                        icon=Glyph::Eye
+                                        icon_only=true
+                                        on_press=toggle_reveal
+                                    />
+                                }
+                                .into_any()
+                            }
+                        }}
+                    </span>
+                })}
                 <Show when=can_clear>
                     <span class="field__action">
                         <Button

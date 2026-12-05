@@ -110,6 +110,15 @@
   display: block;
 }
 
+.bubble--md {
+  white-space: normal;
+}
+
+.bubble--md .md {
+  font-size: var(--size-md);
+  line-height: 21px;
+}
+
 .msg--last .bubble {
   border-bottom-left-radius: var(--radius-xs);
 }

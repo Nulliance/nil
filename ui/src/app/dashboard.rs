@@ -4,19 +4,34 @@
 use leptos::prelude::*;
 
 use super::{
-    cards::{sessions_where, Link, PageHead, SessionGroup},
-    store::{Store, Talk, WORKSPACE},
+    cards::{sessions_where, Link, PageHead, ProviderNotice, SessionGroup},
+    settings::SettingsTab,
+    store::{Store, Talk},
     Frame, View,
 };
-use crate::components::{Button, Composer, Glyph, Mark, Panel, Size, State, Submission, Tone};
+use crate::components::{
+    Button, Composer, Glyph, Mark, Panel, Size, State, Submission, TextField, Tone,
+};
 
 /// How many quiet chats the dashboard keeps in view.
 const RECENT_SHOWN: usize = 4;
 
 #[component]
 pub fn Dashboard(store: Store, frame: Frame) -> impl IntoView {
+    let custom_workspace = RwSignal::new(String::new());
+    let picking_ws = RwSignal::new(false);
+    let active_workspace = Signal::derive(move || {
+        let custom = custom_workspace.get();
+        if custom.trim().is_empty() {
+            store.default_workspace()
+        } else {
+            custom
+        }
+    });
+
     let start = Callback::new(move |submission: Submission| {
-        let chat = store.start(submission);
+        let ws = custom_workspace.get_untracked();
+        let chat = store.start_in(submission, (!ws.trim().is_empty()).then_some(ws));
         frame.open_chat(store, chat);
     });
     let needs = sessions_where(store, |_, state| {
@@ -38,23 +53,64 @@ pub fn Dashboard(store: Store, frame: Frame) -> impl IntoView {
         }
     };
 
+    let browse_ws = Callback::new(move |()| {
+        store.pick_folder_into(Callback::new(move |path| custom_workspace.set(path)));
+    });
+
     view! {
         <div class="page">
             <PageHead
                 title=Signal::stored("What should Null Agent work on?".to_string())
                 subtitle=Signal::derive(summary)
-            />
+            >
+                <Button
+                    label=Signal::derive(move || {
+                        if picking_ws.get() { "Done" } else { "Workspace" }.to_string()
+                    })
+                    tone=Signal::derive(move || {
+                        if picking_ws.get() { Tone::Secondary } else { Tone::Quiet }
+                    })
+                    size=Size::Small
+                    icon=Glyph::Folder
+                    on_press=Callback::new(move |()| picking_ws.update(|open| *open = !*open))
+                />
+            </PageHead>
             <div class="dash">
                 <div class="dash__main">
-                    <Composer
-                        working=false
-                        model=store.model_choice(None)
-                        detail=Signal::derive(move || {
-                            format!("{} · {WORKSPACE}", store.permissions_of(None))
-                        })
-                        on_send=start
-                        on_stop=Callback::new(|()| {})
-                    />
+                    <div class="composer-stack">
+                        <Show when=move || picking_ws.get()>
+                            <div class="inline-add">
+                                <TextField
+                                    label="Workspace for new chat"
+                                    hide_label=true
+                                    value=custom_workspace
+                                    placeholder=store.default_workspace()
+                                    icon=Glyph::Folder
+                                    mono=true
+                                    clearable=true
+                                    size=Size::Small
+                                />
+                                <Show when=move || store.backend_connected.get()>
+                                    <Button label="Browse…" size=Size::Small on_press=browse_ws />
+                                </Show>
+                            </div>
+                        </Show>
+                        <Composer
+                            working=false
+                            model=store.model_choice(None)
+                            detail=Signal::derive(move || {
+                                format!("{} · {}", store.permissions_of(None), active_workspace.get())
+                            })
+                            send_on_enter=store.send_on_enter()
+                            on_send=start
+                            on_stop=Callback::new(|()| {})
+                        />
+                        <ProviderNotice
+                            store=store
+                            frame=frame
+                            model=Signal::derive(move || store.chat_access.model.get())
+                        />
+                    </div>
                     <SessionGroup store=store frame=frame name="Needs you" sessions=needs />
                     <SessionGroup store=store frame=frame name="Working" sessions=working />
                     <SessionGroup store=store frame=frame name="Recent chats" sessions=recent limit=RECENT_SHOWN />
@@ -155,8 +211,13 @@ fn ComingPanel(store: Store, frame: Frame) -> impl IntoView {
 #[component]
 fn MachinePanel(store: Store, frame: Frame) -> impl IntoView {
     let go = move |view| Callback::new(move |()| frame.go(view));
+    let go_settings = move |tab| Callback::new(move |()| frame.open_settings(tab));
+
     let server = Signal::derive(move || {
-        let address = store.server.get();
+        let address = store.settings.with(|s| s.local_server.base_url.clone());
+        if let Some(check) = store.check_status("local") {
+            return check.message;
+        }
         if store.server_unreached() {
             format!("No answer at {address}")
         } else {
@@ -164,14 +225,33 @@ fn MachinePanel(store: Store, frame: Frame) -> impl IntoView {
         }
     });
     let server_state = Signal::derive(move || {
+        if let Some(check) = store.check_status("local") {
+            return check.state;
+        }
         if store.server_unreached() {
             State::Fault
         } else {
             State::Idle
         }
     });
+    let providers = Signal::derive(move || {
+        store.settings.with(|s| {
+            let ready = s.providers.iter().filter(|p| p.is_configured()).count();
+            if ready == 0 {
+                "No API keys saved".to_string()
+            } else {
+                format!("{ready} of {} configured", s.providers.len())
+            }
+        })
+    });
+    let mcp = Signal::derive(move || {
+        store.settings.with(|s| {
+            let on = s.mcp_servers.iter().filter(|m| m.enabled).count();
+            format!("{on} of {} switched on", s.mcp_servers.len())
+        })
+    });
     let skills = Signal::derive(move || {
-        store.skills.with_value(|all| {
+        store.skills.with(|all| {
             let on = all.iter().filter(|s| s.on.get()).count();
             format!("{on} of {} switched on", all.len())
         })
@@ -182,7 +262,9 @@ fn MachinePanel(store: Store, frame: Frame) -> impl IntoView {
     view! {
         <Panel title="This machine">
             <div class="list">
-                <Link title="Model server" meta=server state=server_state on_press=go(View::Settings) />
+                <Link title="Model server" meta=server state=server_state on_press=go_settings(SettingsTab::Providers) />
+                <Link title="Cloud providers" meta=providers on_press=go_settings(SettingsTab::Providers) />
+                <Link title="MCP servers" meta=mcp on_press=go_settings(SettingsTab::Tools) />
                 <Link title="Skills" meta=skills on_press=go(View::Skills) />
                 <Link title="Memory" meta=memory on_press=go(View::Memory) />
             </div>

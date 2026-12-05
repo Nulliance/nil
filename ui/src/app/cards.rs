@@ -4,11 +4,12 @@ use leptos::prelude::*;
 
 use super::{
     models,
+    settings::SettingsTab,
     store::{Answer, Store, Talk},
     Frame,
 };
 use crate::components::{
-    Button, Mark, ModelChoice, ModelPicker, Panel, Row, Size, State, Switch, Tone,
+    Button, Glyph, Mark, ModelChoice, ModelPicker, Panel, Row, Size, State, Switch, Tone,
 };
 
 /// The heading of a tab. Every one is set the same way, at the top of the page
@@ -77,22 +78,18 @@ pub fn state_word(state: State) -> &'static str {
 /// Cards are redrawn when the state changes, so give them it as part of the key.
 #[component]
 pub fn SessionCard(store: Store, frame: Frame, id: u32, state: State) -> impl IntoView {
-    let (bot, group, title, place, when) = untrack(|| {
-        store.read(id, |s| {
-            (
-                s.bot,
-                s.group.is_some(),
-                s.title.clone(),
-                s.place().to_string(),
-                s.when.clone(),
-            )
-        })
+    let (bot, group, when) =
+        untrack(|| store.read(id, |s| (s.bot, s.group.is_some(), s.when.clone())));
+    // A bot or group goes by its name; a chat by what it is about (reactive to live renames)
+    let title = Signal::derive(move || match bot {
+        Some(bot) => store.bot_name(bot),
+        None if group => store.group_name(id),
+        None => store.read(id, |s| s.title.clone()),
     });
-    // A bot or group goes by its name; a chat by what it is about
-    let (title, about) = untrack(|| match bot {
-        Some(bot) => (store.bot_name(bot), store.bot_kind(bot).to_string()),
-        None if group => (store.group_name(id), format!("Group · {}", store.names(id))),
-        None => (title, format!("Chat · {place}")),
+    let about = Signal::derive(move || match bot {
+        Some(bot) => store.bot_kind(bot).to_string(),
+        None if group => format!("Group · {}", store.names(id)),
+        None => format!("Chat · {}", store.read(id, |s| s.place().to_string())),
     });
     let standing = Memo::new(move |_| store.standing(id));
     let request = untrack(|| store.read(id, |s| s.request()));
@@ -250,7 +247,9 @@ pub fn ModelPanel(choice: ModelChoice) -> impl IntoView {
             </div>
             <p>
                 {move || {
-                    if models::is_local(choice.chosen.get()) {
+                    let chosen = choice.chosen.get();
+                    let local = choice.models.with(|all| models::is_local_in(all, &chosen));
+                    if local {
                         "Runs on this machine and works offline."
                     } else {
                         "What it is sent leaves this machine."
@@ -263,12 +262,50 @@ pub fn ModelPanel(choice: ModelChoice) -> impl IntoView {
 
 /// What may be done without asking.
 #[component]
-pub fn PermissionsPanel(edit: RwSignal<bool>, run: RwSignal<bool>) -> impl IntoView {
+pub fn PermissionsPanel(
+    edit: RwSignal<bool>,
+    run: RwSignal<bool>,
+    #[prop(optional)] web: Option<RwSignal<bool>>,
+) -> impl IntoView {
     view! {
         <Panel title="Permissions" subtitle="Without asking first">
             <Setting label="Edit files" on=edit />
             <Setting label="Run commands" on=run />
+            {web.map(|web| view! { <Setting label="Search & fetch the web" on=web /> })}
         </Panel>
+    }
+}
+
+/// A quiet inline nudge when the chosen cloud model does not have a provider API key yet.
+#[component]
+pub fn ProviderNotice(
+    store: Store,
+    frame: Frame,
+    #[prop(into)] model: Signal<String>,
+) -> impl IntoView {
+    let missing = Memo::new(move |_| store.missing_provider_for(&model.get()));
+    let open = Callback::new(move |()| frame.open_settings(SettingsTab::Providers));
+
+    view! {
+        <Show when=move || missing.with(Option::is_some)>
+            <div class="provider-notice">
+                <span class="provider-notice__text">
+                    {move || {
+                        missing
+                            .get()
+                            .map(|name| format!("{name} has no API key saved yet."))
+                            .unwrap_or_default()
+                    }}
+                </span>
+                <Button
+                    label="Add key"
+                    tone=Tone::Quiet
+                    size=Size::Small
+                    icon=Glyph::Key
+                    on_press=open
+                />
+            </div>
+        </Show>
     }
 }
 

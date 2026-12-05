@@ -8,7 +8,7 @@ use web_sys::{ScrollIntoViewOptions, ScrollLogicalPosition};
 use super::{light::follow_pointer, Glyph, Icon, Kbd, Menu, TextField};
 
 /// A maker's logo, kept in `logos`.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Brand {
     pub file: &'static str,
     /// Drawn in one color, so it takes the color of the words around it.
@@ -16,49 +16,67 @@ pub struct Brand {
 }
 
 /// Who runs a model.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Provider {
-    pub name: &'static str,
+    pub name: String,
     /// None is this machine, which is no one's brand.
-    pub brand: Option<&'static Brand>,
+    pub brand: Option<Brand>,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Model {
-    pub id: &'static str,
-    pub name: &'static str,
-    /// Who made it, whoever runs it.
-    pub maker: &'static Brand,
-    pub provider: &'static Provider,
+    pub id: String,
+    pub name: String,
+    /// Who made it, whoever runs it. None falls back to the local machine icon.
+    pub maker: Option<Brand>,
+    pub provider: Provider,
 }
 
 /// What can be chosen, what is, and what is kept to hand.
 #[derive(Clone, Copy)]
 pub struct ModelChoice {
-    /// Never empty. Models of one provider stand together.
-    pub models: &'static [Model],
-    pub chosen: RwSignal<&'static str>,
+    /// Models available to pick (built-in, discovered local, and custom).
+    pub models: Signal<Vec<Model>>,
+    pub chosen: RwSignal<String>,
     /// In the order they were kept.
-    pub favorites: RwSignal<Vec<&'static str>>,
+    pub favorites: RwSignal<Vec<String>>,
 }
 
 impl ModelChoice {
-    fn find(&self, id: &str) -> Option<&'static Model> {
-        self.models.iter().find(|model| model.id == id)
+    fn find(&self, id: &str) -> Option<Model> {
+        self.models
+            .with(|all| all.iter().find(|model| model.id == id).cloned())
     }
 
-    fn current(&self) -> &'static Model {
-        self.find(self.chosen.get()).unwrap_or(&self.models[0])
+    fn current(&self) -> Model {
+        let id = self.chosen.get();
+        self.find(&id)
+            .or_else(|| self.models.with(|all| all.first().cloned()))
+            .unwrap_or_else(|| Model {
+                id: id.clone(),
+                name: if id.is_empty() {
+                    "Choose model".into()
+                } else {
+                    id
+                },
+                maker: None,
+                provider: Provider {
+                    name: "This machine".into(),
+                    brand: None,
+                },
+            })
     }
 
-    fn providers(&self) -> Vec<&'static Provider> {
-        let mut all: Vec<&'static Provider> = Vec::new();
-        for model in self.models {
-            if !all.contains(&model.provider) {
-                all.push(model.provider);
+    fn providers(&self) -> Vec<Provider> {
+        self.models.with(|all| {
+            let mut providers: Vec<Provider> = Vec::new();
+            for model in all {
+                if !providers.iter().any(|p| p.name == model.provider.name) {
+                    providers.push(model.provider.clone());
+                }
             }
-        }
-        all
+            providers
+        })
     }
 }
 
@@ -69,7 +87,7 @@ const GAP: i32 = 8;
 
 /// A logo, or the sign for this machine where there is none.
 #[component]
-fn BrandMark(brand: Option<&'static Brand>) -> impl IntoView {
+fn BrandMark(brand: Option<Brand>) -> impl IntoView {
     view! {
         <span class="brand-mark" aria-hidden="true">
             {match brand {
@@ -144,7 +162,7 @@ pub fn ModelPicker(
             on:pointermove=follow_pointer
             on:click=show
         >
-            {move || view! { <BrandMark brand=Some(choice.current().maker) /> }}
+            {move || view! { <BrandMark brand=choice.current().maker /> }}
             <span class="model-trigger__name">{move || choice.current().name}</span>
         </button>
         {move || {
@@ -163,7 +181,7 @@ const FAVORITES: usize = 0;
 
 #[component]
 fn ModelList(choice: ModelChoice, on_done: Callback<()>) -> impl IntoView {
-    let providers = StoredValue::new(choice.providers());
+    let providers = Memo::new(move |_| choice.providers());
     let body = NodeRef::<html::Div>::new();
     let query = RwSignal::new(String::new());
     let searching = Memo::new(move |_| !query.with(|q| q.trim().is_empty()));
@@ -171,40 +189,54 @@ fn ModelList(choice: ModelChoice, on_done: Callback<()>) -> impl IntoView {
     // Opens on the favorites if there are any, and else where the chosen one is
     let start = untrack(|| {
         if choice.favorites.with(Vec::is_empty) {
-            let own = choice.current().provider;
-            providers.with_value(|all| all.iter().position(|p| *p == own).map_or(1, |at| at + 1))
+            let own = choice.current().provider.name;
+            providers.with(|all| {
+                all.iter()
+                    .position(|p| p.name == own)
+                    .map_or(1, |at| at + 1)
+            })
         } else {
             FAVORITES
         }
     });
     let tab = RwSignal::new(start);
 
-    let shown = Memo::new(move |_| -> Vec<&'static str> {
+    let shown = Memo::new(move |_| -> Vec<String> {
         let typed = query.with(|q| q.trim().to_lowercase());
         if !typed.is_empty() {
-            return choice
-                .models
-                .iter()
-                .filter(|model| {
-                    let text = format!("{} {}", model.name, model.provider.name).to_lowercase();
-                    typed.split_whitespace().all(|word| text.contains(word))
-                })
-                .map(|model| model.id)
-                .collect();
+            return choice.models.with(|all| {
+                all.iter()
+                    .filter(|model| {
+                        let text =
+                            format!("{} {} {}", model.name, model.id, model.provider.name)
+                                .to_lowercase();
+                        typed.split_whitespace().all(|word| text.contains(word))
+                    })
+                    .map(|model| model.id.clone())
+                    .collect()
+            });
         }
         let favorites = choice.favorites.get();
         match tab.get() {
-            FAVORITES => favorites,
+            FAVORITES => favorites
+                .into_iter()
+                .filter(|id| choice.models.with(|all| all.iter().any(|m| m.id == *id)))
+                .collect(),
             at => {
-                let provider = providers.with_value(|all| all[at - 1]);
-                let (mut kept, others): (Vec<_>, Vec<_>) = choice
-                    .models
-                    .iter()
-                    .filter(|model| model.provider == provider)
-                    .map(|model| model.id)
-                    .partition(|id| favorites.contains(id));
-                kept.extend(others);
-                kept
+                let provider_name = providers.with(|all| {
+                    all.get(at.saturating_sub(1))
+                        .map(|p| p.name.clone())
+                        .unwrap_or_default()
+                });
+                choice.models.with(|all| {
+                    let (mut kept, others): (Vec<_>, Vec<_>) = all
+                        .iter()
+                        .filter(|model| model.provider.name == provider_name)
+                        .map(|model| model.id.clone())
+                        .partition(|id| favorites.contains(id));
+                    kept.extend(others);
+                    kept
+                })
             }
         }
     });
@@ -253,14 +285,14 @@ fn ModelList(choice: ModelChoice, on_done: Callback<()>) -> impl IntoView {
         });
     };
 
-    let pick = move |id: &'static str| {
+    let pick = move |id: String| {
         choice.chosen.set(id);
         on_done.run(());
     };
-    let keep = move |id: &'static str| {
+    let keep = move |id: String| {
         choice.favorites.update(|all| {
-            if all.contains(&id) {
-                all.retain(|kept| *kept != id);
+            if all.iter().any(|kept| kept == &id) {
+                all.retain(|kept| kept != &id);
             } else {
                 all.push(id);
             }
@@ -280,13 +312,13 @@ fn ModelList(choice: ModelChoice, on_done: Callback<()>) -> impl IntoView {
         let in_search = target.as_ref().is_some_and(|el| el.tag_name() == "INPUT");
         let on_rail = target.is_some_and(|el| el.has_attribute("data-tab"));
         let count = shown.with_untracked(Vec::len);
-        let tabs = providers.with_value(Vec::len) + 1;
-        let nth = |at: usize| shown.with_untracked(|all| all.get(at).copied());
+        let tabs = providers.with_untracked(Vec::len) + 1;
+        let nth = |at: usize| shown.with_untracked(|all| all.get(at).cloned());
         let mut handled = true;
         match key.as_str() {
             "ArrowDown" | "ArrowUp" => {
                 let down = key == "ArrowDown";
-                if on_rail {
+                if on_rail && tabs > 0 {
                     tab.update(|at| *at = (*at + if down { 1 } else { tabs - 1 }) % tabs);
                     focus_tab();
                 } else if count > 0 {
@@ -318,7 +350,7 @@ fn ModelList(choice: ModelChoice, on_done: Callback<()>) -> impl IntoView {
         }
     };
 
-    let tab_button = move |index: usize, name: &'static str, face: AnyView| {
+    let tab_button = move |index: usize, name: String, face: AnyView| {
         view! {
             <button
                 type="button"
@@ -327,7 +359,7 @@ fn ModelList(choice: ModelChoice, on_done: Callback<()>) -> impl IntoView {
                 class:is-chosen=move || tab.get() == index
                 data-tab=index.to_string()
                 aria-pressed=move || (tab.get() == index).to_string()
-                aria-label=name
+                aria-label=name.clone()
                 title=name
                 on:click=move |_| {
                     tab.set(index);
@@ -346,29 +378,44 @@ fn ModelList(choice: ModelChoice, on_done: Callback<()>) -> impl IntoView {
                     style:--at=move || tab.get().to_string()
                     aria-hidden="true"
                 ></span>
-                {tab_button(FAVORITES, "Favorites", view! { <Icon glyph=Glyph::Star /> }.into_any())}
-                {providers
-                    .get_value()
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, provider)| {
-                        let face = view! { <BrandMark brand=provider.brand /> }.into_any();
-                        tab_button(index + 1, provider.name, face)
-                    })
-                    .collect_view()}
+                {tab_button(
+                    FAVORITES,
+                    "Favorites".to_string(),
+                    view! { <Icon glyph=Glyph::Star /> }.into_any(),
+                )}
+                {move || {
+                    providers
+                        .get()
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, provider)| {
+                            let face = view! { <BrandMark brand=provider.brand /> }.into_any();
+                            tab_button(index + 1, provider.name, face)
+                        })
+                        .collect_view()
+                }}
             </div>
         }
     };
 
-    let row = move |id: &'static str| {
-        choice.find(id).map(|model| {
-            let place =
-                Memo::new(move |_| shown.with(|all| all.iter().position(|other| *other == id)));
+    let row = move |id: String| {
+        choice.find(&id).map(|model| {
+            let id_place = id.clone();
+            let id_chosen = id.clone();
+            let id_kept = id.clone();
+            let id_pick = id.clone();
+            let id_keep = id.clone();
+            let place = Memo::new(move |_| {
+                shown.with(|all| all.iter().position(|other| *other == id_place))
+            });
             let here = move || place.get() == Some(marked.get());
-            let chosen = move || choice.chosen.get() == id;
-            let kept = move || choice.favorites.with(|all| all.contains(&id));
+            let chosen = Memo::new(move |_| choice.chosen.with(|c| *c == id_chosen));
+            let kept =
+                Memo::new(move |_| choice.favorites.with(|all| all.iter().any(|k| k == &id_kept)));
             // A provider's own tab need not name it on every row
             let elsewhere = move || searching.get() || tab.get() == FAVORITES;
+            let fav_label = format!("Favorite {}", model.name);
+            let provider_name = model.provider.name.clone();
             view! {
                 <li
                     class="picker__row"
@@ -384,16 +431,16 @@ fn ModelList(choice: ModelChoice, on_done: Callback<()>) -> impl IntoView {
                     <button
                         type="button"
                         class="picker__pick"
-                        aria-current=move || chosen().then_some("true")
-                        on:click=move |_| pick(id)
+                        aria-current=move || chosen.get().then_some("true")
+                        on:click=move |_| pick(id_pick.clone())
                     >
-                        <BrandMark brand=Some(model.maker) />
+                        <BrandMark brand=model.maker />
                         <span class="picker__name">{model.name}</span>
-                        <Show when=chosen>
+                        <Show when=move || chosen.get()>
                             <span class="picker__check"><Icon glyph=Glyph::Check /></span>
                         </Show>
                         <Show when=elsewhere>
-                            <span class="picker__from">{model.provider.name}</span>
+                            <span class="picker__from">{provider_name.clone()}</span>
                         </Show>
                     </button>
                     {move || {
@@ -405,11 +452,11 @@ fn ModelList(choice: ModelChoice, on_done: Callback<()>) -> impl IntoView {
                     <button
                         type="button"
                         class="picker__star"
-                        class:is-kept=kept
-                        aria-pressed=move || kept().to_string()
-                        aria-label=format!("Favorite {}", model.name)
-                        title=move || if kept() { "Remove from favorites" } else { "Add to favorites" }
-                        on:click=move |_| keep(id)
+                        class:is-kept=move || kept.get()
+                        aria-pressed=move || kept.get().to_string()
+                        aria-label=fav_label
+                        title=move || if kept.get() { "Remove from favorites" } else { "Add to favorites" }
+                        on:click=move |_| keep(id_keep.clone())
                     >
                         <Icon glyph=Glyph::Star />
                     </button>
@@ -440,7 +487,7 @@ fn ModelList(choice: ModelChoice, on_done: Callback<()>) -> impl IntoView {
                     />
                 </div>
                 <ul class="picker__list" aria-label="Models">
-                    <For each=move || shown.get() key=|id| *id children=row />
+                    <For each=move || shown.get() key=|id| id.clone() children=row />
                 </ul>
                 <Show when=move || shown.with(Vec::is_empty)>
                     <p class="picker__none">

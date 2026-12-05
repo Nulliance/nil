@@ -49,16 +49,41 @@ fn Correction(store: Store, id: u32, editing: RwSignal<bool>) -> impl IntoView {
     let draft = RwSignal::new(untrack(|| {
         store.fact(id).map(|f| f.text).unwrap_or_default()
     }));
+    let scope = RwSignal::new(untrack(|| store.fact(id).and_then(|f| f.bot)));
     let blank = Signal::derive(move || draft.with(|d| d.trim().is_empty()));
     let cancel = Callback::new(move |()| editing.set(false));
     let save = Callback::new(move |()| {
         store.correct(id, draft.get_untracked().trim().to_string());
+        store.set_fact_scope(id, scope.get_untracked());
         editing.set(false);
     });
+
+    let scope_choices = move || {
+        let bots = store
+            .bots
+            .with(|all| all.iter().map(|b| b.id).collect::<Vec<_>>());
+        std::iter::once((None, "Global".to_string()))
+            .chain(bots.into_iter().map(|bid| (Some(bid), store.bot_name(bid))))
+            .map(|(opt, label)| {
+                let tone = Signal::derive(move || {
+                    if scope.get() == opt {
+                        Tone::Secondary
+                    } else {
+                        Tone::Quiet
+                    }
+                });
+                let choose = Callback::new(move |()| scope.set(opt));
+                view! { <Button label=label tone=tone size=Size::Small on_press=choose /> }
+            })
+            .collect_view()
+    };
 
     view! {
         <div class="fact__edit">
             <TextField label="What to remember" value=draft multiline=true autofocus=true />
+            <div class="choice-row" role="group" aria-label="Memory scope">
+                {scope_choices}
+            </div>
             <div class="fact__actions">
                 <Button label="Cancel" tone=Tone::Quiet size=Size::Small on_press=cancel />
                 <Button label="Save" tone=Tone::Primary size=Size::Small disabled=blank on_press=save />

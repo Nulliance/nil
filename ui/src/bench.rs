@@ -344,7 +344,15 @@ fn TextFieldSheet() -> impl IntoView {
                 placeholder="What should it always keep in mind?"
                 multiline=true
             />
-            <TextField label="Session ID" value=text("7f3a-91c2-0b6e") read_only=true />
+            <TextField
+                label="API key"
+                value=text("sk-ant-example-key")
+                icon=Glyph::Key
+                secret=true
+                mono=true
+                clearable=true
+            />
+            <TextField label="Session ID" value=text("7f3a-91c2-0b6e") mono=true read_only=true />
             <TextField label="Model" value=text("") placeholder="No model connected" disabled=true />
         </div>
     }

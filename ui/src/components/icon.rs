@@ -30,6 +30,16 @@ pub enum Glyph {
     People,
     Star,
     Machine,
+    Eye,
+    EyeOff,
+    Folder,
+    Key,
+    Plug,
+    Refresh,
+    Download,
+    Upload,
+    Terminal,
+    Shield,
 }
 
 #[component]
@@ -69,6 +79,16 @@ pub fn Icon(glyph: Glyph) -> impl IntoView {
         Glyph::People => line("M9 5.500a3 3 0 1 1 0 6 3 3 0 0 1 0-6zM3.500 19a5.500 5.500 0 0 1 11 0M16 6.200a3 3 0 0 1 0 5.600M17 14a5.500 5.500 0 0 1 3.500 5"),
         Glyph::Star => line("M12 4l2.4 5 5.4.7-4 3.8 1 5.4L12 16.3 7.2 18.9l1-5.4-4-3.8 5.4-.7z"),
         Glyph::Machine => line("M5 5h14a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM8.5 19.5h7M12 16v3.5"),
+        Glyph::Eye => line("M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6zM12 9.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5z"),
+        Glyph::EyeOff => line("M3 3l18 18M10.6 10.6a2.5 2.5 0 0 0 3.5 3.5M6.5 6.8C4.3 8.4 2.5 12 2.5 12s3.5 6 9.5 6c1.7 0 3.2-.4 4.5-1.1M9.8 6.2c.7-.1 1.4-.2 2.2-.2 6 0 9.5 6 9.5 6s-1 1.8-2.8 3.4"),
+        Glyph::Folder => line("M3.5 7.5a1.5 1.5 0 0 1 1.5-1.5h4.5l2 2H19a1.5 1.5 0 0 1 1.5 1.5v8a1.5 1.5 0 0 1-1.5 1.5H5a1.5 1.5 0 0 1-1.5-1.5v-10z"),
+        Glyph::Key => line("M14.5 9.5a4 4 0 1 1-8 0 4 4 0 0 1 8 0zM13.5 12.5l6.5 6.5M17 16l2-2M19 18l1.5-1.5"),
+        Glyph::Plug => line("M9 3.5v5M15 3.5v5M6.5 8.5h11v3a5.5 5.5 0 0 1-11 0v-3zM12 17v3.5"),
+        Glyph::Refresh => line("M19.5 12a7.5 7.5 0 1 1-2.2-5.3L19.5 9M19.5 4.5V9H15"),
+        Glyph::Download => line("M12 4.5v10.5M7.5 11l4.5 4.5L16.5 11M5 19.5h14"),
+        Glyph::Upload => line("M12 15.5V5M7.5 9.5 12 5l4.5 4.5M5 19.5h14"),
+        Glyph::Terminal => line("M4.5 6.5h15a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1zM7.5 10.5l2.5 2-2.5 2M12.5 14.5h4"),
+        Glyph::Shield => line("M12 3.5 5 6.5v5c0 4.5 3 7.5 7 9 4-1.5 7-4.5 7-9v-5l-7-3z"),
     };
 
     view! {

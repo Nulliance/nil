@@ -2,6 +2,8 @@
 
 use leptos::{ev, html, prelude::*};
 
+use crate::backend::{self, BusySendMode};
+
 use super::{
     light::follow_pointer, Button, Chip, EmojiPicker, Glyph, Kbd, Menu, ModelChoice, ModelPicker,
     Size, Tone,
@@ -12,6 +14,13 @@ use super::{
 pub struct Submission {
     pub text: String,
     pub files: Vec<String>,
+}
+
+/// A slash command offered when typing `/` at the start of the composer.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SlashCommand {
+    pub name: &'static str,
+    pub description: &'static str,
 }
 
 /// How wide the emoji menu is, so that it can be set against its button.
@@ -45,12 +54,36 @@ pub fn Composer(
     /// Names that can be called out with `@`.
     #[prop(into, optional)]
     mentions: Signal<Vec<String>>,
+    /// Quick `/` commands offered when typing a slash at the start of the box.
+    #[prop(into, optional)]
+    commands: Signal<Vec<SlashCommand>>,
+    /// Called when the user picks or submits a `/` command.
+    #[prop(optional)]
+    on_command: Option<Callback<&'static str>>,
+    /// Allows pressing Escape to stop an active run even when `working` is kept false (e.g. bots).
+    #[prop(into, optional)]
+    stop_when: Signal<bool>,
+    /// When true (default), Enter sends and Shift+Enter makes a new line.
+    /// When false, Ctrl/Cmd+Enter sends and Enter makes a new line.
+    #[prop(into, optional)]
+    send_on_enter: Option<Signal<bool>>,
+    /// Default delivery mode when submitting while `working` is true.
+    #[prop(into, optional)]
+    busy_mode: Signal<BusySendMode>,
+    /// Called when submitting a queued follow-up while `working` is true.
+    #[prop(optional)]
+    on_queue: Option<Callback<Submission>>,
+    /// Called when submitting a mid-run steering message while `working` is true.
+    #[prop(optional)]
+    on_steer: Option<Callback<Submission>>,
     on_send: Callback<Submission>,
     on_stop: Callback<()>,
 ) -> impl IntoView {
+    let send_on_enter = send_on_enter.unwrap_or_else(|| Signal::stored(true));
     let draft = draft.unwrap_or_else(|| RwSignal::new(String::new()));
-    // Names only for now. Reading file contents belongs to the agent core.
+    // Full OS paths when picked via Tauri `pick_files`, or filenames in browser preview.
     let files = RwSignal::new(Vec::<String>::new());
+    let dropping = RwSignal::new(false);
 
     let input = NodeRef::<html::Textarea>::new();
     let picker = NodeRef::<html::Input>::new();
@@ -120,6 +153,35 @@ pub fn Composer(
         focus_input();
     };
 
+    // Slash commands that finish a leading `/` in the draft
+    let suggested_cmds = Memo::new(move |_| {
+        let all = commands.get();
+        if all.is_empty() || waved.get() {
+            return Vec::new();
+        }
+        draft.with(|draft| {
+            let trimmed = draft.trim_start();
+            let Some(rest) = trimmed.strip_prefix('/') else {
+                return Vec::new();
+            };
+            if rest.contains(char::is_whitespace) {
+                return Vec::new();
+            }
+            let needle = rest.to_ascii_lowercase();
+            all.into_iter()
+                .filter(|cmd| cmd.name.starts_with(&needle))
+                .collect::<Vec<_>>()
+        })
+    });
+    let run_command = move |name: &'static str| {
+        draft.set(String::new());
+        marked.set(0);
+        if let Some(cb) = on_command {
+            cb.run(name);
+        }
+        focus_input();
+    };
+
     // Puts an emoji where the caret is
     let insert = Callback::new(move |emoji: String| {
         emoji_at.set(None);
@@ -153,9 +215,9 @@ pub fn Composer(
         }
     });
 
-    let submit = move || {
-        if working.get_untracked() || empty.get_untracked() {
-            return;
+    let take_submission = move || -> Option<Submission> {
+        if empty.get_untracked() {
+            return None;
         }
         let submission = Submission {
             text: draft.get_untracked().trim().to_string(),
@@ -163,9 +225,51 @@ pub fn Composer(
         };
         draft.set(String::new());
         files.set(Vec::new());
-        on_send.run(submission);
+        Some(submission)
+    };
+
+    let submit_with = move |forced: Option<BusySendMode>| {
+        if let Some(cb) = on_command {
+            let trimmed = draft.with_untracked(|d| d.trim().to_string());
+            if let Some(cmd_name) = trimmed.strip_prefix('/') {
+                if let Some(found) = commands
+                    .with_untracked(|all| all.iter().find(|c| c.name.eq_ignore_ascii_case(cmd_name)).cloned())
+                {
+                    draft.set(String::new());
+                    cb.run(found.name);
+                    focus_input();
+                    return;
+                }
+            }
+        }
+        let is_working = working.get_untracked();
+        if is_working && on_queue.is_none() && on_steer.is_none() {
+            return;
+        }
+        let Some(submission) = take_submission() else {
+            return;
+        };
+        if is_working {
+            let mode = forced.unwrap_or_else(|| busy_mode.get_untracked());
+            match mode {
+                BusySendMode::Steer => {
+                    if let Some(cb) = on_steer.or(on_queue) {
+                        cb.run(submission);
+                    }
+                }
+                BusySendMode::Queue => {
+                    if let Some(cb) = on_queue.or(on_steer) {
+                        cb.run(submission);
+                    }
+                }
+            }
+        } else {
+            on_send.run(submission);
+        }
         focus_input();
     };
+
+    let submit = move || submit_with(None);
 
     let dismiss = Callback::new(move |()| {
         if let Some(on_dismiss) = on_dismiss {
@@ -175,6 +279,41 @@ pub fn Composer(
     });
 
     let on_keydown = move |event: ev::KeyboardEvent| {
+        let cmds = suggested_cmds.get_untracked();
+        if !cmds.is_empty() {
+            let count = cmds.len();
+            match event.key().as_str() {
+                "ArrowDown" => {
+                    event.prevent_default();
+                    marked.update(|m| *m = (*m + 1) % count);
+                    return;
+                }
+                "ArrowUp" => {
+                    event.prevent_default();
+                    marked.update(|m| *m = (*m + count - 1) % count);
+                    return;
+                }
+                "Enter" if !event.shift_key() => {
+                    event.prevent_default();
+                    run_command(cmds[marked.get_untracked().min(count - 1)].name);
+                    return;
+                }
+                "Tab" if !event.shift_key() => {
+                    event.prevent_default();
+                    let picked = cmds[marked.get_untracked().min(count - 1)].name;
+                    draft.set(format!("/{picked}"));
+                    marked.set(0);
+                    return;
+                }
+                "Escape" => {
+                    event.prevent_default();
+                    event.stop_propagation();
+                    waved.set(true);
+                    return;
+                }
+                _ => {}
+            }
+        }
         let names = suggested.get_untracked();
         if !names.is_empty() {
             let count = names.len();
@@ -205,24 +344,112 @@ pub fn Composer(
         }
         match event.key().as_str() {
             // `is_composing` keeps Enter free for confirming IME input
-            "Enter" if !event.shift_key() && !event.is_composing() => {
-                event.prevent_default();
-                submit();
+            "Enter" if !event.is_composing() => {
+                let enter_sends = send_on_enter.get_untracked();
+                let wants_send = if enter_sends {
+                    !event.shift_key()
+                } else {
+                    event.ctrl_key() || event.meta_key()
+                };
+                if wants_send {
+                    event.prevent_default();
+                    submit();
+                }
             }
             "Escape" if context.with_untracked(Option::is_some) => {
                 event.prevent_default();
                 dismiss.run(());
             }
-            "Escape" if working.get_untracked() => on_stop.run(()),
+            "Escape" if working.get_untracked() || stop_when.get_untracked() => on_stop.run(()),
             _ => {}
         }
     };
 
     let attach = Callback::new(move |()| {
-        if let Some(el) = picker.get_untracked() {
+        if backend::is_tauri() {
+            let picker_fallback = picker;
+            wasm_bindgen_futures::spawn_local(async move {
+                match backend::invoke::<_, Vec<String>>(
+                    backend::commands::PICK_FILES,
+                    &serde_json::json!({}),
+                )
+                .await
+                {
+                    Ok(paths) if !paths.is_empty() => {
+                        files.update(|existing| {
+                            for path in paths {
+                                if !path.trim().is_empty() && !existing.contains(&path) {
+                                    existing.push(path);
+                                }
+                            }
+                        });
+                    }
+                    Ok(_) => {}
+                    Err(_) => {
+                        // Backend command not registered yet: fall back to native HTML file input
+                        if let Some(el) = picker_fallback.try_get_untracked().flatten() {
+                            el.click();
+                        }
+                    }
+                }
+            });
+        } else if let Some(el) = picker.get_untracked() {
             el.click();
         }
     });
+
+    let on_dragover = move |event: ev::DragEvent| {
+        event.prevent_default();
+        dropping.set(true);
+    };
+    let on_dragleave = move |_event: ev::DragEvent| {
+        dropping.set(false);
+    };
+    let on_drop = move |event: ev::DragEvent| {
+        event.prevent_default();
+        dropping.set(false);
+        if let Some(dt) = event.data_transfer() {
+            if let Some(list) = dt.files() {
+                files.update(|names| {
+                    for file in (0..list.length()).filter_map(|i| list.get(i)) {
+                        let name = file.name();
+                        if !names.contains(&name) {
+                            names.push(name);
+                        }
+                    }
+                });
+                focus_input();
+            }
+        }
+    };
+
+    let pasted_index = StoredValue::new(0u32);
+    let on_paste = move |event: ev::ClipboardEvent| {
+        let Some(dt) = event.clipboard_data() else {
+            return;
+        };
+        let Some(list) = dt.files() else {
+            return;
+        };
+        if list.length() == 0 {
+            return;
+        }
+        event.prevent_default();
+        files.update(|names| {
+            for file in (0..list.length()).filter_map(|i| list.get(i)) {
+                let raw_name = file.name();
+                let name = if raw_name.trim().is_empty() || raw_name == "image.png" {
+                    pasted_index.update_value(|n| *n += 1);
+                    format!("pasted-image-{}.png", pasted_index.get_value())
+                } else {
+                    raw_name
+                };
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        });
+    };
 
     let on_files_picked = move |_| {
         let Some(el) = picker.get_untracked() else {
@@ -243,7 +470,10 @@ pub fn Composer(
         focus_input();
     };
 
-    let send = Callback::new(move |()| submit());
+    let send = Callback::new(move |()| submit_with(None));
+    let queue_now = Callback::new(move |()| submit_with(Some(BusySendMode::Queue)));
+    let steer_now = Callback::new(move |()| submit_with(Some(BusySendMode::Steer)));
+    let can_busy_submit = on_queue.is_some() || on_steer.is_some();
     let stop = Callback::new(move |()| {
         on_stop.run(());
         focus_input();
@@ -254,9 +484,39 @@ pub fn Composer(
             class="composer rimmed spotted"
             class=("composer--compact", compact)
             class:is-working=move || working.get()
+            class:is-dropping=move || dropping.get()
             on:pointermove=follow_pointer
+            on:dragover=on_dragover
+            on:dragleave=on_dragleave
+            on:drop=on_drop
         >
             <span class="composer__strip" aria-hidden="true"></span>
+            <Show when=move || !suggested_cmds.with(Vec::is_empty)>
+                <div class="composer__mentions rimmed" role="listbox" aria-label="Commands">
+                    {move || {
+                        suggested_cmds
+                            .get()
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, cmd)| {
+                                view! {
+                                    <button
+                                        type="button"
+                                        class="menu__item composer__cmd"
+                                        class:is-marked=move || marked.get() == index
+                                        role="option"
+                                        aria-selected=move || (marked.get() == index).to_string()
+                                        on:click=move |_| run_command(cmd.name)
+                                    >
+                                        <span class="composer__cmd-name">{format!("/{}", cmd.name)}</span>
+                                        <span class="composer__cmd-desc">{cmd.description}</span>
+                                    </button>
+                                }
+                            })
+                            .collect_view()
+                    }}
+                </div>
+            </Show>
             <Show when=move || !suggested.with(Vec::is_empty)>
                 <div class="composer__mentions rimmed" role="listbox" aria-label="Mention">
                     {move || {
@@ -305,17 +565,28 @@ pub fn Composer(
             </Show>
             <Show when=move || !files.with(Vec::is_empty)>
                 <ul class="composer__files" aria-label="Attached files">
-                    <For each=move || files.get() key=|name| name.clone() let:name>
-                        <li>
-                            <Chip
-                                label=name.clone()
-                                icon=Glyph::File
-                                on_remove=Callback::new(move |()| {
-                                    files.update(|names| names.retain(|n| *n != name));
-                                    focus_input();
-                                })
-                            />
-                        </li>
+                    <For each=move || files.get() key=|path| path.clone() let:path>
+                        {
+                            let label = path
+                                .rsplit(['/', '\\'])
+                                .next()
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or(&path)
+                                .to_string();
+                            let remove_path = path.clone();
+                            view! {
+                                <li title=path>
+                                    <Chip
+                                        label=label
+                                        icon=Glyph::File
+                                        on_remove=Callback::new(move |()| {
+                                            files.update(|names| names.retain(|n| *n != remove_path));
+                                            focus_input();
+                                        })
+                                    />
+                                </li>
+                            }
+                        }
                     </For>
                 </ul>
             </Show>
@@ -342,6 +613,7 @@ pub fn Composer(
                         draft.set(event_target_value(&event));
                     }
                     on:keydown=on_keydown
+                    on:paste=on_paste
                 ></textarea>
             </div>
 
@@ -362,10 +634,19 @@ pub fn Composer(
                 <span class="composer__detail">{move || detail.get()}</span>
                 <span class="composer__hint">
                     {move || {
+                        let key = if send_on_enter.get() { "Enter" } else { "Ctrl Enter" };
                         if working.get() {
-                            view! { <Kbd>"Esc"</Kbd>" to stop" }.into_any()
+                            if can_busy_submit && !empty.get() {
+                                let verb = match busy_mode.get() {
+                                    BusySendMode::Queue => " to queue",
+                                    BusySendMode::Steer => " to steer",
+                                };
+                                view! { <Kbd>{key}</Kbd>{verb} }.into_any()
+                            } else {
+                                view! { <Kbd>"Esc"</Kbd>" to stop" }.into_any()
+                            }
                         } else {
-                            view! { <Kbd>"Enter"</Kbd>" to send" }.into_any()
+                            view! { <Kbd>{key}</Kbd>" to send" }.into_any()
                         }
                     }}
                 </span>
@@ -394,7 +675,59 @@ pub fn Composer(
                             />
                         }
                     >
-                        <Button label="Stop" tone=Tone::Working icon=Glyph::Stop on_press=stop />
+                        {move || {
+                            if can_busy_submit && !empty.get() {
+                                match busy_mode.get() {
+                                    BusySendMode::Queue => view! {
+                                        <Button
+                                            label="Stop"
+                                            tone=Tone::Working
+                                            icon=Glyph::Stop
+                                            icon_only=true
+                                            on_press=stop
+                                        />
+                                        <Button
+                                            label="Steer"
+                                            tone=Tone::Quiet
+                                            on_press=steer_now
+                                        />
+                                        <Button
+                                            label="Queue"
+                                            tone=Tone::Primary
+                                            icon=Glyph::Send
+                                            on_press=queue_now
+                                        />
+                                    }
+                                    .into_any(),
+                                    BusySendMode::Steer => view! {
+                                        <Button
+                                            label="Stop"
+                                            tone=Tone::Working
+                                            icon=Glyph::Stop
+                                            icon_only=true
+                                            on_press=stop
+                                        />
+                                        <Button
+                                            label="Queue"
+                                            tone=Tone::Quiet
+                                            on_press=queue_now
+                                        />
+                                        <Button
+                                            label="Steer"
+                                            tone=Tone::Primary
+                                            icon=Glyph::Send
+                                            on_press=steer_now
+                                        />
+                                    }
+                                    .into_any(),
+                                }
+                            } else {
+                                view! {
+                                    <Button label="Stop" tone=Tone::Working icon=Glyph::Stop on_press=stop />
+                                }
+                                .into_any()
+                            }
+                        }}
                     </Show>
                 </span>
             </div>

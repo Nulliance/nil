@@ -1,82 +1,176 @@
-//! The models on offer. A sample, like everything else in the mockup.
+//! The model catalog: built-in models combined with any runtime-discovered
+//! local models or user-added custom models from Settings.
 
-use crate::components::{Brand, Model, Provider};
+use crate::{
+    backend::{CustomModelConfig, MakerBrand},
+    components::{Brand, Model, Provider},
+};
 
 const fn brand(file: &'static str, plain: bool) -> Brand {
     Brand { file, plain }
 }
 
-const CLAUDE: Brand = brand("claude-color", false);
-const GEMINI: Brand = brand("gemini-color", false);
-const GPT: Brand = brand("openai", true);
-const META: Brand = brand("meta-color", false);
-const QWEN_MARK: Brand = brand("qwen-color", false);
-
-const fn provider(name: &'static str, brand: Option<&'static Brand>) -> Provider {
-    Provider { name, brand }
-}
-
-const LOCAL: Provider = provider("This machine", None);
-const ANTHROPIC: Provider = provider("Anthropic", Some(&CLAUDE));
-const OPENAI: Provider = provider("OpenAI", Some(&GPT));
-const GOOGLE: Provider = provider("Google", Some(&GEMINI));
-
-const fn model(
-    id: &'static str,
-    name: &'static str,
-    maker: &'static Brand,
-    provider: &'static Provider,
-) -> Model {
-    Model {
-        id,
-        name,
-        maker,
-        provider,
-    }
-}
+pub const CLAUDE: Brand = brand("claude-color", false);
+pub const GEMINI: Brand = brand("gemini-color", false);
+pub const GPT: Brand = brand("openai", true);
+pub const META: Brand = brand("meta-color", false);
+pub const QWEN_MARK: Brand = brand("qwen-color", false);
 
 pub const QWEN: &str = "qwen4-35b";
 pub const SONNET: &str = "claude-sonnet-5-5";
 pub const ASTRA: &str = "gpt-6.2-astra";
 pub const NEON: &str = "gemini-4-neon";
 
-/// The current line of each maker, as of December 2026.
-pub static MODELS: [Model; 17] = [
-    model(QWEN, "Qwen4 35B", &QWEN_MARK, &LOCAL),
-    model("muse-glimmer-30b", "Muse Glimmer 30B", &META, &LOCAL),
-    model("gpt-oss-120b", "gpt-oss 120B", &GPT, &LOCAL),
-    model("gpt-oss-20b", "gpt-oss 20B", &GPT, &LOCAL),
-    model("claude-fable-5-2", "Claude Fable 5.2", &CLAUDE, &ANTHROPIC),
-    model("claude-opus-5-5", "Claude Opus 5.5", &CLAUDE, &ANTHROPIC),
-    model(SONNET, "Claude Sonnet 5.5", &CLAUDE, &ANTHROPIC),
-    model("claude-haiku-5-5", "Claude Haiku 5.5", &CLAUDE, &ANTHROPIC),
-    model("gpt-6.2-astra", "GPT-6.2 Astra", &GPT, &OPENAI),
-    model("gpt-6.2-sol", "GPT-6.2 Sol", &GPT, &OPENAI),
-    model("gpt-6.1-terra", "GPT-6.1 Terra", &GPT, &OPENAI),
-    model("gpt-6-luna", "GPT-6 Luna", &GPT, &OPENAI),
-    model("gemini-4-carbon", "Gemini 4 Carbon", &GEMINI, &GOOGLE),
-    model("gemini-4-neon", "Gemini 4 Neon", &GEMINI, &GOOGLE),
-    model("gemini-4-hydrogen", "Gemini 4 Hydrogen", &GEMINI, &GOOGLE),
-    model("gemini-3.8-flash", "Gemini 3.8 Flash", &GEMINI, &GOOGLE),
-    model(
-        "gemini-3.5-flash-lite",
-        "Gemini 3.5 Flash-Lite",
-        &GEMINI,
-        &GOOGLE,
-    ),
-];
+pub const LOCAL_PROVIDER: &str = "This machine";
+pub const ANTHROPIC_PROVIDER: &str = "Anthropic";
+pub const OPENAI_PROVIDER: &str = "OpenAI";
+pub const GOOGLE_PROVIDER: &str = "Google";
 
-/// The display name for a model id.
-pub fn name(id: &'static str) -> &'static str {
-    MODELS
+fn provider(name: &str, brand: Option<Brand>) -> Provider {
+    Provider {
+        name: name.into(),
+        brand,
+    }
+}
+
+fn provider_by_name(name: &str) -> Provider {
+    match name {
+        LOCAL_PROVIDER => provider(LOCAL_PROVIDER, None),
+        ANTHROPIC_PROVIDER => provider(ANTHROPIC_PROVIDER, Some(CLAUDE)),
+        OPENAI_PROVIDER => provider(OPENAI_PROVIDER, Some(GPT)),
+        GOOGLE_PROVIDER => provider(GOOGLE_PROVIDER, Some(GEMINI)),
+        other => provider(other, None),
+    }
+}
+
+pub fn brand_for(maker: MakerBrand) -> Option<Brand> {
+    match maker {
+        MakerBrand::Claude => Some(CLAUDE),
+        MakerBrand::OpenAi => Some(GPT),
+        MakerBrand::Gemini => Some(GEMINI),
+        MakerBrand::Meta => Some(META),
+        MakerBrand::Qwen => Some(QWEN_MARK),
+        MakerBrand::Local => None,
+    }
+}
+
+fn builtin(id: &str, name: &str, maker: Brand, prov: &str) -> Model {
+    Model {
+        id: id.into(),
+        name: name.into(),
+        maker: Some(maker),
+        provider: provider_by_name(prov),
+    }
+}
+
+/// The current line of each maker, plus any discovered local models and custom models.
+pub fn catalog(discovered_local: &[String], custom: &[CustomModelConfig]) -> Vec<Model> {
+    let mut all = vec![
+        builtin(QWEN, "Qwen4 35B", QWEN_MARK, LOCAL_PROVIDER),
+        builtin("muse-glimmer-30b", "Muse Glimmer 30B", META, LOCAL_PROVIDER),
+        builtin("gpt-oss-120b", "gpt-oss 120B", GPT, LOCAL_PROVIDER),
+        builtin("gpt-oss-20b", "gpt-oss 20B", GPT, LOCAL_PROVIDER),
+        builtin("claude-fable-5-2", "Claude Fable 5.2", CLAUDE, ANTHROPIC_PROVIDER),
+        builtin("claude-opus-5-5", "Claude Opus 5.5", CLAUDE, ANTHROPIC_PROVIDER),
+        builtin(SONNET, "Claude Sonnet 5.5", CLAUDE, ANTHROPIC_PROVIDER),
+        builtin("claude-haiku-5-5", "Claude Haiku 5.5", CLAUDE, ANTHROPIC_PROVIDER),
+        builtin("gpt-6.2-astra", "GPT-6.2 Astra", GPT, OPENAI_PROVIDER),
+        builtin("gpt-6.2-sol", "GPT-6.2 Sol", GPT, OPENAI_PROVIDER),
+        builtin("gpt-6.1-terra", "GPT-6.1 Terra", GPT, OPENAI_PROVIDER),
+        builtin("gpt-6-luna", "GPT-6 Luna", GPT, OPENAI_PROVIDER),
+        builtin("gemini-4-carbon", "Gemini 4 Carbon", GEMINI, GOOGLE_PROVIDER),
+        builtin("gemini-4-neon", "Gemini 4 Neon", GEMINI, GOOGLE_PROVIDER),
+        builtin("gemini-4-hydrogen", "Gemini 4 Hydrogen", GEMINI, GOOGLE_PROVIDER),
+        builtin("gemini-3.8-flash", "Gemini 3.8 Flash", GEMINI, GOOGLE_PROVIDER),
+        builtin(
+            "gemini-3.5-flash-lite",
+            "Gemini 3.5 Flash-Lite",
+            GEMINI,
+            GOOGLE_PROVIDER,
+        ),
+    ];
+
+    for local_id in discovered_local {
+        if !all.iter().any(|m| m.id == *local_id) {
+            all.insert(
+                0,
+                Model {
+                    id: local_id.clone(),
+                    name: local_id.clone(),
+                    maker: infer_brand(local_id),
+                    provider: provider_by_name(LOCAL_PROVIDER),
+                },
+            );
+        }
+    }
+
+    for item in custom {
+        if item.id.trim().is_empty() {
+            continue;
+        }
+        if !all.iter().any(|m| m.id == item.id) {
+            let prov_name = if item.provider_name.trim().is_empty() {
+                "Custom endpoint"
+            } else {
+                item.provider_name.trim()
+            };
+            all.push(Model {
+                id: item.id.clone(),
+                name: if item.name.trim().is_empty() {
+                    item.id.clone()
+                } else {
+                    item.name.clone()
+                },
+                maker: brand_for(item.maker),
+                provider: provider_by_name(prov_name),
+            });
+        }
+    }
+
+    all
+}
+
+fn infer_brand(id: &str) -> Option<Brand> {
+    let lower = id.to_ascii_lowercase();
+    if lower.contains("qwen") {
+        Some(QWEN_MARK)
+    } else if lower.contains("llama") || lower.contains("muse") {
+        Some(META)
+    } else if lower.contains("gpt") {
+        Some(GPT)
+    } else if lower.contains("claude") {
+        Some(CLAUDE)
+    } else if lower.contains("gemini") || lower.contains("gemma") {
+        Some(GEMINI)
+    } else {
+        None
+    }
+}
+
+/// The display name for a model id within a catalog.
+pub fn name_in(models: &[Model], id: &str) -> String {
+    models
         .iter()
         .find(|model| model.id == id)
-        .map_or(id, |model| model.name)
+        .map_or_else(|| id.to_string(), |model| model.name.clone())
 }
 
 /// Whether a model runs here, so that nothing it is sent leaves.
-pub fn is_local(id: &str) -> bool {
-    MODELS
+pub fn is_local_in(models: &[Model], id: &str) -> bool {
+    models
         .iter()
-        .any(|model| model.id == id && model.provider.brand.is_none())
+        .find(|model| model.id == id)
+        .is_some_and(|model| model.provider.name == LOCAL_PROVIDER)
+}
+
+/// Returns the provider ID ("anthropic", "openai", "google", "custom") for a cloud model, or None if local.
+pub fn provider_id_for(models: &[Model], id: &str) -> Option<&'static str> {
+    let model = models.iter().find(|m| m.id == id)?;
+    match model.provider.name.as_str() {
+        LOCAL_PROVIDER => None,
+        ANTHROPIC_PROVIDER => Some("anthropic"),
+        OPENAI_PROVIDER => Some("openai"),
+        GOOGLE_PROVIDER => Some("google"),
+        _ => Some("custom"),
+    }
 }

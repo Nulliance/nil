@@ -1,22 +1,53 @@
-//! Schedules, skills, memory and settings.
+//! Schedules, skills and memory.
 
 use leptos::prelude::*;
 
 use super::{
-    cards::{BotPicker, ModelPanel, PageHead, PermissionsPanel},
-    layout::Layout,
+    cards::{BotPicker, Group, PageHead},
     memory::FactItem,
+    settings::SettingsTab,
     store::{Routine, Store},
-    Frame, View,
+    Frame,
 };
 use crate::{
+    backend::McpTransport,
     components::{choices, Button, Glyph, Panel, Size, State, Status, Switch, TextField, Tone},
-    theme::{Appearance, SKINS, THEMES},
 };
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cadence {
+    Daily,
+    Weekdays,
+    Weekly,
+    Hourly,
+    Custom,
+}
+
+const CADENCES: [(&str, Cadence); 5] = [
+    ("Every day", Cadence::Daily),
+    ("Weekdays", Cadence::Weekdays),
+    ("Weekly", Cadence::Weekly),
+    ("Hourly", Cadence::Hourly),
+    ("Custom cron", Cadence::Custom),
+];
+
+fn cadence_defaults(cadence: Cadence) -> (&'static str, &'static str) {
+    match cadence {
+        Cadence::Daily => ("0 9 * * *", "Every day at 9:00"),
+        Cadence::Weekdays => ("0 9 * * 1-5", "Weekdays at 9:00"),
+        Cadence::Weekly => ("0 16 * * 5", "Fridays at 16:00"),
+        Cadence::Hourly => ("0 * * * *", "Every hour"),
+        Cadence::Custom => ("0 9 * * *", "Custom schedule"),
+    }
+}
 
 #[component]
 pub fn Schedules(store: Store, frame: Frame) -> impl IntoView {
-    let adding = RwSignal::new(false);
+    let initial_bot = untrack(|| store.schedule_draft_bot.get());
+    let adding = RwSignal::new(initial_bot.is_some());
+    if initial_bot.is_some() {
+        store.schedule_draft_bot.set(None);
+    }
     let add = Callback::new(move |()| adding.set(true));
 
     view! {
@@ -28,12 +59,20 @@ pub fn Schedules(store: Store, frame: Frame) -> impl IntoView {
                 <Button label="New schedule" icon=Glyph::Plus on_press=add />
             </PageHead>
             <Show when=move || adding.get()>
-                <NewSchedule store=store adding=adding />
+                <NewSchedule store=store adding=adding preselected_bot=initial_bot />
             </Show>
             <div class="cards cards--wide">
                 <For
                     each=move || store.routines.get()
-                    key=|routine| (routine.id, routine.bot)
+                    key=|routine| (
+                        routine.id,
+                        routine.bot,
+                        routine.name.clone(),
+                        routine.cron.clone(),
+                        routine.when.clone(),
+                        routine.about.clone(),
+                        routine.last_error.clone(),
+                    )
                     let:routine
                 >
                     <ScheduleCard store=store frame=frame routine=routine />
@@ -55,7 +94,10 @@ fn ScheduleCard(store: Store, frame: Frame, routine: Routine) -> impl IntoView {
     let name = routine.name.clone();
     let about = routine.about.clone();
     let when = routine.when.clone();
+    let cron = routine.cron.clone();
     let next = routine.next.clone();
+    let last_run = routine.last_run.clone();
+    let last_error = routine.last_error.clone();
     let subtitle = untrack(|| format!("{when} · {}", store.bot_name(bot)));
     let failed = Signal::derive({
         let routine = routine.clone();
@@ -63,8 +105,50 @@ fn ScheduleCard(store: Store, frame: Frame, routine: Routine) -> impl IntoView {
     });
     let switch_name = name.clone();
     let sure = RwSignal::new(false);
+    let editing = RwSignal::new(false);
+
+    // Edit form signals
+    let edit_name = RwSignal::new(name.clone());
+    let edit_when = RwSignal::new(when.clone());
+    let edit_cron = RwSignal::new(cron.clone());
+    let edit_about = RwSignal::new(about.clone());
+    let edit_bot = RwSignal::new(bot);
+    let edit_incomplete = Signal::derive(move || {
+        [edit_name, edit_when, edit_cron, edit_about]
+            .iter()
+            .any(|f| f.with(|v| v.trim().is_empty()))
+    });
+    let save_edit = Callback::new(move |()| {
+        store.update_routine(
+            id,
+            edit_bot.get_untracked(),
+            edit_name.get_untracked().trim(),
+            edit_cron.get_untracked().trim(),
+            edit_when.get_untracked().trim(),
+            edit_about.get_untracked().trim(),
+        );
+        editing.set(false);
+    });
 
     let footer = move || {
+        if editing.get() {
+            return view! {
+                <Button
+                    label="Cancel"
+                    tone=Tone::Quiet
+                    size=Size::Small
+                    on_press=Callback::new(move |()| editing.set(false))
+                />
+                <Button
+                    label="Save"
+                    tone=Tone::Primary
+                    size=Size::Small
+                    disabled=edit_incomplete
+                    on_press=save_edit
+                />
+            }
+            .into_any();
+        }
         let next = next.clone();
         let run = Callback::new(move |()| {
             if let Some(bot) = store.run_routine(id) {
@@ -75,14 +159,29 @@ fn ScheduleCard(store: Store, frame: Frame, routine: Routine) -> impl IntoView {
         let ask = Callback::new(move |()| sure.set(true));
         view! {
             <Status
+                state=Signal::derive(move || if failed.get() { State::Fault } else { State::Idle })
                 label=Signal::derive(move || if on.get() { "On" } else { "Paused" }.to_string())
                 detail=Signal::derive(move || if on.get() { next.clone() } else { String::new() })
+            />
+            <Button
+                label="Edit"
+                tone=Tone::Quiet
+                size=Size::Small
+                on_press=Callback::new(move |()| editing.set(true))
             />
             // Deleting takes two presses
             {move || {
                 if sure.get() {
-                    view! { <Button label="Delete for good" size=Size::Small on_press=remove /> }
-                        .into_any()
+                    view! {
+                        <Button
+                            label="Keep"
+                            tone=Tone::Quiet
+                            size=Size::Small
+                            on_press=Callback::new(move |()| sure.set(false))
+                        />
+                        <Button label="Delete for good" size=Size::Small on_press=remove />
+                    }
+                    .into_any()
                 } else {
                     view! { <Button label="Delete…" tone=Tone::Quiet size=Size::Small on_press=ask /> }
                         .into_any()
@@ -94,6 +193,7 @@ fn ScheduleCard(store: Store, frame: Frame, routine: Routine) -> impl IntoView {
             })}
             <Button label="Run now" size=Size::Small on_press=run />
         }
+        .into_any()
     };
 
     view! {
@@ -104,31 +204,73 @@ fn ScheduleCard(store: Store, frame: Frame, routine: Routine) -> impl IntoView {
             footer=footer
             fault=failed
         >
-            <p>{move || {
-                if failed.get() {
-                    "Didn’t run last night: the model server did not answer.".to_string()
+            {move || {
+                if editing.get() {
+                    view! {
+                        <div class="form">
+                            <TextField label="Name" value=edit_name autofocus=true />
+                            <div class="pair-fields">
+                                <TextField label="Summary" value=edit_when placeholder="Fridays at 16:00" />
+                                <TextField label="Cron" value=edit_cron placeholder="0 16 * * 5" mono=true />
+                            </div>
+                            <TextField label="What to do" value=edit_about multiline=true />
+                            <BotPicker store=store chosen=edit_bot />
+                        </div>
+                    }
+                    .into_any()
                 } else {
-                    about.clone()
+                    let body = if failed.get() {
+                        last_error
+                            .clone()
+                            .unwrap_or_else(|| "Last run failed. Check the bot conversation.".into())
+                    } else {
+                        about.clone()
+                    };
+                    let meta = match &last_run {
+                        Some(ran) => format!("Cron {cron} · last run {ran}"),
+                        None => format!("Cron {cron}"),
+                    };
+                    view! {
+                        <p>{body}</p>
+                        <p class="card__note">{meta}</p>
+                    }
+                    .into_any()
                 }
-            }}</p>
+            }}
         </Panel>
     }
 }
 
 #[component]
-fn NewSchedule(store: Store, adding: RwSignal<bool>) -> impl IntoView {
+fn NewSchedule(
+    store: Store,
+    adding: RwSignal<bool>,
+    preselected_bot: Option<u32>,
+) -> impl IntoView {
     let name = RwSignal::new(String::new());
-    let when = RwSignal::new(String::new());
+    let cadence = RwSignal::new(Cadence::Daily);
+    let cron = RwSignal::new("0 9 * * *".to_string());
+    let when = RwSignal::new("Every day at 9:00".to_string());
     let about = RwSignal::new(String::new());
+
+    Effect::new(move |prev: Option<Cadence>| {
+        let now = cadence.get();
+        if prev.is_some() && now != Cadence::Custom {
+            let (c, w) = cadence_defaults(now);
+            cron.set(c.into());
+            when.set(w.into());
+        }
+        now
+    });
+
     let bot = RwSignal::new(untrack(|| {
-        store
-            .primary
-            .get()
+        preselected_bot
+            .or_else(|| store.primary.get())
             .or_else(|| store.bots.with(|all| all.first().map(|b| b.id)))
             .unwrap_or_default()
     }));
     let incomplete = Signal::derive(move || {
-        [name, when, about]
+        [name, when, cron, about]
             .iter()
             .any(|field| field.with(|f| f.trim().is_empty()))
             // A schedule is always some bot's
@@ -139,6 +281,7 @@ fn NewSchedule(store: Store, adding: RwSignal<bool>) -> impl IntoView {
         store.add_routine(
             bot.get_untracked(),
             name.get_untracked().trim(),
+            cron.get_untracked().trim(),
             when.get_untracked().trim(),
             about.get_untracked().trim(),
         );
@@ -161,7 +304,22 @@ fn NewSchedule(store: Store, adding: RwSignal<bool>) -> impl IntoView {
         >
             <div class="form">
                 <TextField label="Name" value=name placeholder="Friday tidy-up" autofocus=true />
-                <TextField label="When" value=when placeholder="Fridays at 16:00" />
+                <div class="field">
+                    <span class="field__label">"Cadence"</span>
+                    <div class="choice-row" role="group" aria-label="Cadence">
+                        {choices(&CADENCES, cadence)}
+                    </div>
+                </div>
+                <div class="pair-fields">
+                    <TextField label="When" value=when placeholder="Fridays at 16:00" />
+                    <TextField
+                        label="Cron expression"
+                        value=cron
+                        placeholder="0 16 * * 5"
+                        mono=true
+                        hint="Minute Hour Day Month Weekday"
+                    />
+                </div>
                 <TextField
                     label="What to do"
                     value=about
@@ -175,52 +333,114 @@ fn NewSchedule(store: Store, adding: RwSignal<bool>) -> impl IntoView {
 }
 
 #[component]
-pub fn Skills(store: Store) -> impl IntoView {
-    let skills = store.skills.get_value();
-    let count = {
-        let skills = skills.clone();
-        Signal::derive(move || {
+pub fn Skills(store: Store, frame: Frame) -> impl IntoView {
+    let count = Signal::derive(move || {
+        store.skills.with(|skills| {
             let on = skills.iter().filter(|s| s.on.get()).count();
-            format!("{on} of {} switched on", skills.len())
+            let mcp_on = store
+                .settings
+                .with(|s| s.mcp_servers.iter().filter(|m| m.enabled).count());
+            if mcp_on > 0 {
+                format!("{on} of {} built-in · {mcp_on} MCP active", skills.len())
+            } else {
+                format!("{on} of {} switched on", skills.len())
+            }
         })
-    };
+    });
+    let manage_mcp = Callback::new(move |()| frame.open_settings(SettingsTab::Tools));
+    let mcp_servers = Memo::new(move |_| store.settings.with(|s| s.mcp_servers.clone()));
 
     view! {
         <div class="page">
-            <PageHead title=Signal::stored("Skills".to_string()) subtitle=count />
+            <PageHead title=Signal::stored("Skills".to_string()) subtitle=count>
+                <Button
+                    label="Configure tools & MCP"
+                    size=Size::Small
+                    icon=Glyph::Plug
+                    on_press=manage_mcp
+                />
+            </PageHead>
             <div class="cards">
-                {skills
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, skill)| {
-                        let users = Signal::derive(move || {
-                            if !skill.on.get() {
-                                return "Off everywhere".to_string();
+                {move || {
+                    store
+                        .skills
+                        .get()
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, skill)| {
+                            let switch_name = skill.name.clone();
+                            let users = Signal::derive(move || {
+                                if !skill.on.get() {
+                                    return "Off everywhere".to_string();
+                                }
+                                // Chats use whatever is switched on
+                                let mut users = vec!["Chats".to_string()];
+                                users.extend(
+                                    store
+                                        .bots
+                                        .get()
+                                        .into_iter()
+                                        .filter(|bot| {
+                                            bot.uses.get(index).is_some_and(|on| on.get())
+                                        })
+                                        .map(|bot| bot.name.get()),
+                                );
+                                users.join(", ")
+                            });
+                            view! {
+                                <Panel
+                                    title=skill.name
+                                    actions=move || view! { <Switch label=switch_name.clone() on=skill.on /> }
+                                >
+                                    <p>{skill.about}</p>
+                                    <p class="card__note">{move || users.get()}</p>
+                                </Panel>
                             }
-                            // Chats use whatever is switched on
-                            let mut users = vec!["Chats".to_string()];
-                            users.extend(
-                                store
-                                    .bots
-                                    .get()
-                                    .into_iter()
-                                    .filter(|bot| bot.uses.get(index).is_some_and(|on| on.get()))
-                                    .map(|bot| bot.name.get()),
-                            );
-                            users.join(", ")
-                        });
-                        view! {
-                            <Panel
-                                title=skill.name
-                                actions=move || view! { <Switch label=skill.name on=skill.on /> }
-                            >
-                                <p>{skill.about}</p>
-                                <p class="card__note">{move || users.get()}</p>
-                            </Panel>
-                        }
-                    })
-                    .collect_view()}
+                        })
+                        .collect_view()
+                }}
             </div>
+
+            <Group name="MCP tool servers">
+                <Show
+                    when=move || !mcp_servers.with(Vec::is_empty)
+                    fallback=move || view! {
+                        <p class="group__more">"No external MCP tool servers added yet. Add one under Settings → Tools & MCP."</p>
+                    }
+                >
+                    <div class="cards">
+                        <For each=move || mcp_servers.get() key=|m| m.id.clone() let:server>
+                            {
+                                let spec = match server.transport {
+                                    McpTransport::Stdio => {
+                                        format!("Stdio · {} {}", server.command, server.args)
+                                            .trim()
+                                            .to_string()
+                                    }
+                                    McpTransport::HttpSse => format!("HTTP / SSE · {}", server.url),
+                                };
+                                let state_label = if server.enabled { "Enabled" } else { "Off" };
+                                view! {
+                                    <Panel
+                                        title=server.name
+                                        subtitle=state_label
+                                        footer=move || view! {
+                                            <Button
+                                                label="Configure"
+                                                tone=Tone::Quiet
+                                                size=Size::Small
+                                                on_press=manage_mcp
+                                            />
+                                        }
+                                    >
+                                        <p class="card__note">{spec}</p>
+                                    </Panel>
+                                }
+                            }
+                        </For>
+                    </div>
+                </Show>
+            </Group>
         </div>
     }
 }
@@ -229,7 +449,7 @@ pub fn Skills(store: Store) -> impl IntoView {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Whose {
     Everything,
-    Shared,
+    Global,
     Bot(u32),
 }
 
@@ -238,6 +458,26 @@ pub fn Memory(store: Store) -> impl IntoView {
     let query = RwSignal::new(String::new());
     let draft = RwSignal::new(String::new());
     let whose = RwSignal::new(Whose::Everything);
+    // Explicit target when saving a new memory (None = Global)
+    let save_to = RwSignal::new(None::<u32>);
+    let copied = RwSignal::new(false);
+    let sure_clear = RwSignal::new(false);
+
+    Effect::new(move |_| {
+        match whose.get() {
+            Whose::Everything | Whose::Global => save_to.set(None),
+            Whose::Bot(id) => save_to.set(Some(id)),
+        }
+        sure_clear.set(false);
+        copied.set(false);
+    });
+
+    let scope = move || match whose.get_untracked() {
+        Whose::Everything => None,
+        Whose::Global => Some(None),
+        Whose::Bot(id) => Some(Some(id)),
+    };
+
     let shown = Memo::new(move |_| {
         let needle = query.get().trim().to_lowercase();
         let whose = whose.get();
@@ -246,7 +486,7 @@ pub fn Memory(store: Store) -> impl IntoView {
                 .iter()
                 .filter(|f| match whose {
                     Whose::Everything => true,
-                    Whose::Shared => f.bot.is_none(),
+                    Whose::Global => f.bot.is_none(),
                     Whose::Bot(id) => f.bot == Some(id),
                 })
                 .filter(|f| f.text.to_lowercase().contains(&needle))
@@ -254,15 +494,27 @@ pub fn Memory(store: Store) -> impl IntoView {
                 .collect::<Vec<_>>()
         })
     });
-    let count = Signal::derive(move || format!("{} things remembered", store.facts.with(Vec::len)));
+    let count = Signal::derive(move || {
+        let total = store.facts.with(Vec::len);
+        let global = store.global_fact_count();
+        format!("{total} things remembered · {global} global")
+    });
     let blank = Signal::derive(move || draft.with(|d| d.trim().is_empty()));
     let remember = Callback::new(move |()| {
-        let bot = match whose.get_untracked() {
-            Whose::Bot(id) => Some(id),
-            _ => None,
-        };
-        store.remember(bot, draft.get_untracked().trim().to_string());
-        draft.set(String::new());
+        let text = draft.get_untracked();
+        if !text.trim().is_empty() {
+            store.remember(save_to.get_untracked(), text.trim().to_string());
+            draft.set(String::new());
+        }
+    });
+    let copy_json = Callback::new(move |()| {
+        let json = store.export_facts_json(scope());
+        let _ = window().navigator().clipboard().write_text(&json);
+        copied.set(true);
+    });
+    let clear_scope = Callback::new(move |()| {
+        store.clear_facts(scope());
+        sure_clear.set(false);
     });
 
     let filters = move || {
@@ -271,7 +523,7 @@ pub fn Memory(store: Store) -> impl IntoView {
             .with(|all| all.iter().map(|b| b.id).collect::<Vec<_>>());
         [
             (Whose::Everything, "Everything".to_string()),
-            (Whose::Shared, "Shared".to_string()),
+            (Whose::Global, "Global".to_string()),
         ]
         .into_iter()
         .chain(
@@ -294,7 +546,43 @@ pub fn Memory(store: Store) -> impl IntoView {
 
     view! {
         <div class="page">
-            <PageHead title=Signal::stored("Memory".to_string()) subtitle=count />
+            <PageHead title=Signal::stored("Memory".to_string()) subtitle=count>
+                <Button
+                    label=Signal::derive(move || {
+                        if copied.get() { "Copied JSON" } else { "Export JSON" }.to_string()
+                    })
+                    tone=Tone::Quiet
+                    size=Size::Small
+                    icon=Glyph::Download
+                    disabled=Signal::derive(move || shown.with(Vec::is_empty))
+                    on_press=copy_json
+                />
+                {move || {
+                    if sure_clear.get() {
+                        view! {
+                            <Button
+                                label="Cancel"
+                                tone=Tone::Quiet
+                                size=Size::Small
+                                on_press=Callback::new(move |()| sure_clear.set(false))
+                            />
+                            <Button label="Forget shown for good" size=Size::Small on_press=clear_scope />
+                        }
+                        .into_any()
+                    } else {
+                        view! {
+                            <Button
+                                label="Forget shown…"
+                                tone=Tone::Quiet
+                                size=Size::Small
+                                disabled=Signal::derive(move || shown.with(Vec::is_empty))
+                                on_press=Callback::new(move |()| sure_clear.set(true))
+                            />
+                        }
+                        .into_any()
+                    }
+                }}
+            </PageHead>
             <TextField
                 label="Search memory"
                 hide_label=true
@@ -314,7 +602,7 @@ pub fn Memory(store: Store) -> impl IntoView {
                                 store.fact(id).map_or_else(String::new, |fact| {
                                     let whose = fact
                                         .bot
-                                        .map_or_else(|| "Shared".to_string(), |bot| store.bot_name(bot));
+                                        .map_or_else(|| "Global".to_string(), |bot| store.bot_name(bot));
                                     format!("{whose} · from {}", fact.source)
                                 })
                             })
@@ -333,97 +621,46 @@ pub fn Memory(store: Store) -> impl IntoView {
                     </p>
                 </Show>
             </Panel>
-            <div class="remember">
-                <TextField
-                    label="Something to remember"
-                    value=draft
-                    placeholder="I prefer British spelling."
-                    hint="Kept by the bot chosen above, or shared by all."
-                />
-                <Button label="Remember" disabled=blank on_press=remember />
-            </div>
-        </div>
-    }
-}
-
-#[component]
-pub fn Settings(store: Store, frame: Frame, appearance: Appearance) -> impl IntoView {
-    let components = Callback::new(move |()| frame.go(View::Components));
-    let layout = expect_context::<Layout>();
-    let reset_sidebars = Callback::new(move |()| layout.reset());
-    let sidebars_default = Signal::derive(move || layout.is_default());
-    let sidebars_note = Signal::derive(move || {
-        if layout.is_default() {
-            "Sidebars at default width".to_string()
-        } else {
-            format!(
-                "Left {:.0}px · Right {:.0}px",
-                layout.rail.get(),
-                layout.side.get()
-            )
-        }
-    });
-    let server_state = Signal::derive(move || {
-        if store.server_unreached() {
-            State::Fault
-        } else {
-            State::Idle
-        }
-    });
-    let server_word = Signal::derive(move || {
-        if store.server_unreached() {
-            "No answer last night"
-        } else {
-            "Not checked: this is a mockup"
-        }
-        .to_string()
-    });
-
-    view! {
-        <div class="page">
-            <PageHead
-                title=Signal::stored("Settings".to_string())
-                subtitle=Signal::stored("Looks, and how chats behave".to_string())
-            />
-            <div class="cards cards--wide">
-                <Panel
-                    title="Appearance"
-                    footer=move || view! {
-                        <span class="panel__foot-note">{move || sidebars_note.get()}</span>
-                        <Button
-                            label="Reset sidebars"
-                            size=Size::Small
-                            disabled=sidebars_default
-                            on_press=reset_sidebars
-                        />
-                    }
-                >
-                    <div class="choice-row" role="group" aria-label="Mode">
-                        {choices(&THEMES, appearance.theme)}
+            <Panel
+                title="Add to memory"
+                subtitle="Global memory is read by every chat and every bot"
+                footer=move || view! {
+                    <Button label="Remember" tone=Tone::Primary size=Size::Small disabled=blank on_press=remember />
+                }
+            >
+                <div class="form">
+                    <TextField
+                        label="Something to remember"
+                        value=draft
+                        placeholder="I prefer British spelling."
+                        on_submit=remember
+                    />
+                    <div class="field">
+                        <span class="field__label">"Save to"</span>
+                        <div class="choice-row" role="group" aria-label="Save memory to">
+                            {move || {
+                                let bots = store
+                                    .bots
+                                    .with(|all| all.iter().map(|b| b.id).collect::<Vec<_>>());
+                                std::iter::once((None, "Global (chats & all bots)".to_string()))
+                                    .chain(bots.into_iter().map(|id| (Some(id), store.bot_name(id))))
+                                    .map(|(opt, label)| {
+                                        let tone = Signal::derive(move || {
+                                            if save_to.get() == opt {
+                                                Tone::Secondary
+                                            } else {
+                                                Tone::Quiet
+                                            }
+                                        });
+                                        let choose = Callback::new(move |()| save_to.set(opt));
+                                        view! { <Button label=label tone=tone size=Size::Small on_press=choose /> }
+                                    })
+                                    .collect_view()
+                            }}
+                        </div>
                     </div>
-                    <p>"System follows your computer."</p>
-                    <div class="choice-row choice-row--next" role="group" aria-label="Skin">
-                        {choices(&SKINS, appearance.skin)}
-                    </div>
-                    <p>"The skin sets color, shape and type. Modern uses clean neutral surfaces, hairline borders and no light strips."</p>
-                </Panel>
-                <Panel title="Local model server" fault=Signal::derive(move || server_state.get() == State::Fault)>
-                    <div class="form">
-                        <TextField label="Address" value=store.server />
-                        <Status state=server_state label=server_word />
-                    </div>
-                </Panel>
-                <ModelPanel choice=store.model_choice(None) />
-                <PermissionsPanel edit=store.chat_access.edit_freely run=store.chat_access.run_freely />
-                <Panel
-                    title="Component reference"
-                    subtitle="For building this mockup"
-                    footer=move || view! { <Button label="Open" size=Size::Small on_press=components /> }
-                >
-                    <p>"Every part of the interface, each in all of its states."</p>
-                </Panel>
-            </div>
-            <p class="group__more">"Model and permissions here are what chats use, and what new bots start with."</p>
+                </div>
+            </Panel>
         </div>
     }
 }

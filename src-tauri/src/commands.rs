@@ -1,0 +1,1121 @@
+//! Complete Tauri IPC command layer matching every command in `ui/src/backend.rs`.
+
+use std::{fs, path::PathBuf, sync::Arc};
+
+use chrono::Local;
+use tauri::State;
+use tokio::process::Command;
+
+use crate::{
+    agent, mcp,
+    protocol::{
+        AppSettings, BackendEvent, BootstrapState, BotDto, BusySendMode, ConnectionCheck,
+        EntryDto, EntryKindDto, FactDto, LocalServerConfig, McpServerConfig, ProviderConfig,
+        ReactionDto, RoutineDto, SessionDto,
+    },
+    providers, scheduler,
+    state::{data_dir_for, expand_tilde, AppState, PermissionDecision, QueuedItem},
+};
+
+type Shared = Arc<AppState>;
+
+// ---------- Bootstrap, Settings & Diagnostics ----------
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn bootstrap(state: State<'_, Shared>) -> BootstrapState {
+    state
+        .data
+        .lock()
+        .expect("state mutex poisoned")
+        .bootstrap
+        .clone()
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn load_settings(state: State<'_, Shared>) -> AppSettings {
+    state.settings()
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn save_settings(state: State<'_, Shared>, settings: AppSettings) -> Result<(), String> {
+    {
+        let mut guard = state.data.lock().expect("state mutex poisoned");
+        guard.bootstrap.settings = settings;
+    }
+    state.invalidate_mcp_cache();
+    state.save();
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn test_provider(
+    state: State<'_, Shared>,
+    provider: ProviderConfig,
+) -> Result<ConnectionCheck, String> {
+    Ok(providers::test_provider(&state.http, &provider).await)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn discover_local_models(
+    state: State<'_, Shared>,
+    config: LocalServerConfig,
+) -> Result<ConnectionCheck, String> {
+    Ok(providers::discover_local_models(&state.http, &config).await)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn test_mcp_server(
+    state: State<'_, Shared>,
+    server: McpServerConfig,
+) -> Result<ConnectionCheck, String> {
+    state.invalidate_mcp_cache();
+    Ok(mcp::test_mcp_server(&state.http, &server).await)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn pick_folder() -> Result<Option<String>, String> {
+    native_pick_folder().await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn pick_files() -> Result<Vec<String>, String> {
+    native_pick_files().await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn open_data_dir(
+    state: State<'_, Shared>,
+    path: Option<String>,
+) -> Result<(), String> {
+    let dir = match path {
+        Some(p) if !p.trim().is_empty() => expand_tilde(&p),
+        _ => data_dir_for(&state.settings()),
+    };
+    let _ = fs::create_dir_all(&dir);
+    open_in_os(&dir).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn open_file(workspace: String, file: String) -> Result<(), String> {
+    let f = expand_tilde(&file);
+    let target = if f.is_absolute() {
+        f
+    } else {
+        expand_tilde(&workspace).join(f)
+    };
+    if !target.exists() {
+        return Err(format!("File not found: {}", target.display()));
+    }
+    open_in_os(&target).await
+}
+
+// ---------- Chats ----------
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn create_chat(
+    state: State<'_, Shared>,
+    id: u32,
+    workspace: String,
+) -> Result<(), String> {
+    {
+        let mut guard = state.data.lock().expect("state mutex poisoned");
+        if !guard.bootstrap.sessions.iter().any(|s| s.id == id) {
+            guard.bootstrap.sessions.insert(
+                0,
+                SessionDto {
+                    id,
+                    bot: None,
+                    group_name: None,
+                    group_members: Vec::new(),
+                    title: "New chat".into(),
+                    workspace,
+                    when: "Just now".into(),
+                    files: Vec::new(),
+                    entries: Vec::new(),
+                    plan: Vec::new(),
+                    subagents: Vec::new(),
+                    fault: None,
+                    usage: None,
+                },
+            );
+            guard.next_id = guard.next_id.max(id.saturating_add(1));
+        }
+    }
+    state.save();
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn rename_chat(state: State<'_, Shared>, id: u32, title: String) -> Result<(), String> {
+    {
+        let mut guard = state.data.lock().expect("state mutex poisoned");
+        if let Some(s) = guard.bootstrap.sessions.iter_mut().find(|s| s.id == id) {
+            s.title = title;
+        }
+    }
+    state.save();
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn set_chat_workspace(
+    state: State<'_, Shared>,
+    id: u32,
+    workspace: String,
+) -> Result<(), String> {
+    {
+        let mut guard = state.data.lock().expect("state mutex poisoned");
+        if let Some(s) = guard.bootstrap.sessions.iter_mut().find(|s| s.id == id) {
+            s.workspace = workspace;
+        }
+    }
+    state.save();
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn delete_chat(state: State<'_, Shared>, id: u32) -> Result<(), String> {
+    state.cancel_run(id);
+    {
+        let mut guard = state.data.lock().expect("state mutex poisoned");
+        guard
+            .bootstrap
+            .sessions
+            .retain(|s| !(s.id == id && s.bot.is_none() && s.group_name.is_none()));
+    }
+    state.save();
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn clear_chats(state: State<'_, Shared>) -> Result<(), String> {
+    let chat_ids: Vec<u32> = {
+        let mut guard = state.data.lock().expect("state mutex poisoned");
+        let ids: Vec<u32> = guard
+            .bootstrap
+            .sessions
+            .iter()
+            .filter(|s| s.bot.is_none() && s.group_name.is_none())
+            .map(|s| s.id)
+            .collect();
+        guard
+            .bootstrap
+            .sessions
+            .retain(|s| s.bot.is_some() || s.group_name.is_some());
+        ids
+    };
+    for id in chat_ids {
+        state.cancel_run(id);
+    }
+    state.save();
+    Ok(())
+}
+
+// ---------- Messaging, Queue/Steer, Runs, Permissions, Compaction, Revert & Subagents ----------
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command(rename_all = "snake_case")]
+pub fn send_message(
+    state: State<'_, Shared>,
+    session_id: u32,
+    text: String,
+    files: Option<Vec<String>>,
+    reply_to: Option<u32>,
+    model: Option<String>,
+    workspace: Option<String>,
+    targets: Option<Vec<u32>>,
+    #[allow(unused_variables)] priority: Option<String>,
+    interrupt: Option<bool>,
+    halt: Option<bool>,
+) -> Result<(), String> {
+    let files = files.unwrap_or_default();
+    let entry_id = state.next_id();
+    let resolved_targets: Vec<Option<u32>>;
+
+    {
+        let mut guard = state.data.lock().expect("state mutex poisoned");
+        let session = guard
+            .bootstrap
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == session_id)
+            .ok_or_else(|| format!("Session {session_id} not found"))?;
+
+        if let Some(ws) = workspace.filter(|w| !w.trim().is_empty()) {
+            session.workspace = ws;
+        }
+        for f in &files {
+            if !session.files.contains(f) {
+                session.files.push(f.clone());
+            }
+        }
+        session.fault = None;
+        session.when = "Just now".into();
+        session.entries.push(EntryDto {
+            id: entry_id,
+            body: EntryKindDto::Said {
+                text: text.clone(),
+                files: files.clone(),
+            },
+            at: Some("Now".into()),
+            read: false,
+            from: targets
+                .as_ref()
+                .filter(|t| t.len() == 1)
+                .and_then(|t| t.first().copied())
+                .or(session.bot),
+            reactions: Vec::new(),
+            reply_to,
+            edited: false,
+        });
+
+        resolved_targets = match targets {
+            Some(list) if !list.is_empty() => list.into_iter().map(Some).collect(),
+            _ => vec![session.bot],
+        };
+    }
+    state.save();
+
+    // Grok Bot direct halt command while working: stop cleanly without launching a new turn
+    if halt.unwrap_or(false) && interrupt.unwrap_or(false) {
+        let displaced = state.cancel_run(session_id);
+        if let Some((_, label)) = displaced {
+            state.emit(BackendEvent::BotInterrupted {
+                session_id,
+                paused_task: Some(label),
+            });
+        }
+        let reply_id = state.next_id();
+        let reply_text = "Stopped right away. Everything already completed was kept.".to_string();
+        let lead = resolved_targets.first().copied().flatten();
+        state.record_entry(
+            session_id,
+            EntryDto {
+                id: reply_id,
+                body: EntryKindDto::Reply {
+                    text: reply_text.clone(),
+                },
+                at: None,
+                read: true,
+                from: lead,
+                reactions: Vec::new(),
+                reply_to: None,
+                edited: false,
+            },
+        );
+        state.emit(BackendEvent::ReplyCompleted {
+            session_id,
+            entry_id: reply_id,
+            text: reply_text,
+            bot_id: lead,
+            usage: None,
+        });
+        return Ok(());
+    }
+
+    agent::spawn_session_turn(state.inner().clone(), session_id, resolved_targets, model, None);
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn queue_message(
+    state: State<'_, Shared>,
+    session_id: u32,
+    queue_id: u32,
+    text: String,
+    files: Option<Vec<String>>,
+    reply_to: Option<u32>,
+    mode: BusySendMode,
+) -> Result<(), String> {
+    state.enqueue(
+        session_id,
+        QueuedItem {
+            queue_id,
+            text,
+            files: files.unwrap_or_default(),
+            reply_to,
+            mode,
+        },
+    );
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn steer_message(
+    state: State<'_, Shared>,
+    session_id: u32,
+    queue_id: u32,
+    mode: BusySendMode,
+) -> Result<(), String> {
+    state.reprioritize_queued(session_id, queue_id, mode);
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn cancel_queued_message(
+    state: State<'_, Shared>,
+    session_id: u32,
+    queue_id: u32,
+) -> Result<(), String> {
+    let _ = state.cancel_queued(session_id, queue_id);
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn stop_run(state: State<'_, Shared>, session_id: u32) -> Result<(), String> {
+    let _ = state.cancel_run(session_id);
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn retry_run(state: State<'_, Shared>, session_id: u32) -> Result<(), String> {
+    let targets = {
+        let mut guard = state.data.lock().expect("state mutex poisoned");
+        let session = guard
+            .bootstrap
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == session_id)
+            .ok_or_else(|| format!("Session {session_id} not found"))?;
+        session.fault = None;
+        if let Some(bot) = session.bot {
+            vec![Some(bot)]
+        } else if !session.group_members.is_empty() {
+            vec![session.group_members.first().copied()]
+        } else {
+            vec![None]
+        }
+    };
+    state.save();
+    agent::spawn_session_turn(state.inner().clone(), session_id, targets, None, None);
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn regenerate_reply(
+    state: State<'_, Shared>,
+    session_id: u32,
+    entry_id: u32,
+    bot_id: Option<u32>,
+    model: Option<String>,
+) -> Result<(), String> {
+    let target = {
+        let mut guard = state.data.lock().expect("state mutex poisoned");
+        let session = guard
+            .bootstrap
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == session_id)
+            .ok_or_else(|| format!("Session {session_id} not found"))?;
+        let inferred = session
+            .entries
+            .iter()
+            .find(|e| e.id == entry_id)
+            .and_then(|e| e.from)
+            .or(bot_id)
+            .or(session.bot);
+        session.entries.retain(|e| e.id != entry_id);
+        session.fault = None;
+        inferred
+    };
+    state.save();
+    agent::spawn_session_turn(state.inner().clone(), session_id, vec![target], model, None);
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn edit_message(
+    state: State<'_, Shared>,
+    session_id: u32,
+    entry_id: u32,
+    text: String,
+) -> Result<(), String> {
+    {
+        let mut guard = state.data.lock().expect("state mutex poisoned");
+        if let Some(s) = guard
+            .bootstrap
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == session_id)
+        {
+            if let Some(e) = s.entries.iter_mut().find(|e| e.id == entry_id) {
+                if let EntryKindDto::Said { text: old, .. } = &mut e.body {
+                    *old = text;
+                    e.edited = true;
+                }
+            }
+        }
+    }
+    state.save();
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn delete_message(
+    state: State<'_, Shared>,
+    session_id: u32,
+    entry_id: u32,
+) -> Result<(), String> {
+    {
+        let mut guard = state.data.lock().expect("state mutex poisoned");
+        if let Some(s) = guard
+            .bootstrap
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == session_id)
+        {
+            s.entries.retain(|e| e.id != entry_id);
+        }
+    }
+    state.save();
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn react_message(
+    state: State<'_, Shared>,
+    session_id: u32,
+    entry_id: u32,
+    emoji: String,
+) -> Result<(), String> {
+    {
+        let mut guard = state.data.lock().expect("state mutex poisoned");
+        if let Some(s) = guard
+            .bootstrap
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == session_id)
+        {
+            if let Some(e) = s.entries.iter_mut().find(|e| e.id == entry_id) {
+                let before = e.reactions.len();
+                e.reactions
+                    .retain(|r| !(r.by.is_none() && r.emoji == emoji));
+                if e.reactions.len() == before {
+                    e.reactions.push(ReactionDto { emoji, by: None });
+                }
+            }
+        }
+    }
+    state.save();
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn answer_permission(
+    state: State<'_, Shared>,
+    #[allow(unused_variables)] session_id: u32,
+    request_id: String,
+    answer: String,
+) -> Result<(), String> {
+    let decision = match answer.as_str() {
+        "allowed" => PermissionDecision::Allowed,
+        "always" => PermissionDecision::Always,
+        _ => PermissionDecision::Declined,
+    };
+    state.resolve_permission(&request_id, decision);
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn compact_session(
+    state: State<'_, Shared>,
+    session_id: u32,
+) -> Result<(), String> {
+    agent::compact_session(state.inner().clone(), session_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn revert_change(
+    state: State<'_, Shared>,
+    session_id: u32,
+    entry_id: u32,
+    file: String,
+) -> Result<(), String> {
+    let snapshot = state
+        .take_file_snapshot(session_id, entry_id, &file)
+        .ok_or_else(|| format!("No saved snapshot available to revert {file}."))?;
+    let path = PathBuf::from(&snapshot.path);
+    match snapshot.previous_content {
+        Some(prev) => fs::write(&path, prev)
+            .map_err(|e| format!("Could not restore {}: {e}", path.display()))?,
+        None => {
+            if path.exists() {
+                fs::remove_file(&path)
+                    .map_err(|e| format!("Could not remove {}: {e}", path.display()))?;
+            }
+        }
+    }
+    {
+        let mut guard = state.data.lock().expect("state mutex poisoned");
+        if let Some(s) = guard
+            .bootstrap
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == session_id)
+        {
+            if let Some(e) = s.entries.iter_mut().find(|e| e.id == entry_id) {
+                if let EntryKindDto::Change { reverted, .. } = &mut e.body {
+                    *reverted = true;
+                }
+            }
+        }
+    }
+    state.save();
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn message_subagent(
+    state: State<'_, Shared>,
+    session_id: u32,
+    subagent_id: String,
+    text: String,
+) -> Result<(), String> {
+    state.push_subagent_message(session_id, &subagent_id, true, text.clone());
+    if !state.send_to_subagent(&subagent_id, text) {
+        state.push_subagent_message(
+            session_id,
+            &subagent_id,
+            false,
+            "This subagent has already finished. Ask the main chat to spawn a new one if needed."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn stop_subagent(
+    state: State<'_, Shared>,
+    session_id: u32,
+    subagent_id: String,
+) -> Result<(), String> {
+    state.stop_subagent_handle(&subagent_id);
+    {
+        let mut guard = state.data.lock().expect("state mutex poisoned");
+        if let Some(s) = guard
+            .bootstrap
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == session_id)
+        {
+            if let Some(sa) = s.subagents.iter_mut().find(|a| a.id == subagent_id) {
+                sa.state = "idle".into();
+                sa.detail = "Stopped".into();
+            }
+        }
+    }
+    state.save();
+    Ok(())
+}
+
+// ---------- Bots ----------
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command(rename_all = "snake_case")]
+pub fn create_bot(
+    state: State<'_, Shared>,
+    id: u32,
+    session: u32,
+    name: String,
+    job: String,
+    instructions: Option<String>,
+    workspace: Option<String>,
+    model: String,
+) -> Result<(), String> {
+    {
+        let mut guard = state.data.lock().expect("state mutex poisoned");
+        let settings = guard.bootstrap.settings.clone();
+        let ws = workspace
+            .clone()
+            .filter(|w| !w.trim().is_empty())
+            .unwrap_or_else(|| settings.default_workspace.clone());
+        let skill_enabled = guard.bootstrap.skills.iter().map(|s| s.on).collect();
+        guard.bootstrap.bots.push(BotDto {
+            id,
+            name: name.clone(),
+            job,
+            instructions: instructions.unwrap_or_default(),
+            workspace: workspace.unwrap_or_default(),
+            color: None,
+            session,
+            model,
+            edit_freely: settings.permissions.edit_freely,
+            run_freely: settings.permissions.run_freely,
+            web_freely: settings.permissions.web_freely,
+            skill_enabled,
+        });
+        guard.bootstrap.sessions.push(SessionDto {
+            id: session,
+            bot: Some(id),
+            group_name: None,
+            group_members: Vec::new(),
+            title: name,
+            workspace: ws,
+            when: "Today".into(),
+            files: Vec::new(),
+            entries: Vec::new(),
+            plan: Vec::new(),
+            subagents: Vec::new(),
+            fault: None,
+            usage: None,
+        });
+        guard.next_id = guard
+            .next_id
+            .max(id.max(session).saturating_add(1));
+    }
+    state.save();
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command(rename_all = "snake_case")]
+pub fn update_bot(
+    state: State<'_, Shared>,
+    id: u32,
+    name: String,
+    job: String,
+    instructions: String,
+    workspace: String,
+    color: Option<String>,
+    model: String,
+    edit_freely: bool,
+    run_freely: bool,
+    web_freely: bool,
+    skill_enabled: Vec<bool>,
+) -> Result<(), String> {
+    {
+        let mut guard = state.data.lock().expect("state mutex poisoned");
+        let default_ws = guard.bootstrap.settings.default_workspace.clone();
+        let mut bot_session = None;
+        if let Some(bot) = guard.bootstrap.bots.iter_mut().find(|b| b.id == id) {
+            bot.name = name.clone();
+            bot.job = job;
+            bot.instructions = instructions;
+            bot.workspace = workspace.clone();
+            bot.color = color;
+            bot.model = model;
+            bot.edit_freely = edit_freely;
+            bot.run_freely = run_freely;
+            bot.web_freely = web_freely;
+            bot.skill_enabled = skill_enabled;
+            bot_session = Some(bot.session);
+        }
+        if let Some(sid) = bot_session {
+            if let Some(s) = guard.bootstrap.sessions.iter_mut().find(|s| s.id == sid) {
+                s.title = name;
+                s.workspace = if workspace.trim().is_empty() {
+                    default_ws
+                } else {
+                    workspace
+                };
+            }
+        }
+    }
+    state.save();
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn delete_bot(state: State<'_, Shared>, id: u32) -> Result<(), String> {
+    let session_id = {
+        let mut guard = state.data.lock().expect("state mutex poisoned");
+        let sid = guard
+            .bootstrap
+            .bots
+            .iter()
+            .find(|b| b.id == id)
+            .map(|b| b.session);
+        guard.bootstrap.bots.retain(|b| b.id != id);
+        if let Some(sid) = sid {
+            guard.bootstrap.sessions.retain(|s| s.id != sid);
+        }
+        if guard.bootstrap.primary_bot == Some(id) {
+            guard.bootstrap.primary_bot = None;
+        }
+        guard.bootstrap.routines.retain(|r| r.bot != id);
+        guard.bootstrap.facts.retain(|f| f.bot != Some(id));
+        guard.bootstrap.log.retain(|w| w.bot != id);
+        for s in &mut guard.bootstrap.sessions {
+            s.group_members.retain(|&m| m != id);
+        }
+        sid
+    };
+    if let Some(sid) = session_id {
+        state.cancel_run(sid);
+    }
+    state.save();
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn set_primary_bot(state: State<'_, Shared>, bot_id: Option<u32>) -> Result<(), String> {
+    {
+        let mut guard = state.data.lock().expect("state mutex poisoned");
+        guard.bootstrap.primary_bot = bot_id;
+    }
+    state.save();
+    Ok(())
+}
+
+// ---------- Groups ----------
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn create_group(
+    state: State<'_, Shared>,
+    id: u32,
+    name: String,
+    members: Vec<u32>,
+) -> Result<(), String> {
+    {
+        let mut guard = state.data.lock().expect("state mutex poisoned");
+        let ws = guard.bootstrap.settings.default_workspace.clone();
+        guard.bootstrap.sessions.push(SessionDto {
+            id,
+            bot: None,
+            group_name: Some(name.clone()),
+            group_members: members,
+            title: name,
+            workspace: ws,
+            when: "Today".into(),
+            files: Vec::new(),
+            entries: Vec::new(),
+            plan: Vec::new(),
+            subagents: Vec::new(),
+            fault: None,
+            usage: None,
+        });
+        guard.next_id = guard.next_id.max(id.saturating_add(1));
+    }
+    state.save();
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn update_group(
+    state: State<'_, Shared>,
+    id: u32,
+    name: String,
+    members: Vec<u32>,
+) -> Result<(), String> {
+    {
+        let mut guard = state.data.lock().expect("state mutex poisoned");
+        if let Some(s) = guard.bootstrap.sessions.iter_mut().find(|s| s.id == id) {
+            s.group_name = Some(name.clone());
+            s.title = name;
+            s.group_members = members;
+        }
+    }
+    state.save();
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn delete_group(state: State<'_, Shared>, id: u32) -> Result<(), String> {
+    state.cancel_run(id);
+    {
+        let mut guard = state.data.lock().expect("state mutex poisoned");
+        guard.bootstrap.sessions.retain(|s| s.id != id);
+    }
+    state.save();
+    Ok(())
+}
+
+// ---------- Schedules ----------
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn create_schedule(
+    state: State<'_, Shared>,
+    id: u32,
+    bot: u32,
+    name: String,
+    cron: String,
+    when: String,
+    about: String,
+) -> Result<(), String> {
+    let next = scheduler::describe_next_run(&cron, Local::now());
+    {
+        let mut guard = state.data.lock().expect("state mutex poisoned");
+        guard.bootstrap.routines.push(RoutineDto {
+            id,
+            bot,
+            name,
+            when,
+            cron,
+            about,
+            next,
+            on: true,
+            ran_in: None,
+            last_run: None,
+            last_error: None,
+        });
+        guard.next_id = guard.next_id.max(id.saturating_add(1));
+    }
+    state.save();
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn update_schedule(
+    state: State<'_, Shared>,
+    id: u32,
+    bot: u32,
+    name: String,
+    cron: String,
+    when: String,
+    about: String,
+) -> Result<(), String> {
+    let next = scheduler::describe_next_run(&cron, Local::now());
+    {
+        let mut guard = state.data.lock().expect("state mutex poisoned");
+        if let Some(r) = guard.bootstrap.routines.iter_mut().find(|r| r.id == id) {
+            r.bot = bot;
+            r.name = name;
+            r.cron = cron;
+            r.when = when;
+            r.about = about;
+            r.next = next;
+        }
+    }
+    state.save();
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn toggle_schedule(state: State<'_, Shared>, id: u32, on: bool) -> Result<(), String> {
+    {
+        let mut guard = state.data.lock().expect("state mutex poisoned");
+        if let Some(r) = guard.bootstrap.routines.iter_mut().find(|r| r.id == id) {
+            r.on = on;
+        }
+    }
+    state.save();
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn delete_schedule(state: State<'_, Shared>, id: u32) -> Result<(), String> {
+    {
+        let mut guard = state.data.lock().expect("state mutex poisoned");
+        guard.bootstrap.routines.retain(|r| r.id != id);
+    }
+    state.save();
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn run_schedule(
+    state: State<'_, Shared>,
+    id: u32,
+    session_id: u32,
+    bot_id: u32,
+) -> Result<(), String> {
+    let routine = {
+        let guard = state.data.lock().expect("state mutex poisoned");
+        guard
+            .bootstrap
+            .routines
+            .iter()
+            .find(|r| r.id == id)
+            .cloned()
+            .ok_or_else(|| format!("Schedule {id} not found"))?
+    };
+    scheduler::trigger_routine(
+        state.inner().clone(),
+        id,
+        session_id,
+        bot_id,
+        routine.name,
+        routine.about,
+        routine.cron,
+    );
+    Ok(())
+}
+
+// ---------- Skills & Memory ----------
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn toggle_skill(state: State<'_, Shared>, id: String, on: bool) -> Result<(), String> {
+    {
+        let mut guard = state.data.lock().expect("state mutex poisoned");
+        if let Some(s) = guard.bootstrap.skills.iter_mut().find(|s| s.id == id) {
+            s.on = on;
+        }
+    }
+    state.save();
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn remember_fact(
+    state: State<'_, Shared>,
+    id: u32,
+    bot: Option<u32>,
+    text: String,
+) -> Result<(), String> {
+    {
+        let mut guard = state.data.lock().expect("state mutex poisoned");
+        if !guard.bootstrap.facts.iter().any(|f| f.id == id) {
+            guard.bootstrap.facts.insert(
+                0,
+                FactDto {
+                    id,
+                    text,
+                    source: "You".into(),
+                    bot,
+                },
+            );
+            guard.next_id = guard.next_id.max(id.saturating_add(1));
+        }
+    }
+    state.save();
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn correct_fact(state: State<'_, Shared>, id: u32, text: String) -> Result<(), String> {
+    {
+        let mut guard = state.data.lock().expect("state mutex poisoned");
+        if let Some(f) = guard.bootstrap.facts.iter_mut().find(|f| f.id == id) {
+            f.text = text;
+        }
+    }
+    state.save();
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn set_fact_scope(state: State<'_, Shared>, id: u32, bot: Option<u32>) -> Result<(), String> {
+    {
+        let mut guard = state.data.lock().expect("state mutex poisoned");
+        if let Some(f) = guard.bootstrap.facts.iter_mut().find(|f| f.id == id) {
+            f.bot = bot;
+        }
+    }
+    state.save();
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn forget_fact(state: State<'_, Shared>, id: u32) -> Result<(), String> {
+    {
+        let mut guard = state.data.lock().expect("state mutex poisoned");
+        guard.bootstrap.facts.retain(|f| f.id != id);
+    }
+    state.save();
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn clear_facts(state: State<'_, Shared>, scope: Option<Option<u32>>) -> Result<(), String> {
+    {
+        let mut guard = state.data.lock().expect("state mutex poisoned");
+        match scope {
+            None => guard.bootstrap.facts.clear(),
+            Some(target) => guard.bootstrap.facts.retain(|f| f.bot != target),
+        }
+    }
+    state.save();
+    Ok(())
+}
+
+// ---------- Native OS Helpers (Zero extra crates required) ----------
+
+async fn open_in_os(path: &PathBuf) -> Result<(), String> {
+    let res = if cfg!(target_os = "windows") {
+        Command::new("cmd")
+            .args(["/C", "start", "", &path.to_string_lossy()])
+            .status()
+            .await
+    } else if cfg!(target_os = "macos") {
+        Command::new("open").arg(path).status().await
+    } else {
+        Command::new("xdg-open").arg(path).status().await
+    };
+    res.map_err(|e| format!("Could not open {}: {e}", path.display()))?;
+    Ok(())
+}
+
+async fn native_pick_folder() -> Result<Option<String>, String> {
+    if cfg!(target_os = "windows") {
+        let script = r#"
+Add-Type -AssemblyName System.Windows.Forms
+$d = New-Object System.Windows.Forms.FolderBrowserDialog
+$d.Description = 'Choose workspace folder'
+$d.ShowNewFolderButton = $true
+if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.SelectedPath }
+"#;
+        let out = Command::new("powershell")
+            .args(["-NoProfile", "-STA", "-Command", script])
+            .output()
+            .await
+            .map_err(|e| format!("Folder dialog failed: {e}"))?;
+        let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        Ok((!path.is_empty()).then_some(path))
+    } else if cfg!(target_os = "macos") {
+        let out = Command::new("osascript")
+            .args(["-e", "POSIX path of (choose folder with prompt \"Choose workspace folder\")"])
+            .output()
+            .await
+            .map_err(|e| format!("Folder dialog failed: {e}"))?;
+        let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        Ok((!path.is_empty()).then_some(path))
+    } else {
+        let out = Command::new("zenity")
+            .args(["--file-selection", "--directory", "--title=Choose workspace folder"])
+            .output()
+            .await
+            .map_err(|e| format!("Folder dialog failed: {e}"))?;
+        let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        Ok((!path.is_empty()).then_some(path))
+    }
+}
+
+async fn native_pick_files() -> Result<Vec<String>, String> {
+    if cfg!(target_os = "windows") {
+        let script = r#"
+Add-Type -AssemblyName System.Windows.Forms
+$d = New-Object System.Windows.Forms.OpenFileDialog
+$d.Multiselect = $true
+$d.Title = 'Attach files'
+if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $d.FileNames | ForEach-Object { Write-Output $_ } }
+"#;
+        let out = Command::new("powershell")
+            .args(["-NoProfile", "-STA", "-Command", script])
+            .output()
+            .await
+            .map_err(|e| format!("File dialog failed: {e}"))?;
+        Ok(String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect())
+    } else if cfg!(target_os = "macos") {
+        let out = Command::new("osascript")
+            .args([
+                "-e",
+                "set fs to choose file with multiple selections allowed\nset out to \"\"\nrepeat with f in fs\nset out to out & (POSIX path of f) & linefeed\nend repeat\nreturn out",
+            ])
+            .output()
+            .await
+            .map_err(|e| format!("File dialog failed: {e}"))?;
+        Ok(String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect())
+    } else {
+        let out = Command::new("zenity")
+            .args(["--file-selection", "--multiple", "--separator=\n"])
+            .output()
+            .await
+            .map_err(|e| format!("File dialog failed: {e}"))?;
+        Ok(String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect())
+    }
+}

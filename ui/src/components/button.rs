@@ -27,7 +27,7 @@ pub enum Size {
 pub fn Button(
     /// The visible text, or the accessible name when `icon_only`.
     #[prop(into)]
-    label: String,
+    label: Signal<String>,
     #[prop(into, optional)] tone: Signal<Tone>,
     #[prop(optional)] size: Size,
     #[prop(optional)] icon: Option<Glyph>,
@@ -54,14 +54,12 @@ pub fn Button(
         format!("button {tone}{shape}")
     };
 
-    let name = icon_only.then(|| label.clone());
-
     view! {
         <button
             type="button"
             class=class
-            aria-label=name.clone()
-            title=name
+            aria-label=move || icon_only.then(|| label.get())
+            title=move || icon_only.then(|| label.get())
             disabled=move || disabled.get()
             on:pointermove=follow_pointer
             on:click=move |_| {
@@ -71,7 +69,7 @@ pub fn Button(
             }
         >
             {icon.map(|glyph| view! { <Icon glyph=glyph /> })}
-            {(!icon_only).then_some(label)}
+            {(!icon_only).then(|| move || label.get())}
         </button>
     }
 }

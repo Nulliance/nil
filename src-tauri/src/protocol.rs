@@ -1,0 +1,788 @@
+//! Wire-compatible protocol types shared with the Leptos frontend (`ui/src/backend.rs`).
+//! Every struct, enum tag, and field name matches the frontend's JSON contract exactly.
+
+use serde::{Deserialize, Serialize};
+
+pub const BACKEND_EVENT_CHANNEL: &str = "null-agent://event";
+
+// ---------- Settings Schema ----------
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderKind {
+    Anthropic,
+    OpenAi,
+    Google,
+    #[default]
+    OpenAiCompatible,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderConfig {
+    pub id: String,
+    pub name: String,
+    pub kind: ProviderKind,
+    pub api_key: String,
+    pub base_url: String,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalProtocol {
+    #[default]
+    Ollama,
+    OpenAiCompatible,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalServerConfig {
+    pub protocol: LocalProtocol,
+    pub base_url: String,
+    pub api_key: String,
+    pub auto_discover: bool,
+}
+
+impl Default for LocalServerConfig {
+    fn default() -> Self {
+        Self {
+            protocol: LocalProtocol::Ollama,
+            base_url: "http://localhost:11434".into(),
+            api_key: String::new(),
+            auto_discover: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MakerBrand {
+    Claude,
+    OpenAi,
+    Gemini,
+    Meta,
+    Qwen,
+    #[default]
+    Local,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomModelConfig {
+    pub id: String,
+    pub name: String,
+    pub provider_name: String,
+    pub maker: MakerBrand,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReasoningEffort {
+    Off,
+    Low,
+    #[default]
+    Medium,
+    High,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResponseStyle {
+    Focused,
+    #[default]
+    Balanced,
+    Creative,
+}
+
+impl ResponseStyle {
+    pub fn temperature(self) -> f32 {
+        match self {
+            ResponseStyle::Focused => 0.2,
+            ResponseStyle::Balanced => 0.6,
+            ResponseStyle::Creative => 1.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShellKind {
+    #[default]
+    System,
+    PowerShell,
+    Bash,
+    Zsh,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PermissionDefaults {
+    pub edit_freely: bool,
+    pub run_freely: bool,
+    pub web_freely: bool,
+    pub external_freely: bool,
+    pub workspace_only: bool,
+    pub max_steps_per_turn: u32,
+    pub command_timeout_secs: u32,
+    pub allowed_commands: Vec<String>,
+    pub blocked_commands: Vec<String>,
+}
+
+impl Default for PermissionDefaults {
+    fn default() -> Self {
+        Self {
+            edit_freely: false,
+            run_freely: false,
+            web_freely: true,
+            external_freely: false,
+            workspace_only: true,
+            max_steps_per_turn: 25,
+            command_timeout_secs: 120,
+            allowed_commands: vec![
+                "git status".into(),
+                "git diff".into(),
+                "cargo test".into(),
+                "cargo check".into(),
+            ],
+            blocked_commands: vec!["rm -rf".into(), "sudo".into(), "format".into()],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum McpTransport {
+    #[default]
+    Stdio,
+    HttpSse,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpServerConfig {
+    pub id: String,
+    pub name: String,
+    pub transport: McpTransport,
+    pub command: String,
+    pub args: String,
+    pub url: String,
+    pub env: String,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WebSearchProvider {
+    #[default]
+    BuiltIn,
+    Brave,
+    Tavily,
+    Searxng,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WebSearchConfig {
+    pub provider: WebSearchProvider,
+    pub api_key: String,
+    pub base_url: String,
+}
+
+impl Default for WebSearchConfig {
+    fn default() -> Self {
+        Self {
+            provider: WebSearchProvider::BuiltIn,
+            api_key: String::new(),
+            base_url: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SubagentConfig {
+    pub enabled: bool,
+    pub max_concurrent: u32,
+    pub default_model: String,
+    pub inherit_permissions: bool,
+}
+
+impl Default for SubagentConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_concurrent: 4,
+            default_model: String::new(),
+            inherit_permissions: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MemoryConfig {
+    pub global_memory_enabled: bool,
+    pub auto_remember_chats: bool,
+    pub auto_remember_bots: bool,
+    pub auto_work_log: bool,
+    pub max_facts: u32,
+}
+
+impl Default for MemoryConfig {
+    fn default() -> Self {
+        Self {
+            global_memory_enabled: true,
+            auto_remember_chats: true,
+            auto_remember_bots: true,
+            auto_work_log: true,
+            max_facts: 500,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScheduleConfig {
+    pub run_in_background: bool,
+    pub catch_up_missed: bool,
+    pub quiet_hours: bool,
+    pub quiet_start: String,
+    pub quiet_end: String,
+    pub max_concurrent: u32,
+}
+
+impl Default for ScheduleConfig {
+    fn default() -> Self {
+        Self {
+            run_in_background: true,
+            catch_up_missed: false,
+            quiet_hours: false,
+            quiet_start: "22:00".into(),
+            quiet_end: "08:00".into(),
+            max_concurrent: 2,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LogLevel {
+    Error,
+    Warn,
+    #[default]
+    Info,
+    Debug,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiagnosticsConfig {
+    pub log_level: LogLevel,
+    pub data_dir: String,
+}
+
+impl Default for DiagnosticsConfig {
+    fn default() -> Self {
+        Self {
+            log_level: LogLevel::Info,
+            data_dir: "~/.null-agent".into(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BusySendMode {
+    #[default]
+    Queue,
+    Steer,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppSettings {
+    pub user_name: String,
+    pub global_instructions: String,
+    pub send_on_enter: bool,
+    pub busy_chat_mode: BusySendMode,
+    pub stream_replies: bool,
+    pub show_usage: bool,
+    pub notifications_enabled: bool,
+    pub notify_permissions: bool,
+    pub notify_schedules: bool,
+    pub notify_faults: bool,
+    pub launch_at_login: bool,
+    pub run_in_tray: bool,
+    pub providers: Vec<ProviderConfig>,
+    pub local_server: LocalServerConfig,
+    pub custom_models: Vec<CustomModelConfig>,
+    pub favorites: Vec<String>,
+    pub default_model: String,
+    pub utility_model: String,
+    pub reasoning: ReasoningEffort,
+    pub response_style: ResponseStyle,
+    pub max_context_tokens: u32,
+    pub max_output_tokens: u32,
+    pub default_workspace: String,
+    pub allowed_folders: Vec<String>,
+    pub ignored_patterns: Vec<String>,
+    pub shell: ShellKind,
+    pub permissions: PermissionDefaults,
+    pub mcp_servers: Vec<McpServerConfig>,
+    pub web_search: WebSearchConfig,
+    pub memory: MemoryConfig,
+    pub schedules: ScheduleConfig,
+    pub subagents: SubagentConfig,
+    pub diagnostics: DiagnosticsConfig,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            user_name: String::new(),
+            global_instructions: String::new(),
+            send_on_enter: true,
+            busy_chat_mode: BusySendMode::Queue,
+            stream_replies: true,
+            show_usage: true,
+            notifications_enabled: true,
+            notify_permissions: true,
+            notify_schedules: true,
+            notify_faults: true,
+            launch_at_login: false,
+            run_in_tray: true,
+            providers: vec![
+                ProviderConfig {
+                    id: "anthropic".into(),
+                    name: "Anthropic".into(),
+                    kind: ProviderKind::Anthropic,
+                    api_key: String::new(),
+                    base_url: "https://api.anthropic.com".into(),
+                    enabled: true,
+                },
+                ProviderConfig {
+                    id: "openai".into(),
+                    name: "OpenAI".into(),
+                    kind: ProviderKind::OpenAi,
+                    api_key: String::new(),
+                    base_url: "https://api.openai.com/v1".into(),
+                    enabled: true,
+                },
+                ProviderConfig {
+                    id: "google".into(),
+                    name: "Google".into(),
+                    kind: ProviderKind::Google,
+                    api_key: String::new(),
+                    base_url: "https://generativelanguage.googleapis.com".into(),
+                    enabled: true,
+                },
+                ProviderConfig {
+                    id: "custom".into(),
+                    name: "Custom endpoint".into(),
+                    kind: ProviderKind::OpenAiCompatible,
+                    api_key: String::new(),
+                    base_url: String::new(),
+                    enabled: false,
+                },
+            ],
+            local_server: LocalServerConfig::default(),
+            custom_models: Vec::new(),
+            favorites: vec!["qwen4-35b".into(), "claude-sonnet-5-5".into()],
+            default_model: "qwen4-35b".into(),
+            utility_model: String::new(),
+            reasoning: ReasoningEffort::Medium,
+            response_style: ResponseStyle::Balanced,
+            max_context_tokens: 128_000,
+            max_output_tokens: 8_192,
+            default_workspace: default_user_workspace(),
+            allowed_folders: Vec::new(),
+            ignored_patterns: vec![
+                ".git".into(),
+                "node_modules".into(),
+                "target".into(),
+                ".env".into(),
+            ],
+            shell: ShellKind::System,
+            permissions: PermissionDefaults::default(),
+            mcp_servers: Vec::new(),
+            web_search: WebSearchConfig::default(),
+            memory: MemoryConfig::default(),
+            schedules: ScheduleConfig::default(),
+            subagents: SubagentConfig::default(),
+            diagnostics: DiagnosticsConfig::default(),
+        }
+    }
+}
+
+fn default_user_workspace() -> String {
+    std::env::current_dir()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| "~/projects".into())
+}
+
+// ---------- Runtime DTOs & Events ----------
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageStats {
+    pub model: String,
+    pub input_tokens: u32,
+    pub output_tokens: u32,
+    #[serde(default)]
+    pub cached_tokens: u32,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectionCheck {
+    pub ok: bool,
+    pub message: String,
+    pub models: Vec<String>,
+    pub latency_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum BackendEvent {
+    ThinkingChunk {
+        session_id: u32,
+        entry_id: u32,
+        chunk: String,
+        #[serde(default)]
+        bot_id: Option<u32>,
+    },
+    ThinkingCompleted {
+        session_id: u32,
+        entry_id: u32,
+        elapsed_ms: Option<u64>,
+    },
+    TokenChunk {
+        session_id: u32,
+        entry_id: u32,
+        chunk: String,
+        #[serde(default)]
+        bot_id: Option<u32>,
+    },
+    ReplyCompleted {
+        session_id: u32,
+        entry_id: u32,
+        text: String,
+        bot_id: Option<u32>,
+        usage: Option<UsageStats>,
+    },
+    PlanUpdated {
+        session_id: u32,
+        steps: Vec<PlanStepDto>,
+    },
+    StepUpdated {
+        session_id: u32,
+        title: String,
+        detail: String,
+        working: bool,
+        fault: bool,
+        #[serde(default)]
+        input: String,
+        output: String,
+    },
+    FileChanged {
+        session_id: u32,
+        file: String,
+        removed: Vec<String>,
+        added: Vec<String>,
+    },
+    PermissionRequested {
+        session_id: u32,
+        request_id: String,
+        bot_id: Option<u32>,
+        question: String,
+        command: Option<String>,
+        edits: bool,
+        runs: bool,
+        web: bool,
+    },
+    BotTyping {
+        session_id: u32,
+        bot_id: Option<u32>,
+    },
+    FactRemembered {
+        session_id: u32,
+        bot_id: Option<u32>,
+        text: String,
+        source: String,
+    },
+    RunFault {
+        session_id: u32,
+        message: String,
+    },
+    ScheduleStatus {
+        routine_id: u32,
+        last_run: String,
+        last_error: Option<String>,
+        next: String,
+    },
+    QueuedConsumed {
+        session_id: u32,
+        queue_id: u32,
+        steered: bool,
+    },
+    BotInterrupted {
+        session_id: u32,
+        paused_task: Option<String>,
+    },
+    SessionUpdated {
+        session_id: u32,
+        title: Option<String>,
+        workspace: Option<String>,
+        usage: Option<UsageStats>,
+    },
+    MessageUpdated {
+        session_id: u32,
+        entry_id: u32,
+        read: Option<bool>,
+        add_reaction: Option<ReactionDto>,
+    },
+    SubagentSpawned {
+        session_id: u32,
+        subagent_id: String,
+        role: String,
+        prompt: String,
+        model: String,
+    },
+    SubagentUpdated {
+        session_id: u32,
+        subagent_id: String,
+        state: String,
+        detail: String,
+        step: Option<StepDto>,
+    },
+    SubagentMessage {
+        session_id: u32,
+        subagent_id: String,
+        from_user: bool,
+        text: String,
+    },
+    SubagentFinished {
+        session_id: u32,
+        subagent_id: String,
+        summary: String,
+        failed: bool,
+    },
+    Notice {
+        message: String,
+        #[serde(default)]
+        fault: bool,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PlanStepDto {
+    pub title: String,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BootstrapState {
+    pub settings: AppSettings,
+    pub bots: Vec<BotDto>,
+    pub sessions: Vec<SessionDto>,
+    pub routines: Vec<RoutineDto>,
+    pub facts: Vec<FactDto>,
+    pub log: Vec<WorkDto>,
+    pub skills: Vec<SkillDto>,
+    pub primary_bot: Option<u32>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BotDto {
+    pub id: u32,
+    pub name: String,
+    pub job: String,
+    pub instructions: String,
+    pub workspace: String,
+    pub color: Option<String>,
+    pub session: u32,
+    pub model: String,
+    pub edit_freely: bool,
+    pub run_freely: bool,
+    pub web_freely: bool,
+    pub skill_enabled: Vec<bool>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SubagentMessageDto {
+    pub from_user: bool,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SubagentDto {
+    pub id: String,
+    pub role: String,
+    pub prompt: String,
+    pub model: String,
+    pub state: String,
+    pub detail: String,
+    #[serde(default)]
+    pub steps: Vec<StepDto>,
+    #[serde(default)]
+    pub messages: Vec<SubagentMessageDto>,
+    pub summary: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SessionDto {
+    pub id: u32,
+    pub bot: Option<u32>,
+    pub group_name: Option<String>,
+    pub group_members: Vec<u32>,
+    pub title: String,
+    pub workspace: String,
+    pub when: String,
+    pub files: Vec<String>,
+    pub entries: Vec<EntryDto>,
+    pub plan: Vec<PlanStepDto>,
+    #[serde(default)]
+    pub subagents: Vec<SubagentDto>,
+    pub fault: Option<String>,
+    pub usage: Option<UsageStats>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct StepDto {
+    pub title: String,
+    pub detail: String,
+    pub state: String,
+    #[serde(default)]
+    pub input: String,
+    pub output: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ReactionDto {
+    pub emoji: String,
+    pub by: Option<u32>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum EntryKindDto {
+    Said {
+        text: String,
+        files: Vec<String>,
+    },
+    Reply {
+        text: String,
+    },
+    Thinking {
+        text: String,
+        elapsed_ms: Option<u64>,
+    },
+    Steps {
+        steps: Vec<StepDto>,
+    },
+    Change {
+        file: String,
+        removed: Vec<String>,
+        added: Vec<String>,
+        #[serde(default)]
+        reverted: bool,
+    },
+    Subagent {
+        subagent_id: String,
+        role: String,
+    },
+    Ask {
+        request_id: String,
+        question: String,
+        command: Option<String>,
+        edits: bool,
+        runs: bool,
+        web: bool,
+        answer: Option<String>,
+    },
+    Handoff {
+        from: u32,
+    },
+    Routine {
+        name: String,
+    },
+    Note {
+        text: String,
+    },
+    Remembered {
+        fact_id: u32,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct EntryDto {
+    pub id: u32,
+    pub body: EntryKindDto,
+    pub at: Option<String>,
+    pub read: bool,
+    pub from: Option<u32>,
+    #[serde(default)]
+    pub reactions: Vec<ReactionDto>,
+    pub reply_to: Option<u32>,
+    pub edited: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RoutineDto {
+    pub id: u32,
+    pub bot: u32,
+    pub name: String,
+    pub when: String,
+    pub cron: String,
+    pub about: String,
+    pub next: String,
+    pub on: bool,
+    pub ran_in: Option<u32>,
+    pub last_run: Option<String>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FactDto {
+    pub id: u32,
+    pub text: String,
+    pub source: String,
+    pub bot: Option<u32>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WorkDto {
+    pub bot: u32,
+    pub day: String,
+    pub at: String,
+    pub what: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SkillDto {
+    pub id: String,
+    pub name: String,
+    pub about: String,
+    pub on: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bootstrap_and_events_roundtrip_json() {
+        let state = BootstrapState::default();
+        let raw = serde_json::to_string(&state).expect("serialize bootstrap");
+        let back: BootstrapState = serde_json::from_str(&raw).expect("deserialize bootstrap");
+        assert_eq!(back.settings.default_model, state.settings.default_model);
+
+        let ev = BackendEvent::TokenChunk {
+            session_id: 1,
+            entry_id: 42,
+            chunk: "hello".into(),
+            bot_id: Some(2),
+        };
+        let ev_json = serde_json::to_string(&ev).expect("serialize event");
+        assert!(ev_json.contains(r#""type":"token_chunk""#));
+        assert!(ev_json.contains(r#""bot_id":2"#));
+    }
+}

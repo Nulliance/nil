@@ -308,3 +308,9 @@
   width: var(--control-xs);
   height: var(--control-xs);
 }
+
+.field--mono .field__input,
+.field--mono .field__grow::after {
+  font-family: var(--font-mono);
+  font-size: var(--size-control-sm);
+}

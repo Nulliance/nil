@@ -12,6 +12,7 @@ mod icon;
 mod kbd;
 mod light;
 mod logo;
+mod markdown;
 mod menu;
 mod model_picker;
 mod motion;
@@ -24,16 +25,17 @@ mod text_field;
 mod thread;
 
 pub use avatar::{Avatar, Faces, Look, LookEditor, Mark};
-pub use bubble::{Bubble, Note, Quote, Reaction, Speaker, Typing};
+pub use bubble::{Bubble, Note, Quote, Reaction, Speaker, StreamingBubble, Typing};
 pub use button::{Button, Size, Tone};
 pub use chip::Chip;
 pub use choices::choices;
-pub use composer::{Composer, Submission};
+pub use composer::{Composer, SlashCommand, Submission};
 pub use emoji::EmojiPicker;
 pub use glide::glide;
 pub use icon::{Glyph, Icon};
 pub use kbd::Kbd;
 pub use logo::Logo;
+pub use markdown::Markdown;
 pub use menu::{Menu, MenuItem};
 pub use model_picker::{Brand, Model, ModelChoice, ModelPicker, Provider};
 pub use motion::{phase_of, presence, Changing, Phase};
@@ -43,4 +45,6 @@ pub use row::Row;
 pub use status::{Lamp, State, Status};
 pub use switch::Switch;
 pub use text_field::TextField;
-pub use thread::{Change, Reply, Said, Step, Steps, StreamingReply, TextStream};
+pub use thread::{
+    Change, Reply, Said, Step, Steps, StreamingReply, TextStream, Thinking, ThinkingStream,
+};

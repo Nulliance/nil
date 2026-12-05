@@ -7,8 +7,28 @@ use leptos::{ev, prelude::*};
 
 use super::{
     motion::{phase_of, presence, Phase},
-    Avatar, Changing, Chip, Glyph, Icon, Look,
+    thread::{ChunkStyle, TextStream},
+    Avatar, Changing, Chip, Glyph, Icon, Look, Markdown,
 };
+
+fn has_markdown(text: &str) -> bool {
+    text.contains("```")
+        || text.contains("**")
+        || text.contains("~~")
+        || text.contains('`')
+        || text.contains("](http")
+        || text.lines().any(|l| {
+            let t = l.trim_start();
+            t.starts_with("- ")
+                || t.starts_with("* ")
+                || t.starts_with("# ")
+                || t.starts_with("## ")
+                || t.starts_with("### ")
+                || t.starts_with("#### ")
+                || t.starts_with("> ")
+                || (t.starts_with('|') && t.contains("---"))
+        })
+}
 
 /// One emoji on a message, with everyone who put it there.
 #[derive(Clone, PartialEq)]
@@ -287,31 +307,92 @@ pub fn Bubble(
                     <div class="msg__said">
                         <Reactions reactions=reactions on_react=on_react />
                         {move || {
-                            (!wordless.get()).then(|| view! {
-                                <p class="bubble rimmed">
-                                    <span class="bubble__words">
-                                        {move || {
-                                            mentions
-                                                .with_value(|names| text.with(|t| marked(t, names)))
-                                                .into_iter()
-                                                .map(|(part, called)| {
-                                                    if called {
-                                                        view! { <span class="mention">{part}</span> }
-                                                            .into_any()
-                                                    } else {
-                                                        part.into_any()
-                                                    }
-                                                })
-                                                .collect_view()
-                                        }}
-                                    </span>
-                                </p>
+                            (!wordless.get()).then(|| {
+                                let raw = text.get();
+                                if !mine && has_markdown(&raw) {
+                                    view! {
+                                        <div class="bubble bubble--md rimmed">
+                                            <Markdown text=raw />
+                                        </div>
+                                    }
+                                    .into_any()
+                                } else {
+                                    view! {
+                                        <p class="bubble rimmed">
+                                            <span class="bubble__words">
+                                                {mentions
+                                                    .with_value(|names| marked(&raw, names))
+                                                    .into_iter()
+                                                    .map(|(part, called)| {
+                                                        if called {
+                                                            view! { <span class="mention">{part}</span> }
+                                                                .into_any()
+                                                        } else {
+                                                            part.into_any()
+                                                        }
+                                                    })
+                                                    .collect_view()}
+                                            </span>
+                                        </p>
+                                    }
+                                    .into_any()
+                                }
                             })
                         }}
                     </div>
                 </div>
             </div>
             {move || edited.get().then(|| view! { <span class="msg__edited">"Edited"</span> })}
+        </div>
+    }
+}
+
+/// A live-streaming bot bubble with per-token blur-in animation.
+#[component]
+pub fn StreamingBubble(
+    stream: TextStream,
+    #[prop(optional_no_strip)] speaker: Option<Speaker>,
+) -> impl IntoView {
+    let grouped = speaker.is_some();
+    let name = speaker.as_ref().map(|s| s.name.clone());
+    let look = speaker.map(|s| s.look);
+
+    view! {
+        <div class="msg msg--first msg--last" class=("msg--grouped", grouped)>
+            {name.map(|name| view! { <span class="msg__who">{name}</span> })}
+            <div class="msg__line">
+                {look.map(|look| view! {
+                    <span class="msg__face">
+                        <Avatar look=look state=super::State::Working />
+                    </span>
+                })}
+                <div class="bubble bubble--md rimmed">
+                    {move || {
+                        if stream.is_streaming() {
+                            view! {
+                                <p class="reply__stream">
+                                    <For each=move || stream.styled_chunks() key=|chunk| chunk.id let:chunk>
+                                        {match chunk.style {
+                                            ChunkStyle::Plain => {
+                                                view! { <span class="reply__chunk">{chunk.text}</span> }.into_any()
+                                            }
+                                            ChunkStyle::Strong => {
+                                                view! { <strong class="reply__chunk">{chunk.text}</strong> }.into_any()
+                                            }
+                                            ChunkStyle::Code => {
+                                                view! { <code class="reply__chunk md__code">{chunk.text}</code> }.into_any()
+                                            }
+                                        }}
+                                    </For>
+                                </p>
+                            }
+                            .into_any()
+                        } else {
+                            view! { <Markdown text=stream.text() /> }.into_any()
+                        }
+                    }}
+                </div>
+            </div>
         </div>
     }
 }

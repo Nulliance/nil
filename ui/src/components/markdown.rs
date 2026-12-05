@@ -1,0 +1,527 @@
+//! Safe, zero-dependency Markdown renderer for agent replies.
+//! Renders pure Leptos views (never raw HTML) for paragraphs, headings,
+//! lists, blockquotes, fenced code blocks (with copy button), inline code,
+//! emphasis, and safe http(s) links.
+
+use std::time::Duration;
+
+use leptos::prelude::*;
+
+use super::{Button, Glyph, Size, Tone};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Block {
+    Heading { level: u8, text: String },
+    Paragraph(String),
+    Code { lang: String, code: String },
+    BulletList(Vec<String>),
+    OrderedList(Vec<String>),
+    Quote(String),
+    Rule,
+    Table {
+        headers: Vec<String>,
+        rows: Vec<Vec<String>>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Inline {
+    Text(String),
+    Code(String),
+    Strong(String),
+    Em(String),
+    Strike(String),
+    Link { label: String, url: String },
+}
+
+/// Parses Markdown text into top-level structural blocks.
+pub fn parse_blocks(input: &str) -> Vec<Block> {
+    let mut blocks = Vec::new();
+    let lines: Vec<&str> = input.lines().collect();
+    let mut i = 0;
+
+    while i < lines.len() {
+        let line = lines[i];
+        let trimmed = line.trim();
+
+        if trimmed.is_empty() {
+            i += 1;
+            continue;
+        }
+
+        // Fenced code block ```lang
+        if let Some(rest) = trimmed.strip_prefix("```") {
+            let lang = rest.trim().to_string();
+            i += 1;
+            let mut code_lines = Vec::new();
+            while i < lines.len() && !lines[i].trim_start().starts_with("```") {
+                code_lines.push(lines[i]);
+                i += 1;
+            }
+            if i < lines.len() {
+                i += 1; // closing fence
+            }
+            blocks.push(Block::Code {
+                lang,
+                code: code_lines.join("\n"),
+            });
+            continue;
+        }
+
+        // Horizontal rule (---, ***, ___)
+        if is_rule_line(trimmed) {
+            blocks.push(Block::Rule);
+            i += 1;
+            continue;
+        }
+
+        // GFM table (header row followed by |---|---| separator row)
+        if i + 1 < lines.len() && is_table_separator(lines[i + 1].trim()) && trimmed.contains('|') {
+            let headers = split_table_row(trimmed);
+            if !headers.is_empty() {
+                i += 2;
+                let mut rows = Vec::new();
+                while i < lines.len() {
+                    let row_line = lines[i].trim();
+                    if row_line.is_empty() || !row_line.contains('|') {
+                        break;
+                    }
+                    let mut cells = split_table_row(row_line);
+                    cells.resize(headers.len(), String::new());
+                    rows.push(cells);
+                    i += 1;
+                }
+                blocks.push(Block::Table { headers, rows });
+                continue;
+            }
+        }
+
+        // ATX heading (# .. ######)
+        if let Some((level, text)) = parse_heading(trimmed) {
+            blocks.push(Block::Heading {
+                level,
+                text: text.to_string(),
+            });
+            i += 1;
+            continue;
+        }
+
+        // Blockquote (> ...)
+        if trimmed.starts_with("> ") || trimmed == ">" {
+            let mut quote_lines = Vec::new();
+            while i < lines.len() {
+                let t = lines[i].trim();
+                if let Some(rest) = t.strip_prefix("> ") {
+                    quote_lines.push(rest);
+                } else if t == ">" {
+                    quote_lines.push("");
+                } else {
+                    break;
+                }
+                i += 1;
+            }
+            blocks.push(Block::Quote(quote_lines.join("\n")));
+            continue;
+        }
+
+        // Unordered list (- , * , • )
+        if is_bullet_line(trimmed).is_some() {
+            let mut items = Vec::new();
+            while i < lines.len() {
+                if let Some(item) = is_bullet_line(lines[i].trim()) {
+                    items.push(item.to_string());
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            blocks.push(Block::BulletList(items));
+            continue;
+        }
+
+        // Ordered list (1. , 2. , ...)
+        if is_ordered_line(trimmed).is_some() {
+            let mut items = Vec::new();
+            while i < lines.len() {
+                if let Some(item) = is_ordered_line(lines[i].trim()) {
+                    items.push(item.to_string());
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            blocks.push(Block::OrderedList(items));
+            continue;
+        }
+
+        // Paragraph: collect until blank line or next block opener
+        let mut para = Vec::new();
+        while i < lines.len() {
+            let t = lines[i].trim();
+            if t.is_empty()
+                || t.starts_with("```")
+                || is_rule_line(t)
+                || parse_heading(t).is_some()
+                || t.starts_with("> ")
+                || t == ">"
+                || is_bullet_line(t).is_some()
+                || is_ordered_line(t).is_some()
+                || (i + 1 < lines.len() && t.contains('|') && is_table_separator(lines[i + 1].trim()))
+            {
+                break;
+            }
+            para.push(lines[i]);
+            i += 1;
+        }
+        if !para.is_empty() {
+            blocks.push(Block::Paragraph(para.join("\n")));
+        }
+    }
+
+    blocks
+}
+
+fn parse_heading(line: &str) -> Option<(u8, &str)> {
+    let hashes = line.bytes().take_while(|&b| b == b'#').count();
+    if (1..=6).contains(&hashes) {
+        let rest = line[hashes..].strip_prefix(' ')?;
+        let text = rest.trim();
+        if !text.is_empty() {
+            return Some((hashes as u8, text));
+        }
+    }
+    None
+}
+
+fn is_rule_line(line: &str) -> bool {
+    let chars: Vec<char> = line.chars().filter(|c| !c.is_whitespace()).collect();
+    chars.len() >= 3 && matches!(chars[0], '-' | '*' | '_') && chars.iter().all(|&c| c == chars[0])
+}
+
+fn split_table_row(line: &str) -> Vec<String> {
+    let trimmed = line.trim().trim_start_matches('|').trim_end_matches('|');
+    trimmed
+        .split('|')
+        .map(|cell| cell.trim().to_string())
+        .collect()
+}
+
+fn is_table_separator(line: &str) -> bool {
+    if !line.contains('-') || !line.contains('|') {
+        return false;
+    }
+    let cells = split_table_row(line);
+    !cells.is_empty()
+        && cells.iter().all(|cell| {
+            let clean = cell.trim();
+            !clean.is_empty()
+                && clean.chars().all(|c| matches!(c, '-' | ':'))
+                && clean.contains('-')
+        })
+}
+
+fn is_bullet_line(line: &str) -> Option<&str> {
+    line.strip_prefix("- ")
+        .or_else(|| line.strip_prefix("* "))
+        .or_else(|| line.strip_prefix("• "))
+        .map(str::trim)
+}
+
+fn is_ordered_line(line: &str) -> Option<&str> {
+    let digits = line.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if digits == 0 || digits > 4 {
+        return None;
+    }
+    line[digits..].strip_prefix(". ").map(str::trim)
+}
+
+/// Parses inline markdown (`code`, **bold**, *italic*, [label](https://url)).
+pub fn parse_inlines(input: &str) -> Vec<Inline> {
+    let mut out = Vec::new();
+    let mut buf = String::new();
+    let bytes = input.as_bytes();
+    let mut i = 0;
+
+    let flush = |buf: &mut String, out: &mut Vec<Inline>| {
+        if !buf.is_empty() {
+            out.push(Inline::Text(std::mem::take(buf)));
+        }
+    };
+
+    while i < bytes.len() {
+        let rest = &input[i..];
+
+        // Inline code: `...`
+        if rest.starts_with('`') {
+            if let Some(end) = rest[1..].find('`') {
+                let code = &rest[1..1 + end];
+                if !code.is_empty() {
+                    flush(&mut buf, &mut out);
+                    out.push(Inline::Code(code.to_string()));
+                    i += end + 2;
+                    continue;
+                }
+            }
+        }
+
+        // Bold: **...**
+        if rest.starts_with("**") {
+            if let Some(end) = rest[2..].find("**") {
+                let inner = &rest[2..2 + end];
+                if !inner.is_empty() && !inner.starts_with(' ') {
+                    flush(&mut buf, &mut out);
+                    out.push(Inline::Strong(inner.to_string()));
+                    i += end + 4;
+                    continue;
+                }
+            }
+        }
+
+        // Link: [label](https://...)
+        if rest.starts_with('[') {
+            if let Some(close_bracket) = rest[1..].find("](") {
+                let label = &rest[1..1 + close_bracket];
+                let after = &rest[1 + close_bracket + 2..];
+                if let Some(close_paren) = after.find(')') {
+                    let url = after[..close_paren].trim();
+                    if !label.is_empty()
+                        && (url.starts_with("https://") || url.starts_with("http://"))
+                    {
+                        flush(&mut buf, &mut out);
+                        out.push(Inline::Link {
+                            label: label.to_string(),
+                            url: url.to_string(),
+                        });
+                        i += 1 + close_bracket + 2 + close_paren + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        // Strikethrough: ~~...~~
+        if rest.starts_with("~~") {
+            if let Some(end) = rest[2..].find("~~") {
+                let inner = &rest[2..2 + end];
+                if !inner.is_empty() && !inner.starts_with(' ') && !inner.ends_with(' ') {
+                    flush(&mut buf, &mut out);
+                    out.push(Inline::Strike(inner.to_string()));
+                    i += end + 4;
+                    continue;
+                }
+            }
+        }
+
+        // Italic: *...*
+        if rest.starts_with('*') && !rest.starts_with("**") {
+            if let Some(end) = rest[1..].find('*') {
+                let inner = &rest[1..1 + end];
+                if !inner.is_empty() && !inner.starts_with(' ') && !inner.ends_with(' ') {
+                    flush(&mut buf, &mut out);
+                    out.push(Inline::Em(inner.to_string()));
+                    i += end + 2;
+                    continue;
+                }
+            }
+        }
+
+        let ch = rest.chars().next().unwrap();
+        buf.push(ch);
+        i += ch.len_utf8();
+    }
+
+    flush(&mut buf, &mut out);
+    out
+}
+
+fn render_inlines(text: &str) -> impl IntoView {
+    parse_inlines(text)
+        .into_iter()
+        .map(|node| match node {
+            Inline::Text(s) => s.into_any(),
+            Inline::Code(code) => view! { <code class="md__code">{code}</code> }.into_any(),
+            Inline::Strong(s) => view! { <strong>{s}</strong> }.into_any(),
+            Inline::Em(s) => view! { <em>{s}</em> }.into_any(),
+            Inline::Strike(s) => view! { <del class="md__del">{s}</del> }.into_any(),
+            Inline::Link { label, url } => view! {
+                <a class="md__link" href=url target="_blank" rel="noopener noreferrer">{label}</a>
+            }
+            .into_any(),
+        })
+        .collect_view()
+}
+
+#[component]
+fn CodeBlock(lang: String, code: String) -> impl IntoView {
+    let copied = RwSignal::new(false);
+    let to_copy = StoredValue::new(code.clone());
+    let copy = Callback::new(move |()| {
+        let _ = window().navigator().clipboard().write_text(&to_copy.get_value());
+        copied.set(true);
+        set_timeout(move || copied.set(false), Duration::from_millis(1600));
+    });
+    let label = if lang.is_empty() {
+        "Code".to_string()
+    } else {
+        lang
+    };
+
+    view! {
+        <figure class="md__pre rimmed">
+            <figcaption class="md__pre-head">
+                <span>{label}</span>
+                <Button
+                    label=Signal::derive(move || if copied.get() { "Copied" } else { "Copy" }.to_string())
+                    tone=Tone::Quiet
+                    size=Size::Small
+                    icon=Glyph::Copy
+                    on_press=copy
+                />
+            </figcaption>
+            <pre><code>{code}</code></pre>
+        </figure>
+    }
+}
+
+/// Renders Markdown content using Null Agent's token typography and surfaces.
+#[component]
+pub fn Markdown(#[prop(into)] text: String) -> impl IntoView {
+    let blocks = parse_blocks(&text);
+    view! {
+        <div class="md">
+            {blocks
+                .into_iter()
+                .map(|block| match block {
+                    Block::Heading { level: 1, text } => {
+                        view! { <h3 class="md__h1">{render_inlines(&text)}</h3> }.into_any()
+                    }
+                    Block::Heading { level: 2, text } => {
+                        view! { <h4 class="md__h2">{render_inlines(&text)}</h4> }.into_any()
+                    }
+                    Block::Heading { text, .. } => {
+                        view! { <h5 class="md__h3">{render_inlines(&text)}</h5> }.into_any()
+                    }
+                    Block::Paragraph(text) => view! { <p>{render_inlines(&text)}</p> }.into_any(),
+                    Block::Code { lang, code } => {
+                        view! { <CodeBlock lang=lang code=code /> }.into_any()
+                    }
+                    Block::BulletList(items) => view! {
+                        <ul class="md__list">
+                            {items
+                                .into_iter()
+                                .map(|item| view! { <li>{render_inlines(&item)}</li> })
+                                .collect_view()}
+                        </ul>
+                    }
+                    .into_any(),
+                    Block::OrderedList(items) => view! {
+                        <ol class="md__list md__list--ordered">
+                            {items
+                                .into_iter()
+                                .map(|item| view! { <li>{render_inlines(&item)}</li> })
+                                .collect_view()}
+                        </ol>
+                    }
+                    .into_any(),
+                    Block::Quote(text) => {
+                        view! { <blockquote class="md__quote">{render_inlines(&text)}</blockquote> }
+                            .into_any()
+                    }
+                    Block::Rule => view! { <hr class="md__hr" /> }.into_any(),
+                    Block::Table { headers, rows } => view! {
+                        <div class="md__table-wrap rimmed">
+                            <table class="md__table">
+                                <thead>
+                                    <tr>
+                                        {headers
+                                            .into_iter()
+                                            .map(|h| view! { <th>{render_inlines(&h)}</th> })
+                                            .collect_view()}
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {rows
+                                        .into_iter()
+                                        .map(|row| view! {
+                                            <tr>
+                                                {row
+                                                    .into_iter()
+                                                    .map(|cell| view! { <td>{render_inlines(&cell)}</td> })
+                                                    .collect_view()}
+                                            </tr>
+                                        })
+                                        .collect_view()}
+                                </tbody>
+                            </table>
+                        </div>
+                    }
+                    .into_any(),
+                })
+                .collect_view()}
+        </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_headings_lists_code_and_inlines() {
+        let src = "## Summary\n\nFixed **the race** in `sync.rs`.\n\n- Wait for ack\n- Re-run tests\n\n```rust\nclient.acknowledged().await?;\n```\n\nSee [docs](https://example.com) and ignore [bad](javascript:alert(1)).";
+        let blocks = parse_blocks(src);
+        assert_eq!(blocks.len(), 5);
+        assert_eq!(
+            blocks[0],
+            Block::Heading {
+                level: 2,
+                text: "Summary".into()
+            }
+        );
+        assert_eq!(
+            blocks[2],
+            Block::BulletList(vec!["Wait for ack".into(), "Re-run tests".into()])
+        );
+        assert_eq!(
+            blocks[3],
+            Block::Code {
+                lang: "rust".into(),
+                code: "client.acknowledged().await?;".into()
+            }
+        );
+
+        let inlines = parse_inlines("Fixed **the race** in `sync.rs` via [docs](https://example.com) and [bad](javascript:x).");
+        assert!(inlines.contains(&Inline::Strong("the race".into())));
+        assert!(inlines.contains(&Inline::Code("sync.rs".into())));
+        assert!(inlines.contains(&Inline::Link {
+            label: "docs".into(),
+            url: "https://example.com".into()
+        }));
+        assert!(!inlines.iter().any(|n| matches!(n, Inline::Link { label, .. } if label == "bad")));
+    }
+
+    #[test]
+    fn parses_tables_rules_and_strikethrough() {
+        let src = "| File | Status |\n| --- | :---: |\n| `a.rs` | ~~old~~ **new** |\n\n---\n\n#### Details";
+        let blocks = parse_blocks(src);
+        assert_eq!(blocks.len(), 3);
+        assert_eq!(
+            blocks[0],
+            Block::Table {
+                headers: vec!["File".into(), "Status".into()],
+                rows: vec![vec!["`a.rs`".into(), "~~old~~ **new**".into()]],
+            }
+        );
+        assert_eq!(blocks[1], Block::Rule);
+        assert_eq!(
+            blocks[2],
+            Block::Heading {
+                level: 4,
+                text: "Details".into()
+            }
+        );
+        let inlines = parse_inlines("~~old~~ **new**");
+        assert!(inlines.contains(&Inline::Strike("old".into())));
+        assert!(inlines.contains(&Inline::Strong("new".into())));
+    }
+}

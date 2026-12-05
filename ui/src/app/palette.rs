@@ -2,7 +2,7 @@
 
 use leptos::{ev, prelude::*};
 
-use super::{store::Store, Frame, View};
+use super::{settings::SettingsTab, store::Store, Frame, View};
 use crate::components::{Glyph, Mark, Row, TextField};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -11,9 +11,11 @@ enum Hit {
     Bot(u32),
     Group(u32),
     Place(View, &'static str),
+    Setting(SettingsTab, &'static str),
 }
 
-const PLACES: [(View, &str); 9] = [
+const PLACES: [(View, &str); 10] = [
+    (View::Chats, "New chat"),
     (View::Dashboard, "Dashboard"),
     (View::Chats, "Chats"),
     (View::Bots, "Bots"),
@@ -23,6 +25,17 @@ const PLACES: [(View, &str); 9] = [
     (View::Skills, "Skills"),
     (View::Memory, "Memory"),
     (View::Settings, "Settings"),
+];
+
+const SETTING_SECTIONS: [(SettingsTab, &str); 8] = [
+    (SettingsTab::General, "Settings · General & appearance"),
+    (SettingsTab::Providers, "Settings · Providers & API keys"),
+    (SettingsTab::Models, "Settings · Models & generation"),
+    (SettingsTab::Workspace, "Settings · Workspace & shell"),
+    (SettingsTab::Permissions, "Settings · Permissions & safety"),
+    (SettingsTab::Tools, "Settings · Tools & MCP servers"),
+    (SettingsTab::Automation, "Settings · Memory, subagents & schedules"),
+    (SettingsTab::System, "Settings · Data & system"),
 ];
 
 /// The most results shown at once.
@@ -57,11 +70,16 @@ pub fn Palette(store: Store, frame: Frame) -> impl IntoView {
             .iter()
             .filter(|(_, name)| matches(name))
             .map(|&(view, name)| Hit::Place(view, name));
+        let settings_hits = SETTING_SECTIONS
+            .iter()
+            .filter(|(_, name)| !needle.is_empty() && matches(name))
+            .map(|&(tab, name)| Hit::Setting(tab, name));
         chats
             .into_iter()
             .chain(bots)
             .chain(groups)
             .chain(places)
+            .chain(settings_hits)
             .take(SHOWN)
             .collect::<Vec<_>>()
     });
@@ -76,6 +94,7 @@ pub fn Palette(store: Store, frame: Frame) -> impl IntoView {
         Hit::Bot(id) => frame.open_bot(store, id),
         Hit::Group(id) => frame.open_group(store, id),
         Hit::Place(view, _) => frame.go(view),
+        Hit::Setting(tab, _) => frame.open_settings(tab),
     };
 
     let on_keydown = move |event: ev::KeyboardEvent| {
@@ -144,6 +163,10 @@ pub fn Palette(store: Store, frame: Frame) -> impl IntoView {
                     }
                     Hit::Place(_, name) => view! {
                         <Row title=name meta="Page" selected=selected on_press=press />
+                    }
+                    .into_any(),
+                    Hit::Setting(_, name) => view! {
+                        <Row title=name meta="Settings" selected=selected on_press=press />
                     }
                     .into_any(),
                 }

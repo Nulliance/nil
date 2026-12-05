@@ -1,13 +1,10 @@
-//! What the mockup shows, and how it reacts.
+//! Reactive application store: conversations, bots, groups, schedules, skills,
+//! memory, and persisted settings.
 //!
-//! There is no agent behind this yet. The chats, bots and schedules are
-//! invented, and "work" is a timer, so that every state of the interface can be
-//! seen.
-//!
-//! A chat is a session of ordinary work with the agent; there can be any number.
-//! A bot is a lasting teammate with exactly one conversation, which never ends.
-//! A group is a conversation with several bots at once. How messaging works is
-//! in `messaging.rs`.
+//! When running inside Tauri with the backend connected, actions forward over
+//! IPC (`backend.rs`) and live backend events flow into `apply_backend_event`.
+//! When running standalone in a browser preview (`trunk serve`), sample data
+//! and local timers keep every state interactive.
 
 mod messaging;
 pub use messaging::GROUP_SIZE;
@@ -17,8 +14,15 @@ use std::time::Duration;
 use leptos::prelude::*;
 
 use super::models;
-use crate::components::{
-    LivePlan, Look, ModelChoice, PlanStep, Progress, State, Step, Submission, TextStream,
+use crate::{
+    backend::{
+        self, commands, AppSettings, BackendEvent, BootstrapState, BusySendMode, ConnectionCheck,
+        EntryKindDto, ReasoningEffort, UsageStats,
+    },
+    components::{
+        LivePlan, Look, Model, ModelChoice, PlanStep, Progress, State, Step, Submission,
+        TextStream, ThinkingStream,
+    },
 };
 
 /// A lasting teammate: a name, a job, one conversation, and what it is allowed
@@ -28,29 +32,35 @@ pub struct Bot {
     pub id: u32,
     pub name: RwSignal<String>,
     pub job: RwSignal<String>,
+    /// Extra behavioral or formatting instructions appended to this bot's prompt.
+    pub instructions: RwSignal<String>,
+    /// Optional workspace folder override. Empty inherits the default workspace.
+    pub workspace: RwSignal<String>,
     /// Its pixel mark and color.
     pub look: RwSignal<Look>,
     /// Its one conversation, in `Store::sessions`.
     pub session: u32,
     pub access: Access,
-    /// One switch for each skill, in the order of `Store::skills`.
+    /// One switch for each built-in skill, in the order of `Store::skills`.
     pub uses: Vec<RwSignal<bool>>,
 }
 
 /// Which model answers, and what may be done without asking.
 #[derive(Clone, Copy)]
 pub struct Access {
-    pub model: RwSignal<&'static str>,
+    pub model: RwSignal<String>,
     pub edit_freely: RwSignal<bool>,
     pub run_freely: RwSignal<bool>,
+    pub web_freely: RwSignal<bool>,
 }
 
 impl Access {
-    fn new(model: &'static str, edit_freely: bool, run_freely: bool) -> Self {
+    fn new(model: impl Into<String>, edit_freely: bool, run_freely: bool, web_freely: bool) -> Self {
         Self {
-            model: RwSignal::new(model),
+            model: RwSignal::new(model.into()),
             edit_freely: RwSignal::new(edit_freely),
             run_freely: RwSignal::new(run_freely),
+            web_freely: RwSignal::new(web_freely),
         }
     }
 }
@@ -62,7 +72,7 @@ pub enum Answer {
     Declined,
 }
 
-/// One thing that happens once a request is allowed.
+/// One preview action that happens once a sample request is allowed.
 #[derive(Clone, Copy)]
 pub struct Action {
     running: &'static str,
@@ -75,14 +85,19 @@ pub struct Action {
 /// The agent asking before it does something.
 #[derive(Clone)]
 pub struct Request {
-    pub question: &'static str,
+    /// Backend correlation ID for matching an answer to a pending tool call.
+    pub id: String,
+    pub question: String,
+    /// Optional exact shell command or target path being approved.
+    pub command: Option<String>,
     /// A change to files is allowed only where the change can be seen.
     pub edits: bool,
     pub runs: bool,
+    pub web: bool,
     pub answer: Option<Answer>,
     then: &'static [Action],
-    outcome: &'static str,
-    refused: &'static str,
+    outcome: String,
+    refused: String,
 }
 
 #[derive(Clone)]
@@ -92,6 +107,8 @@ pub enum Kind {
         files: Vec<String>,
     },
     Reply(String),
+    /// Collapsible model reasoning trace emitted during extended thinking.
+    Thinking(ThinkingStream),
     /// A chat reply streaming in from the model. Bots send instant replies instead.
     Streaming(TextStream),
     /// A live-updating step-by-step checklist generated for a non-simple chat task.
@@ -101,6 +118,12 @@ pub enum Kind {
         file: String,
         removed: Vec<String>,
         added: Vec<String>,
+        reverted: bool,
+    },
+    /// Inline pointer to a task-scoped subagent spawned by this run.
+    Subagent {
+        id: String,
+        role: String,
     },
     Ask(Request),
     /// Another bot passed this on.
@@ -109,8 +132,49 @@ pub enum Kind {
     },
     /// A schedule started here.
     Routine(String),
+    /// A quiet centred status line (e.g. steering or interrupt notice).
+    Note(String),
     /// The bot kept something: the fact, in `Store::facts`.
     Remembered(u32),
+}
+
+/// One message exchanged directly with a task-scoped subagent.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SubagentNote {
+    pub from_user: bool,
+    pub text: String,
+}
+
+/// An ephemeral worker spawned inside a chat or bot run (e.g. Codebase Researcher, Test Runner).
+#[derive(Clone, PartialEq, Eq)]
+pub struct Subagent {
+    pub id: String,
+    pub role: String,
+    pub prompt: String,
+    pub model: String,
+    pub state: State,
+    pub detail: String,
+    pub steps: Vec<Step>,
+    pub messages: Vec<SubagentNote>,
+    pub summary: Option<String>,
+}
+
+/// A message sent in a chat while the agent is still working.
+#[derive(Clone, PartialEq, Eq)]
+pub struct QueuedMessage {
+    pub id: u32,
+    pub text: String,
+    pub files: Vec<String>,
+    pub reply_to: Option<u32>,
+    pub mode: BusySendMode,
+}
+
+/// A lower-priority automated or scheduled task waiting behind direct user messages in a bot.
+#[derive(Clone, PartialEq, Eq)]
+pub struct BackgroundTask {
+    pub id: u32,
+    pub routine_id: Option<u32>,
+    pub label: String,
 }
 
 #[derive(Clone)]
@@ -120,7 +184,7 @@ pub struct Entry {
     pub revision: u32,
     pub kind: Kind,
     /// When a stretch of messaging began, where one begins here.
-    pub at: Option<&'static str>,
+    pub at: Option<String>,
     /// Whether a bot has taken in what you said.
     pub read: bool,
     /// The bot that said or did it, or that you said it to. None in a chat.
@@ -170,6 +234,7 @@ impl Entry {
 
     fn is_today(&self) -> bool {
         self.at
+            .as_deref()
             .is_some_and(|at| at == "Now" || at.starts_with("Today"))
     }
 }
@@ -190,9 +255,19 @@ pub struct Session {
     pub files: Vec<String>,
     pub entries: Vec<Entry>,
     pub plan: Vec<PlanStep>,
+    /// Ephemeral subagents spawned during this session.
+    pub subagents: Vec<Subagent>,
+    /// Follow-up or steering messages waiting while this chat is working.
+    pub queue: Vec<QueuedMessage>,
+    /// Lower-priority background/scheduled tasks waiting behind direct messages in a bot.
+    pub background_queue: Vec<BackgroundTask>,
+    /// Active scheduled task running in this bot, if any.
+    pub active_routine: Option<(u32, String)>,
     busy: bool,
     /// What went wrong, and what to do about it.
-    pub fault: Option<&'static str>,
+    pub fault: Option<String>,
+    /// Latest token & latency usage for this conversation.
+    pub usage: Option<UsageStats>,
     /// Counts runs, so that a stopped run cannot report back later.
     run: u32,
 }
@@ -236,18 +311,11 @@ impl Session {
 
     /// The folder the work is carried out in, without the path to it.
     pub fn place(&self) -> &str {
-        self.workspace.rsplit('/').next().unwrap_or_default()
-    }
-
-    /// What was first asked for.
-    pub fn brief(&self) -> (String, Vec<String>) {
-        self.entries
-            .iter()
-            .find_map(|entry| match &entry.kind {
-                Kind::Said { text, files } => Some((text.clone(), files.clone())),
-                _ => None,
-            })
-            .unwrap_or_default()
+        self.workspace
+            .rsplit(['/', '\\'])
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.workspace)
     }
 
     pub fn changes(&self) -> usize {
@@ -275,6 +343,7 @@ impl Session {
     pub fn has_work(&self) -> bool {
         !self.plan.is_empty()
             || !self.files.is_empty()
+            || !self.subagents.is_empty()
             || self.changes() > 0
             || self.request().is_some()
             || !self.outputs().is_empty()
@@ -295,7 +364,7 @@ impl Session {
         match self.state() {
             State::Waiting => self
                 .request()
-                .map(|(_, request)| request.question.to_string())
+                .map(|(_, request)| request.question)
                 .unwrap_or_default(),
             State::Working => newest()
                 .find_map(|kind| match kind {
@@ -310,7 +379,7 @@ impl Session {
                     _ => None,
                 })
                 .unwrap_or_else(|| "Working on it".into()),
-            State::Fault => self.fault.unwrap_or_default().to_string(),
+            State::Fault => self.fault.clone().unwrap_or_default(),
             State::Idle => said(),
         }
     }
@@ -322,12 +391,19 @@ pub struct Routine {
     pub id: u32,
     pub bot: u32,
     pub name: String,
+    /// Human-readable cadence summary (e.g. "Every day at 8:00").
     pub when: String,
+    /// Standard 5-field cron expression for the backend scheduler.
+    pub cron: String,
     pub about: String,
     pub next: String,
     pub on: RwSignal<bool>,
     /// The conversation its last run is reported in, once it has run.
     pub ran_in: Option<u32>,
+    /// Timestamp or summary of the last completed run.
+    pub last_run: Option<String>,
+    /// Error from the last failed run, if any.
+    pub last_error: Option<String>,
 }
 
 #[derive(Clone)]
@@ -344,16 +420,34 @@ pub struct Fact {
 #[derive(Clone)]
 pub struct Work {
     pub bot: u32,
-    pub day: &'static str,
-    pub at: &'static str,
+    pub day: String,
+    pub at: String,
     pub what: String,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Skill {
-    pub name: &'static str,
-    pub about: &'static str,
+    #[allow(dead_code)]
+    pub id: String,
+    pub name: String,
+    pub about: String,
     pub on: RwSignal<bool>,
+}
+
+/// Connection test status for a provider, local server, or MCP server.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CheckStatus {
+    pub key: String,
+    pub state: State,
+    pub message: String,
+}
+
+/// A transient status or error notification displayed over the shell.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Toast {
+    pub id: u32,
+    pub message: String,
+    pub fault: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -365,18 +459,30 @@ pub struct Store {
     pub facts: RwSignal<Vec<Fact>>,
     /// Every bot's work log, newest first.
     pub log: RwSignal<Vec<Work>>,
-    pub skills: StoredValue<Vec<Skill>>,
+    pub skills: RwSignal<Vec<Skill>>,
+    /// Complete persisted application settings.
+    pub settings: RwSignal<AppSettings>,
+    /// Live connection test states keyed by provider ID, "local", or "mcp:<id>".
+    pub checks: RwSignal<Vec<CheckStatus>>,
+    /// Models discovered at runtime from the local model server.
+    pub discovered_local_models: RwSignal<Vec<String>>,
+    /// Whether the desktop Tauri shell is attached.
+    pub backend_connected: RwSignal<bool>,
+    /// Whether the real Rust agent backend answered `bootstrap` and owns live runs.
+    pub backend_ready: RwSignal<bool>,
+    /// Transient global notifications (IPC errors, confirmations).
+    pub toasts: RwSignal<Vec<Toast>>,
     /// What chats use, and what a new bot starts with.
     pub chat_access: Access,
     /// The models kept to hand, in the order they were kept.
-    pub favorites: RwSignal<Vec<&'static str>>,
+    pub favorites: RwSignal<Vec<String>>,
     /// The bot that is the main point of contact, if one is.
     pub primary: RwSignal<Option<u32>>,
-    /// Where the local model server listens.
-    pub server: RwSignal<String>,
     pub current_chat: RwSignal<u32>,
     pub current_bot: RwSignal<u32>,
     pub current_group: RwSignal<u32>,
+    /// Pre-selected bot when jumping from Bot Details to Schedules -> New schedule.
+    pub schedule_draft_bot: RwSignal<Option<u32>>,
     /// Signals made later belong to the app, not to whatever screen asked.
     owner: StoredValue<Owner>,
     ids: StoredValue<u32>,
@@ -395,57 +501,180 @@ const WATCH_SESSION: u32 = 14;
 /// A sample group of bots.
 const RELEASE_GROUP: u32 = 15;
 
-/// Where new work is carried out.
-pub const WORKSPACE: &str = "~/projects/lantern";
-
 const UNREACHED: &str =
     "Nothing answered at localhost:11434. Check that your model server is running.";
 
 impl Store {
     pub fn new() -> Self {
-        let skill = |name, about, on| Skill {
-            name,
-            about,
+        let initial_settings = backend::load_local_settings();
+        let default_workspace = initial_settings.default_workspace.clone();
+        let chat_access = Access::new(
+            initial_settings.default_model.clone(),
+            initial_settings.permissions.edit_freely,
+            initial_settings.permissions.run_freely,
+            initial_settings.permissions.web_freely,
+        );
+        let favorites = RwSignal::new(initial_settings.favorites.clone());
+        let settings = RwSignal::new(initial_settings);
+
+        let skill = |id: &str, name: &str, about: &str, on| Skill {
+            id: id.into(),
+            name: name.into(),
+            about: about.into(),
             on: RwSignal::new(on),
         };
         let store = Self {
             bots: RwSignal::new(Vec::new()),
-            sessions: RwSignal::new(sample_sessions()),
+            sessions: RwSignal::new(sample_sessions(&default_workspace)),
             routines: RwSignal::new(Vec::new()),
             facts: RwSignal::new(sample_facts()),
             log: RwSignal::new(sample_log()),
-            skills: StoredValue::new(vec![
+            skills: RwSignal::new(vec![
                 skill(
+                    "files",
                     "Files",
                     "Read, search and edit files in the workspace.",
                     true,
                 ),
-                skill("Terminal", "Run commands and read what they print.", true),
                 skill(
+                    "terminal",
+                    "Terminal",
+                    "Run commands and read what they print.",
+                    true,
+                ),
+                skill(
+                    "web_search",
                     "Web search",
                     "Look things up and cite where they came from.",
                     true,
                 ),
-                skill("Browser", "Open pages and fill in forms.", false),
-                skill("Messages", "Send you updates in a chat app.", false),
-                skill("Schedules", "Start work at times you set.", true),
+                skill("browser", "Browser", "Open pages and fill in forms.", false),
+                skill(
+                    "messages",
+                    "Messages",
+                    "Send you updates in a chat app.",
+                    false,
+                ),
+                skill(
+                    "schedules",
+                    "Schedules",
+                    "Start work at times you set.",
+                    true,
+                ),
             ]),
-            chat_access: Access::new(models::QWEN, false, false),
-            favorites: RwSignal::new(vec![models::QWEN, models::SONNET]),
+            settings,
+            checks: RwSignal::new(Vec::new()),
+            discovered_local_models: RwSignal::new(Vec::new()),
+            backend_connected: RwSignal::new(backend::is_tauri()),
+            backend_ready: RwSignal::new(false),
+            toasts: RwSignal::new(Vec::new()),
+            chat_access,
+            favorites,
             primary: RwSignal::new(Some(CHIEF)),
-            server: RwSignal::new("localhost:11434".into()),
             current_chat: RwSignal::new(1),
             current_bot: RwSignal::new(CHIEF),
             current_group: RwSignal::new(RELEASE_GROUP),
+            schedule_draft_bot: RwSignal::new(None),
             owner: StoredValue::new(Owner::current().expect("a store is made inside the app")),
             ids: StoredValue::new(1000),
         };
+
+        // Persist settings whenever they change
+        Effect::new(move |_| {
+            let snapshot = settings.get();
+            backend::save_local_settings(&snapshot);
+        });
+
+        // Keep chat_access & favorites synchronized into persisted settings
+        Effect::new(move |_| {
+            let model = chat_access.model.get();
+            let edit = chat_access.edit_freely.get();
+            let run = chat_access.run_freely.get();
+            let web = chat_access.web_freely.get();
+            let favs = favorites.get();
+            settings.update(|s| {
+                let mut changed = false;
+                if s.default_model != model {
+                    s.default_model = model;
+                    changed = true;
+                }
+                if s.permissions.edit_freely != edit {
+                    s.permissions.edit_freely = edit;
+                    changed = true;
+                }
+                if s.permissions.run_freely != run {
+                    s.permissions.run_freely = run;
+                    changed = true;
+                }
+                if s.permissions.web_freely != web {
+                    s.permissions.web_freely = web;
+                    changed = true;
+                }
+                if s.favorites != favs {
+                    s.favorites = favs;
+                    changed = true;
+                }
+                if !changed {
+                    // Nothing changed; avoid redundant effect notification if identical
+                }
+            });
+        });
+
+            // Sync primary bot changes to backend
+            let store_for_primary = store;
+            Effect::new(move |prev: Option<Option<u32>>| {
+                let now = store_for_primary.primary.get();
+                if prev.is_some() && prev != Some(now) {
+                    store_for_primary.dispatch(
+                        commands::SET_PRIMARY_BOT,
+                        serde_json::json!({ "bot_id": now }),
+                    );
+                }
+                now
+            });
+
+            // Sync built-in skill toggles to backend
+            for skill in store.skills.get_untracked() {
+                store.watch_skill(skill.id, skill.on);
+            }
+
+        // Subscribe to real Tauri backend events and hydrate saved state when running in desktop shell
+        if backend::is_tauri() {
+            let store_for_events = store;
+            backend::listen(commands::BACKEND_EVENT_CHANNEL, move |event| {
+                store_for_events.apply_backend_event(event);
+            });
+            let store_for_boot = store;
+            wasm_bindgen_futures::spawn_local(async move {
+                match backend::invoke::<_, BootstrapState>(
+                    commands::BOOTSTRAP,
+                    &serde_json::json!({}),
+                )
+                .await
+                {
+                    Ok(state) => store_for_boot.hydrate(state),
+                    Err(_) => {
+                        // Fall back to loading settings alone while backend bootstrap is not yet built
+                        if let Ok(loaded) = backend::invoke::<_, AppSettings>(
+                            commands::LOAD_SETTINGS,
+                            &serde_json::json!({}),
+                        )
+                        .await
+                        {
+                            store_for_boot.apply_settings(loaded);
+                        }
+                    }
+                }
+            });
+        }
+
         let team = vec![
             store.make_bot(
                 CHIEF,
                 CHIEF_SESSION,
                 "Chief",
                 "Your main point of contact. Keeps track of everything, and hands work to the bot best placed to do it.",
+                "",
                 models::SONNET,
                 &[0, 1, 2, 5],
             ),
@@ -453,7 +682,8 @@ impl Store {
                 ENGINEER,
                 ENGINEER_SESSION,
                 "Engineer",
-                "Looks after the code in ~/projects/lantern and keeps its tests honest.",
+                "Looks after the code in your workspace and keeps its tests honest.",
+                &default_workspace,
                 models::ASTRA,
                 &[0, 1],
             ),
@@ -462,6 +692,7 @@ impl Store {
                 ARCHIVIST_SESSION,
                 "Archivist",
                 "Reads, files and indexes your notes and documents.",
+                "~/notes",
                 models::NEON,
                 &[0],
             ),
@@ -470,6 +701,7 @@ impl Store {
                 WATCH_SESSION,
                 "Watch",
                 "Keeps an eye on dependencies and nightly checks, and reports what changed.",
+                "",
                 models::QWEN,
                 &[1, 2, 5],
             ),
@@ -489,75 +721,107 @@ impl Store {
                 1,
                 CHIEF,
                 ["Morning summary", "Every day at 8:00", "tomorrow 8:00"],
+                "0 8 * * *",
                 "Sum up what changed in your projects overnight.",
                 true,
                 Some(CHIEF_SESSION),
+                Some("Today 8:00"),
+                None,
             ),
             store.make_routine(
                 2,
                 WATCH,
                 ["Dependency check", "Mondays at 9:00", "Monday 9:00"],
+                "0 9 * * 1",
                 "Look for newer versions and say which are safe to take.",
                 false,
+                None,
+                None,
                 None,
             ),
             store.make_routine(
                 3,
                 WATCH,
                 ["Nightly report", "Every day at 23:00", "tonight 23:00"],
+                "0 23 * * *",
                 "Report dependency updates and failing checks.",
                 true,
                 Some(WATCH_SESSION),
+                Some("Yesterday 23:00"),
+                Some("Didn’t run last night: the model server did not answer."),
             ),
         ]);
         store
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn make_bot(
         &self,
         id: u32,
         session: u32,
         name: &str,
         job: &str,
-        model: &'static str,
+        workspace: &str,
+        model: &str,
         uses: &[usize],
     ) -> Bot {
-        let count = self.skills.with_value(Vec::len);
-        let (edit, run) = untrack(|| {
+        let count = self.skills.with_untracked(Vec::len);
+        let (edit, run, web) = untrack(|| {
             let chat = self.chat_access;
-            (chat.edit_freely.get(), chat.run_freely.get())
+            (
+                chat.edit_freely.get(),
+                chat.run_freely.get(),
+                chat.web_freely.get(),
+            )
         });
-        self.owner.get_value().with(|| Bot {
-            id,
-            name: RwSignal::new(name.into()),
-            job: RwSignal::new(job.into()),
-            look: RwSignal::new(Look::suggested(name)),
-            session,
-            access: Access::new(model, edit, run),
-            uses: (0..count)
-                .map(|i| RwSignal::new(uses.contains(&i)))
-                .collect(),
+        self.owner.get_value().with(|| {
+            let bot = Bot {
+                id,
+                name: RwSignal::new(name.into()),
+                job: RwSignal::new(job.into()),
+                instructions: RwSignal::new(String::new()),
+                workspace: RwSignal::new(workspace.into()),
+                look: RwSignal::new(Look::suggested(name)),
+                session,
+                access: Access::new(model, edit, run, web),
+                uses: (0..count)
+                    .map(|i| RwSignal::new(uses.contains(&i)))
+                    .collect(),
+            };
+            self.watch_bot(&bot);
+            bot
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn make_routine(
         &self,
         id: u32,
         bot: u32,
         [name, when, next]: [&str; 3],
+        cron: &str,
         about: &str,
         on: bool,
         ran_in: Option<u32>,
+        last_run: Option<&str>,
+        last_error: Option<&str>,
     ) -> Routine {
-        self.owner.get_value().with(|| Routine {
-            id,
-            bot,
-            name: name.into(),
-            when: when.into(),
-            about: about.into(),
-            next: next.into(),
-            on: RwSignal::new(on),
-            ran_in,
+        self.owner.get_value().with(|| {
+            let on = RwSignal::new(on);
+            self.watch_routine(id, on);
+            Routine {
+                id,
+                bot,
+                name: name.into(),
+                when: when.into(),
+                cron: cron.into(),
+                about: about.into(),
+                next: next.into(),
+                on,
+                ran_in,
+                last_run: last_run.map(str::to_string),
+                last_error: last_error.map(str::to_string),
+            }
         })
     }
 
@@ -566,11 +830,658 @@ impl Store {
         self.ids.get_value()
     }
 
+    /// Shows a transient notification toast that auto-dismisses after a few seconds.
+    pub fn toast(&self, message: impl Into<String>, fault: bool) {
+        let id = self.next_id();
+        let message = message.into();
+        if message.trim().is_empty() {
+            return;
+        }
+        self.toasts.update(|all| {
+            all.push(Toast { id, message, fault });
+            if all.len() > 4 {
+                all.remove(0);
+            }
+        });
+        let store = *self;
+        set_timeout(
+            move || store.dismiss_toast(id),
+            Duration::from_millis(if fault { 6000 } else { 3200 }),
+        );
+    }
+
+    pub fn dismiss_toast(&self, id: u32) {
+        self.toasts.update(|all| all.retain(|t| t.id != id));
+    }
+
+    /// Fires a typed Tauri command once the real backend has hydrated.
+    pub(super) fn dispatch(&self, command: &'static str, payload: serde_json::Value) {
+        if !self.backend_ready.get_untracked() {
+            return;
+        }
+        let store = *self;
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Err(err) = backend::invoke::<_, serde_json::Value>(command, &payload).await {
+                store.toast(format!("{command}: {err}"), true);
+            }
+        });
+    }
+
+    /// Watches a bot's editable signals and syncs edits to the backend.
+    fn watch_bot(&self, bot: &Bot) {
+        let store = *self;
+        let id = bot.id;
+        let name = bot.name;
+        let job = bot.job;
+        let instructions = bot.instructions;
+        let workspace = bot.workspace;
+        let look = bot.look;
+        let access = bot.access;
+        let uses = bot.uses.clone();
+        Effect::new(move |prev: Option<()>| {
+            let payload = serde_json::json!({
+                "id": id,
+                "name": name.get(),
+                "job": job.get(),
+                "instructions": instructions.get(),
+                "workspace": workspace.get(),
+                "color": look.get().hex(),
+                "model": access.model.get(),
+                "edit_freely": access.edit_freely.get(),
+                "run_freely": access.run_freely.get(),
+                "web_freely": access.web_freely.get(),
+                "skill_enabled": uses.iter().map(|s| s.get()).collect::<Vec<_>>(),
+            });
+            if prev.is_some() {
+                store.dispatch(commands::UPDATE_BOT, payload);
+            }
+        });
+    }
+
+    pub(super) fn watch_group(&self, id: u32, group: Group) {
+        let store = *self;
+        Effect::new(move |prev: Option<()>| {
+            let payload = serde_json::json!({
+                "id": id,
+                "name": group.name.get(),
+                "members": group.members.get(),
+            });
+            if prev.is_some() {
+                store.dispatch(commands::UPDATE_GROUP, payload);
+            }
+        });
+    }
+
+    fn watch_routine(&self, id: u32, on: RwSignal<bool>) {
+        let store = *self;
+        Effect::new(move |prev: Option<bool>| {
+            let now = on.get();
+            if prev.is_some() && prev != Some(now) {
+                store.dispatch(
+                    commands::TOGGLE_SCHEDULE,
+                    serde_json::json!({ "id": id, "on": now }),
+                );
+            }
+            now
+        });
+    }
+
+    fn watch_skill(&self, id: String, on: RwSignal<bool>) {
+        let store = *self;
+        Effect::new(move |prev: Option<bool>| {
+            let now = on.get();
+            if prev.is_some() && prev != Some(now) {
+                store.dispatch(
+                    commands::TOGGLE_SKILL,
+                    serde_json::json!({ "id": id, "on": now }),
+                );
+            }
+            now
+        });
+    }
+
+    /// Opens a workspace file in the OS editor when running inside Tauri.
+    pub fn open_file(&self, workspace: String, file: String) {
+        if !backend::is_tauri() {
+            return;
+        }
+        wasm_bindgen_futures::spawn_local(async move {
+            let _ = backend::invoke::<_, serde_json::Value>(
+                commands::OPEN_FILE,
+                &serde_json::json!({ "workspace": workspace, "file": file }),
+            )
+            .await;
+        });
+    }
+
+    /// Replaces local preview data with live state loaded from the Rust backend.
+    pub fn hydrate(&self, state: BootstrapState) {
+        let owner = self.owner.get_value();
+        self.apply_settings(state.settings);
+        let skills: Vec<Skill> = owner.with(|| {
+            state
+                .skills
+                .into_iter()
+                .map(|sk| {
+                    let on = RwSignal::new(sk.on);
+                    self.watch_skill(sk.id.clone(), on);
+                    Skill {
+                        id: sk.id,
+                        name: sk.name,
+                        about: sk.about,
+                        on,
+                    }
+                })
+                .collect()
+        });
+        if !skills.is_empty() {
+            self.skills.set(skills);
+        }
+        let bots: Vec<Bot> = owner.with(|| {
+            state
+                .bots
+                .into_iter()
+                .map(|b| {
+                    let mut look = Look::suggested(&b.name);
+                    if let Some(hex) = b.color.as_deref() {
+                        if let Some(colored) = look.colored(hex) {
+                            look = colored;
+                        }
+                    }
+                    let bot = Bot {
+                        id: b.id,
+                        name: RwSignal::new(b.name),
+                        job: RwSignal::new(b.job),
+                        instructions: RwSignal::new(b.instructions),
+                        workspace: RwSignal::new(b.workspace),
+                        look: RwSignal::new(look),
+                        session: b.session,
+                        access: Access::new(b.model, b.edit_freely, b.run_freely, b.web_freely),
+                        uses: b.skill_enabled.into_iter().map(RwSignal::new).collect(),
+                    };
+                    self.watch_bot(&bot);
+                    bot
+                })
+                .collect()
+        });
+        let sessions: Vec<Session> = owner.with(|| {
+            state
+                .sessions
+                .into_iter()
+                .map(|s| {
+                    let group = (!s.group_members.is_empty()).then(|| {
+                        let g = Group {
+                            name: RwSignal::new(s.group_name.unwrap_or_default()),
+                            members: RwSignal::new(s.group_members),
+                        };
+                        self.watch_group(s.id, g);
+                        g
+                    });
+                    let entries = s
+                        .entries
+                        .into_iter()
+                        .map(|e| {
+                            let kind = match e.body {
+                                EntryKindDto::Said { text, files } => Kind::Said { text, files },
+                                EntryKindDto::Reply { text } => Kind::Reply(text),
+                                EntryKindDto::Thinking { text, elapsed_ms } => {
+                                    let block = ThinkingStream::new();
+                                    block.push(text);
+                                    block.finish(elapsed_ms);
+                                    Kind::Thinking(block)
+                                }
+                                EntryKindDto::Steps { steps } => Kind::Steps(
+                                    steps
+                                        .into_iter()
+                                        .map(|st| Step {
+                                            title: st.title,
+                                            detail: st.detail,
+                                            state: match st.state.as_str() {
+                                                "working" => State::Working,
+                                                "waiting" => State::Waiting,
+                                                "fault" => State::Fault,
+                                                _ => State::Idle,
+                                            },
+                                            input: st.input,
+                                            output: st.output,
+                                        })
+                                        .collect(),
+                                ),
+                                EntryKindDto::Change {
+                                    file,
+                                    removed,
+                                    added,
+                                    reverted,
+                                } => Kind::Change {
+                                    file,
+                                    removed,
+                                    added,
+                                    reverted,
+                                },
+                                EntryKindDto::Subagent { subagent_id, role } => Kind::Subagent {
+                                    id: subagent_id,
+                                    role,
+                                },
+                                EntryKindDto::Ask {
+                                    request_id,
+                                    question,
+                                    command,
+                                    edits,
+                                    runs,
+                                    web,
+                                    answer,
+                                } => Kind::Ask(Request {
+                                    id: request_id,
+                                    question,
+                                    command,
+                                    edits,
+                                    runs,
+                                    web,
+                                    answer: answer.as_deref().and_then(|a| match a {
+                                        "allow_once" => Some(Answer::Allowed),
+                                        "always_allow" => Some(Answer::Always),
+                                        "decline" => Some(Answer::Declined),
+                                        _ => None,
+                                    }),
+                                    then: &[],
+                                    outcome: String::new(),
+                                    refused: String::new(),
+                                }),
+                                EntryKindDto::Handoff { from } => Kind::Handoff { from },
+                                EntryKindDto::Routine { name } => Kind::Routine(name),
+                                EntryKindDto::Note { text } => Kind::Note(text),
+                                EntryKindDto::Remembered { fact_id } => Kind::Remembered(fact_id),
+                            };
+                            Entry {
+                                id: e.id,
+                                revision: 0,
+                                kind,
+                                at: e.at,
+                                read: e.read,
+                                from: e.from,
+                                reactions: e
+                                    .reactions
+                                    .into_iter()
+                                    .map(|r| Pinned {
+                                        emoji: r.emoji,
+                                        by: r.by,
+                                    })
+                                    .collect(),
+                                reply_to: e.reply_to,
+                                edited: e.edited,
+                            }
+                        })
+                        .collect();
+                    let plan = s
+                        .plan
+                        .into_iter()
+                        .map(|p| PlanStep {
+                            title: p.title,
+                            progress: match p.state.as_str() {
+                                "done" => Progress::Done,
+                                "now" => Progress::Now,
+                                _ => Progress::Next,
+                            },
+                        })
+                        .collect();
+                    let subagents = s
+                        .subagents
+                        .into_iter()
+                        .map(|sa| Subagent {
+                            id: sa.id,
+                            role: sa.role,
+                            prompt: sa.prompt,
+                            model: sa.model,
+                            state: parse_state(&sa.state),
+                            detail: sa.detail,
+                            steps: sa
+                                .steps
+                                .into_iter()
+                                .map(|st| Step {
+                                    title: st.title,
+                                    detail: st.detail,
+                                    state: parse_state(&st.state),
+                                    input: st.input,
+                                    output: st.output,
+                                })
+                                .collect(),
+                            messages: sa
+                                .messages
+                                .into_iter()
+                                .map(|m| SubagentNote {
+                                    from_user: m.from_user,
+                                    text: m.text,
+                                })
+                                .collect(),
+                            summary: sa.summary,
+                        })
+                        .collect();
+                    Session {
+                        id: s.id,
+                        bot: s.bot,
+                        group,
+                        typing: None,
+                        title: s.title,
+                        workspace: s.workspace,
+                        when: s.when,
+                        files: s.files,
+                        entries,
+                        plan,
+                        subagents,
+                        queue: Vec::new(),
+                        background_queue: Vec::new(),
+                        active_routine: None,
+                        busy: false,
+                        fault: s.fault,
+                        usage: s.usage,
+                        run: 0,
+                    }
+                })
+                .collect()
+        });
+        let routines: Vec<Routine> = owner.with(|| {
+            state
+                .routines
+                .into_iter()
+                .map(|r| {
+                    let on = RwSignal::new(r.on);
+                    self.watch_routine(r.id, on);
+                    Routine {
+                        id: r.id,
+                        bot: r.bot,
+                        name: r.name,
+                        when: r.when,
+                        cron: r.cron,
+                        about: r.about,
+                        next: r.next,
+                        on,
+                        ran_in: r.ran_in,
+                        last_run: r.last_run,
+                        last_error: r.last_error,
+                    }
+                })
+                .collect()
+        });
+        let facts: Vec<Fact> = state
+            .facts
+            .into_iter()
+            .map(|f| Fact {
+                id: f.id,
+                text: f.text,
+                source: f.source,
+                bot: f.bot,
+            })
+            .collect();
+        let log: Vec<Work> = state
+            .log
+            .into_iter()
+            .map(|w| Work {
+                bot: w.bot,
+                day: w.day,
+                at: w.at,
+                what: w.what,
+            })
+            .collect();
+
+        self.bots.set(bots);
+        self.sessions.set(sessions);
+        self.routines.set(routines);
+        self.facts.set(facts);
+        self.log.set(log);
+        self.primary.set(state.primary_bot);
+        self.backend_ready.set(true);
+    }
+
+    // ---------- Settings & Models ----------
+
+    pub fn default_workspace(&self) -> String {
+        self.settings.with(|s| s.default_workspace.clone())
+    }
+
+    pub fn send_on_enter(&self) -> Signal<bool> {
+        let settings = self.settings;
+        Signal::derive(move || settings.with(|s| s.send_on_enter))
+    }
+
+    pub fn busy_chat_mode(&self) -> Signal<BusySendMode> {
+        let settings = self.settings;
+        Signal::derive(move || settings.with(|s| s.busy_chat_mode))
+    }
+
+    pub fn all_models(&self) -> Signal<Vec<Model>> {
+        let discovered = self.discovered_local_models;
+        let settings = self.settings;
+        Signal::derive(move || {
+            let local = discovered.get();
+            let custom = settings.with(|s| s.custom_models.clone());
+            models::catalog(&local, &custom)
+        })
+    }
+
+    pub fn model_name(&self, id: &str) -> String {
+        let local = self.discovered_local_models.get();
+        let custom = self.settings.with(|s| s.custom_models.clone());
+        let catalog = models::catalog(&local, &custom);
+        models::name_in(&catalog, id)
+    }
+
+    pub fn is_local_model(&self, id: &str) -> bool {
+        let local = self.discovered_local_models.get();
+        let custom = self.settings.with(|s| s.custom_models.clone());
+        let catalog = models::catalog(&local, &custom);
+        models::is_local_in(&catalog, id)
+    }
+
+    /// If `model_id` uses a cloud provider whose API key is missing or disabled,
+    /// returns that provider's display name so the UI can guide the user to Settings.
+    pub fn missing_provider_for(&self, model_id: &str) -> Option<String> {
+        let local = self.discovered_local_models.get();
+        let (custom, providers) = self
+            .settings
+            .with(|s| (s.custom_models.clone(), s.providers.clone()));
+        let catalog = models::catalog(&local, &custom);
+        let provider_id = models::provider_id_for(&catalog, model_id)?;
+        let provider = providers.iter().find(|p| p.id == provider_id)?;
+        (!provider.is_configured()).then(|| provider.name.clone())
+    }
+
+    pub fn apply_settings(&self, next: AppSettings) {
+        self.chat_access.model.set(next.default_model.clone());
+        self.chat_access
+            .edit_freely
+            .set(next.permissions.edit_freely);
+        self.chat_access
+            .run_freely
+            .set(next.permissions.run_freely);
+        self.chat_access
+            .web_freely
+            .set(next.permissions.web_freely);
+        self.favorites.set(next.favorites.clone());
+        self.settings.set(next);
+    }
+
+    pub fn reset_settings(&self) {
+        self.apply_settings(AppSettings::default());
+        self.checks.set(Vec::new());
+    }
+
+    pub fn check_status(&self, key: &str) -> Option<CheckStatus> {
+        self.checks
+            .with(|all| all.iter().find(|c| c.key == key).cloned())
+    }
+
+    fn set_check(&self, key: &str, state: State, message: impl Into<String>) {
+        let key = key.to_string();
+        let message = message.into();
+        self.checks.update(|all| {
+            if let Some(existing) = all.iter_mut().find(|c| c.key == key) {
+                existing.state = state;
+                existing.message = message;
+            } else {
+                all.push(CheckStatus {
+                    key,
+                    state,
+                    message,
+                });
+            }
+        });
+    }
+
+    /// Tests connectivity to a configured cloud provider.
+    pub fn test_provider(&self, provider_id: String) {
+        let provider = self.settings.with_untracked(|s| {
+            s.providers
+                .iter()
+                .find(|p| p.id == provider_id)
+                .cloned()
+        });
+        let Some(provider) = provider else { return };
+        if provider.api_key.trim().is_empty() {
+            self.set_check(&provider_id, State::Fault, "Enter an API key first");
+            return;
+        }
+        let store = *self;
+        self.set_check(&provider_id, State::Working, "Testing connection…");
+        if backend::is_tauri() {
+            wasm_bindgen_futures::spawn_local(async move {
+                match backend::invoke::<_, ConnectionCheck>(
+                    commands::TEST_PROVIDER,
+                    &serde_json::json!({ "provider": provider }),
+                )
+                .await
+                {
+                    Ok(res) if res.ok => {
+                        let detail = res
+                            .latency_ms
+                            .map(|ms| format!("{} · {ms} ms", res.message))
+                            .unwrap_or(res.message);
+                        store.set_check(&provider_id, State::Idle, detail);
+                    }
+                    Ok(res) => store.set_check(&provider_id, State::Fault, res.message),
+                    Err(err) => store.set_check(&provider_id, State::Fault, err),
+                }
+            });
+        } else {
+            set_timeout(
+                move || {
+                    store.set_check(
+                        &provider_id,
+                        State::Idle,
+                        "Key saved · ready for backend check",
+                    );
+                },
+                Duration::from_millis(450),
+            );
+        }
+    }
+
+    /// Tests connectivity to the local model server and discovers available models.
+    pub fn test_local_server(&self) {
+        let local_cfg = self.settings.with_untracked(|s| s.local_server.clone());
+        if local_cfg.base_url.trim().is_empty() {
+            self.set_check("local", State::Fault, "Enter a server address first");
+            return;
+        }
+        let store = *self;
+        self.set_check("local", State::Working, "Checking server…");
+        if backend::is_tauri() {
+            wasm_bindgen_futures::spawn_local(async move {
+                match backend::invoke::<_, ConnectionCheck>(
+                    commands::DISCOVER_LOCAL_MODELS,
+                    &serde_json::json!({ "config": local_cfg }),
+                )
+                .await
+                {
+                    Ok(res) if res.ok => {
+                        let count = res.models.len();
+                        store.discovered_local_models.set(res.models);
+                        let msg = if count > 0 {
+                            format!("Connected · {count} models available")
+                        } else {
+                            res.message
+                        };
+                        store.set_check("local", State::Idle, msg);
+                        store.edit(WATCH_SESSION, |s| s.fault = None);
+                    }
+                    Ok(res) => store.set_check("local", State::Fault, res.message),
+                    Err(err) => store.set_check("local", State::Fault, err),
+                }
+            });
+        } else {
+            set_timeout(
+                move || {
+                    store.set_check(
+                        "local",
+                        State::Idle,
+                        "Address saved · will probe when desktop backend runs",
+                    );
+                },
+                Duration::from_millis(450),
+            );
+        }
+    }
+
+    /// Tests an MCP server configuration.
+    pub fn test_mcp_server(&self, server_id: String) {
+        let key = format!("mcp:{server_id}");
+        let server = self.settings.with_untracked(|s| {
+            s.mcp_servers
+                .iter()
+                .find(|m| m.id == server_id)
+                .cloned()
+        });
+        let Some(server) = server else { return };
+        let store = *self;
+        self.set_check(&key, State::Working, "Connecting…");
+        if backend::is_tauri() {
+            wasm_bindgen_futures::spawn_local(async move {
+                match backend::invoke::<_, ConnectionCheck>(
+                    commands::TEST_MCP_SERVER,
+                    &serde_json::json!({ "server": server }),
+                )
+                .await
+                {
+                    Ok(res) if res.ok => store.set_check(&key, State::Idle, res.message),
+                    Ok(res) => store.set_check(&key, State::Fault, res.message),
+                    Err(err) => store.set_check(&key, State::Fault, err),
+                }
+            });
+        } else {
+            set_timeout(
+                move || {
+                    store.set_check(&key, State::Idle, "Saved · ready for desktop backend");
+                },
+                Duration::from_millis(450),
+            );
+        }
+    }
+
+    /// Opens the OS folder picker through Tauri if available, writing the chosen path into `target`.
+    pub fn pick_folder_into(&self, target: Callback<String>) {
+        if !backend::is_tauri() {
+            return;
+        }
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Ok(Some(path)) =
+                backend::invoke::<_, Option<String>>(commands::PICK_FOLDER, &serde_json::json!({}))
+                    .await
+            {
+                if !path.trim().is_empty() {
+                    target.run(path);
+                }
+            }
+        });
+    }
+
     // ---------- Reading ----------
 
     pub fn read<T: Default>(&self, id: u32, f: impl FnOnce(&Session) -> T) -> T {
         self.sessions
             .with(|all| all.iter().find(|s| s.id == id).map(f).unwrap_or_default())
+    }
+
+    pub fn session_exists(&self, id: u32) -> bool {
+        self.sessions.with(|all| all.iter().any(|s| s.id == id))
     }
 
     pub fn bot(&self, id: u32) -> Option<Bot> {
@@ -634,15 +1545,15 @@ impl Store {
     }
 
     /// The display name of a bot's own model.
-    pub fn bot_model_name(&self, id: u32) -> &'static str {
+    pub fn bot_model_name(&self, id: u32) -> String {
         let model = self.access(Some(id)).model.get();
-        models::name(model)
+        self.model_name(&model)
     }
 
     /// The model a bot uses, or that chats do, and what else it could be.
     pub fn model_choice(&self, bot: Option<u32>) -> ModelChoice {
         ModelChoice {
-            models: &models::MODELS,
+            models: self.all_models(),
             chosen: self.access(bot).model,
             favorites: self.favorites,
         }
@@ -670,37 +1581,66 @@ impl Store {
     }
 
     pub fn routine_failed(&self, routine: &Routine) -> bool {
-        routine
-            .ran_in
-            // Only the nightly report has failed in this mockup
-            .filter(|&session| session == WATCH_SESSION && routine.name == "Nightly report")
-            .is_some_and(|session| self.read(session, |s| s.state() == State::Fault))
+        routine.last_error.is_some()
+            || routine
+                .ran_in
+                .is_some_and(|session| self.read(session, |s| s.state() == State::Fault))
     }
 
-    /// Whether the last attempt to reach the model server failed.
+    /// Whether the last attempt to reach the local model server failed.
     pub fn server_unreached(&self) -> bool {
+        if let Some(check) = self.check_status("local") {
+            return check.state == State::Fault;
+        }
         self.read(WATCH_SESSION, |s| s.fault.is_some())
     }
 
     // ---------- Bots ----------
 
-    pub fn create_bot(&self, name: String, job: String, look: Look, model: &'static str) -> u32 {
+    pub fn create_bot(
+        &self,
+        name: String,
+        job: String,
+        instructions: String,
+        workspace: String,
+        look: Look,
+        model: String,
+    ) -> u32 {
         let id = self.next_id();
         let session = self.next_id();
-        let bot = self.make_bot(id, session, &name, &job, model, &[0, 1]);
+        let ws = if workspace.trim().is_empty() {
+            self.default_workspace()
+        } else {
+            workspace.trim().to_string()
+        };
+        let bot = self.make_bot(id, session, &name, &job, workspace.trim(), &model, &[0, 1]);
+        bot.instructions.set(instructions.clone());
         bot.look.set(look);
         self.sessions
-            .update(|all| all.push(blank(session, Some(id))));
+            .update(|all| all.push(blank(session, Some(id), &ws)));
         self.bots.update(|all| all.push(bot));
         if self.primary.get_untracked().is_none() {
             self.primary.set(Some(id));
         }
+        self.dispatch(
+            commands::CREATE_BOT,
+            serde_json::json!({
+                "id": id,
+                "session": session,
+                "name": name,
+                "job": job,
+                "instructions": instructions,
+                "workspace": workspace,
+                "model": model,
+            }),
+        );
         id
     }
 
     /// Takes a bot away, with its conversation, its schedules and what only it
     /// remembered.
     pub fn delete_bot(&self, id: u32) {
+        self.dispatch(commands::DELETE_BOT, serde_json::json!({ "id": id }));
         if self.primary.get_untracked() == Some(id) {
             self.primary.set(None);
         }
@@ -728,15 +1668,67 @@ impl Store {
 
     // ---------- Schedules and memory ----------
 
-    pub fn add_routine(&self, bot: u32, name: &str, when: &str, about: &str) {
+    pub fn add_routine(&self, bot: u32, name: &str, cron: &str, when: &str, about: &str) {
         let id = self.next_id();
-        let routine =
-            self.make_routine(id, bot, [name, when, "at its next time"], about, true, None);
+        let routine = self.make_routine(
+            id,
+            bot,
+            [name, when, "at its next time"],
+            cron,
+            about,
+            true,
+            None,
+            None,
+            None,
+        );
         self.routines.update(|all| all.push(routine));
+        self.dispatch(
+            commands::CREATE_SCHEDULE,
+            serde_json::json!({
+                "id": id,
+                "bot": bot,
+                "name": name,
+                "cron": cron,
+                "when": when,
+                "about": about,
+            }),
+        );
+    }
+
+    pub fn update_routine(
+        &self,
+        id: u32,
+        bot: u32,
+        name: &str,
+        cron: &str,
+        when: &str,
+        about: &str,
+    ) {
+        self.routines.update(|all| {
+            if let Some(r) = all.iter_mut().find(|r| r.id == id) {
+                r.bot = bot;
+                r.name = name.into();
+                r.cron = cron.into();
+                r.when = when.into();
+                r.about = about.into();
+            }
+        });
+        self.dispatch(
+            commands::UPDATE_SCHEDULE,
+            serde_json::json!({
+                "id": id,
+                "bot": bot,
+                "name": name,
+                "cron": cron,
+                "when": when,
+                "about": about,
+            }),
+        );
     }
 
     pub fn remove_routine(&self, id: u32) {
         self.routines.update(|all| all.retain(|r| r.id != id));
+        self.dispatch(commands::DELETE_SCHEDULE, serde_json::json!({ "id": id }));
     }
 
     /// Runs a schedule now, in its bot's conversation, and returns the bot.
@@ -745,22 +1737,41 @@ impl Store {
             .routines
             .with_untracked(|all| all.iter().find(|r| r.id == id).cloned())?;
         let session = untrack(|| self.bot(routine.bot))?.session;
+        if self.backend_ready.get_untracked() {
+            self.begin(session, |s| {
+                self.push(s, Kind::Routine(routine.name.clone()));
+            });
+            self.dispatch(
+                commands::RUN_SCHEDULE,
+                serde_json::json!({ "id": id, "session_id": session, "bot_id": routine.bot }),
+            );
+            return Some(routine.bot);
+        }
         if untrack(|| self.routine_failed(&routine)) {
+            self.routines.update(|all| {
+                if let Some(r) = all.iter_mut().find(|r| r.id == id) {
+                    r.last_error = None;
+                    r.last_run = Some("Just now".into());
+                }
+            });
             self.retry(session);
         } else if untrack(|| self.read(session, |s| s.state())) != State::Working {
             let store = *self;
             let name = routine.name.clone();
+            let active_name = routine.name.clone();
             let run = self.begin(session, |s| {
+                s.active_routine = Some((id, active_name));
                 store.push(s, Kind::Routine(name));
             });
             let ran = format!("Ran the schedule “{}”", routine.name);
             self.later(session, run, 1800, move |store, s| {
                 s.busy = false;
+                s.active_routine = None;
                 store.record(s.bot, ran);
                 store.push(
                     s,
                     Kind::Reply(
-                        "This is a mockup with no model connected, so the schedule did nothing."
+                        "Preview mode: no live model backend is connected yet, so the schedule did nothing."
                             .into(),
                     ),
                 );
@@ -768,6 +1779,8 @@ impl Store {
             self.routines.update(|all| {
                 if let Some(r) = all.iter_mut().find(|r| r.id == id) {
                     r.ran_in = Some(session);
+                    r.last_run = Some("Just now".into());
+                    r.last_error = None;
                 }
             });
         }
@@ -776,7 +1789,11 @@ impl Store {
 
     /// Keeps something you wrote down yourself.
     pub fn remember(&self, bot: Option<u32>, text: String) {
-        self.keep(bot, text, "what you wrote");
+        let id = self.keep(bot, text.clone(), "what you wrote");
+        self.dispatch(
+            commands::REMEMBER_FACT,
+            serde_json::json!({ "id": id, "bot": bot, "text": text }),
+        );
     }
 
     fn keep(&self, bot: Option<u32>, text: String, source: &str) -> u32 {
@@ -804,15 +1821,69 @@ impl Store {
         self.facts.update(|all| {
             if let Some(fact) = all.iter_mut().find(|f| f.id == id) {
                 if fact.text != text {
-                    fact.text = text;
+                    fact.text = text.clone();
                     fact.source = "your correction".into();
                 }
             }
         });
+        self.dispatch(
+            commands::CORRECT_FACT,
+            serde_json::json!({ "id": id, "text": text }),
+        );
+    }
+
+    /// Moves a remembered fact between Global (`None`) and a specific bot (`Some(bot_id)`).
+    pub fn set_fact_scope(&self, id: u32, bot: Option<u32>) {
+        self.facts.update(|all| {
+            if let Some(fact) = all.iter_mut().find(|f| f.id == id) {
+                fact.bot = bot;
+            }
+        });
+        self.dispatch(
+            commands::SET_FACT_SCOPE,
+            serde_json::json!({ "id": id, "bot": bot }),
+        );
+    }
+
+    pub fn global_fact_count(&self) -> usize {
+        self.facts
+            .with(|all| all.iter().filter(|f| f.bot.is_none()).count())
     }
 
     pub fn forget(&self, id: u32) {
         self.facts.update(|all| all.retain(|f| f.id != id));
+        self.dispatch(commands::FORGET_FACT, serde_json::json!({ "id": id }));
+    }
+
+    /// Clears facts in a scope (`None` = everything, `Some(None)` = shared, `Some(Some(bot))` = one bot).
+    pub fn clear_facts(&self, scope: Option<Option<u32>>) {
+        self.facts.update(|all| match scope {
+            None => all.clear(),
+            Some(target) => all.retain(|f| f.bot != target),
+        });
+        self.dispatch(
+            commands::CLEAR_FACTS,
+            serde_json::json!({ "scope": scope }),
+        );
+    }
+
+    pub fn export_facts_json(&self, scope: Option<Option<u32>>) -> String {
+        let items: Vec<serde_json::Value> = self.facts.with_untracked(|all| {
+            all.iter()
+                .filter(|f| scope.is_none_or(|target| f.bot == target))
+                .map(|f| {
+                    let owner = f
+                        .bot
+                        .map_or_else(|| "Global".to_string(), |b| untrack(|| self.bot_name(b)));
+                    serde_json::json!({
+                        "scope": owner,
+                        "text": f.text,
+                        "source": f.source,
+                    })
+                })
+                .collect()
+        });
+        serde_json::to_string_pretty(&items).unwrap_or_else(|_| "[]".into())
     }
 
     /// Adds to a bot's work log. Chats keep none.
@@ -824,8 +1895,8 @@ impl Store {
                 0,
                 Work {
                     bot,
-                    day: "Today",
-                    at: "Now",
+                    day: "Today".into(),
+                    at: "Now".into(),
                     what,
                 },
             )
@@ -836,7 +1907,8 @@ impl Store {
     /// what the bot says about it.
     fn mind(&self, bot: u32, asked: Asked) -> (Option<u32>, String) {
         let known = untrack(|| self.facts.get());
-        let reach = |fact: &&Fact| fact.bot.is_none() || fact.bot == Some(bot);
+        let use_global = self.settings.with_untracked(|s| s.memory.global_memory_enabled);
+        let reach = |fact: &&Fact| (use_global && fact.bot.is_none()) || fact.bot == Some(bot);
         match asked {
             Asked::Keep(text) => {
                 if known
@@ -869,7 +1941,7 @@ impl Store {
                 let found = closest(known.iter().filter(reach), &about);
                 let reply = match found {
                     Some(fact) if fact.bot.is_none() => {
-                        "That one is shared by every bot. You can forget it under Memory."
+                        "That one is in Global memory (shared by chats and bots). You can forget it under Memory."
                     }
                     Some(fact) => {
                         self.forget(fact.id);
@@ -898,7 +1970,7 @@ impl Store {
         entry.from = session.bot;
         // The first thing to happen with a bot today breaks the day
         if !session.is_chat() && !session.entries.iter().any(Entry::is_today) {
-            entry.at = Some("Now");
+            entry.at = Some("Now".into());
         }
         session.entries.push(entry);
         id
@@ -940,17 +2012,419 @@ impl Store {
         run
     }
 
-    /// Starts a new chat, and returns it.
-    pub fn start(&self, submission: Submission) -> u32 {
+    /// Starts a new chat in a specific workspace (or default if None), and returns it.
+    pub fn start_in(&self, submission: Submission, workspace: Option<String>) -> u32 {
         let id = self.next_id();
-        self.sessions.update(|all| all.insert(0, blank(id, None)));
+        let ws = workspace
+            .filter(|w| !w.trim().is_empty())
+            .unwrap_or_else(|| self.default_workspace());
+        self.sessions
+            .update(|all| all.insert(0, blank(id, None, &ws)));
+        self.dispatch(
+            commands::CREATE_CHAT,
+            serde_json::json!({ "id": id, "workspace": ws }),
+        );
         self.send(id, submission, None);
         id
+    }
+
+    pub fn rename_chat(&self, id: u32, title: String) {
+        let trimmed = title.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.edit(id, |s| {
+            if s.is_chat() {
+                s.title = trimmed.to_string();
+            }
+        });
+        self.dispatch(
+            commands::RENAME_CHAT,
+            serde_json::json!({ "id": id, "title": trimmed }),
+        );
+    }
+
+    pub fn set_chat_workspace(&self, id: u32, workspace: String) {
+        let trimmed = workspace.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.edit(id, |s| {
+            if s.is_chat() {
+                s.workspace = trimmed.to_string();
+            }
+        });
+        self.dispatch(
+            commands::SET_CHAT_WORKSPACE,
+            serde_json::json!({ "id": id, "workspace": trimmed }),
+        );
+    }
+
+    pub fn delete_chat(&self, id: u32) {
+        self.sessions
+            .update(|all| all.retain(|s| !(s.id == id && s.is_chat())));
+        self.dispatch(commands::DELETE_CHAT, serde_json::json!({ "id": id }));
+    }
+
+    pub fn clear_chats(&self) {
+        self.sessions.update(|all| all.retain(|s| !s.is_chat()));
+        self.dispatch(commands::CLEAR_CHATS, serde_json::json!({}));
+    }
+
+    pub fn export_chat_markdown(&self, id: u32) -> String {
+        untrack(|| {
+            self.read(id, |s| {
+                let mut out = format!("# {}\n\nWorkspace: `{}`\n\n", s.title, s.workspace);
+                for entry in &s.entries {
+                    match &entry.kind {
+                        Kind::Said { text, files } => {
+                            out.push_str("## You\n\n");
+                            if !files.is_empty() {
+                                out.push_str(&format!("Files: {}\n\n", files.join(", ")));
+                            }
+                            out.push_str(text);
+                            out.push_str("\n\n");
+                        }
+                        Kind::Reply(text) => {
+                            out.push_str("## Null Agent\n\n");
+                            out.push_str(text);
+                            out.push_str("\n\n");
+                        }
+                        Kind::Streaming(stream) => {
+                            out.push_str("## Null Agent\n\n");
+                            out.push_str(&stream.text());
+                            out.push_str("\n\n");
+                        }
+                        _ => {}
+                    }
+                }
+                out
+            })
+        })
+    }
+
+    /// Queues or schedules a steering message while a chat is busy (or sends immediately if idle).
+    pub fn queue_message(
+        &self,
+        id: u32,
+        submission: Submission,
+        reply_to: Option<u32>,
+        mode: BusySendMode,
+    ) {
+        let should_queue = untrack(|| self.read(id, |s| s.busy || !s.queue.is_empty()));
+        if !should_queue {
+            self.start_chat_turn(id, submission, reply_to, false);
+            return;
+        }
+        let queue_id = self.next_id();
+        let queued = QueuedMessage {
+            id: queue_id,
+            text: submission.text.clone(),
+            files: submission.files.clone(),
+            reply_to,
+            mode,
+        };
+        self.edit(id, |s| {
+            insert_queued(&mut s.queue, queued);
+        });
+        self.dispatch(
+            commands::QUEUE_MESSAGE,
+            serde_json::json!({
+                "session_id": id,
+                "queue_id": queue_id,
+                "text": submission.text,
+                "files": submission.files,
+                "reply_to": reply_to,
+                "mode": mode,
+            }),
+        );
+    }
+
+    /// Switches a queued chat message between waiting for the next turn (`Queue`)
+    /// and steering (`Steer`), re-ordering the queue so Steer items always stay ahead of Queue items.
+    pub fn set_queued_mode(&self, session_id: u32, queue_id: u32, mode: BusySendMode) {
+        self.edit(session_id, |s| {
+            reprioritize_queued(&mut s.queue, queue_id, mode);
+        });
+        self.dispatch(
+            commands::STEER_MESSAGE,
+            serde_json::json!({
+                "session_id": session_id,
+                "queue_id": queue_id,
+                "mode": mode,
+            }),
+        );
+    }
+
+    /// Sends a specific queued item immediately when the chat is idle (e.g. after pressing Stop).
+    pub fn send_queued_now(&self, session_id: u32, queue_id: u32) {
+        if untrack(|| self.read(session_id, |s| s.busy)) {
+            return;
+        }
+        if let Some(item) = self.cancel_queued(session_id, queue_id) {
+            self.start_chat_turn(
+                session_id,
+                Submission {
+                    text: item.text,
+                    files: item.files,
+                },
+                item.reply_to,
+                item.mode == BusySendMode::Steer,
+            );
+        }
+    }
+
+    /// Removes a queued chat message, returning it so the caller can put it back in the draft if editing.
+    pub fn cancel_queued(&self, session_id: u32, queue_id: u32) -> Option<QueuedMessage> {
+        let mut removed = None;
+        self.edit(session_id, |s| {
+            if let Some(pos) = s.queue.iter().position(|q| q.id == queue_id) {
+                removed = Some(s.queue.remove(pos));
+            }
+        });
+        if removed.is_some() {
+            self.dispatch(
+                commands::CANCEL_QUEUED_MESSAGE,
+                serde_json::json!({
+                    "session_id": session_id,
+                    "queue_id": queue_id,
+                }),
+            );
+        }
+        removed
+    }
+
+    /// Sends a direct message or steering note to an individual subagent.
+    pub fn message_subagent(&self, session_id: u32, subagent_id: String, text: String) {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let msg = trimmed.to_string();
+        let store = *self;
+        let mut role_name = String::new();
+        self.edit(session_id, |s| {
+            if let Some(sa) = s.subagents.iter_mut().find(|a| a.id == subagent_id) {
+                role_name = sa.role.clone();
+                sa.messages.push(SubagentNote {
+                    from_user: true,
+                    text: msg.clone(),
+                });
+                sa.state = State::Working;
+                sa.detail = "Responding to your note…".into();
+            }
+        });
+        if self.backend_ready.get_untracked() {
+            self.dispatch(
+                commands::MESSAGE_SUBAGENT,
+                serde_json::json!({
+                    "session_id": session_id,
+                    "subagent_id": subagent_id,
+                    "text": msg,
+                }),
+            );
+            return;
+        }
+        let sid = subagent_id.clone();
+        set_timeout(
+            move || {
+                store.edit(session_id, |s| {
+                    if let Some(sa) = s.subagents.iter_mut().find(|a| a.id == sid) {
+                        sa.state = State::Idle;
+                        sa.detail = "Updated".into();
+                        sa.messages.push(SubagentNote {
+                            from_user: false,
+                            text: format!(
+                                "Got your instruction as {role_name}. Once the live backend is connected, this updates the worker’s active task directly."
+                            ),
+                        });
+                    }
+                });
+            },
+            Duration::from_millis(650),
+        );
+    }
+
+    /// Stops an individual running subagent without cancelling the parent conversation.
+    pub fn stop_subagent(&self, session_id: u32, subagent_id: String) {
+        self.edit(session_id, |s| {
+            if let Some(sa) = s.subagents.iter_mut().find(|a| a.id == subagent_id) {
+                sa.state = State::Idle;
+                sa.detail = "Stopped".into();
+                for step in &mut sa.steps {
+                    if step.state == State::Working {
+                        step.state = State::Idle;
+                        step.detail = "stopped".into();
+                    }
+                }
+            }
+        });
+        self.dispatch(
+            commands::STOP_SUBAGENT,
+            serde_json::json!({
+                "session_id": session_id,
+                "subagent_id": subagent_id,
+            }),
+        );
+    }
+
+    /// Compacts older turns in a session to free context window space.
+    pub fn compact_session(&self, session_id: u32) {
+        if self.backend_ready.get_untracked() {
+            self.dispatch(
+                commands::COMPACT_SESSION,
+                serde_json::json!({ "session_id": session_id }),
+            );
+            self.toast("Compacting conversation…", false);
+            return;
+        }
+        let store = *self;
+        self.edit(session_id, |s| {
+            if let Some(usage) = &mut s.usage {
+                usage.input_tokens = (usage.input_tokens / 3).max(400);
+            }
+            store.push(
+                s,
+                Kind::Note("Compacted conversation · earlier context summarized".into()),
+            );
+        });
+        self.toast("Conversation compacted", false);
+    }
+
+    /// Reverts a file change recorded in a session.
+    pub fn revert_change(&self, session_id: u32, entry_id: u32) {
+        let store = *self;
+        let mut reverted_file = None;
+        self.edit(session_id, |s| {
+            if let Some(entry) = s.entries.iter_mut().find(|e| e.id == entry_id) {
+                if let Kind::Change { file, reverted, .. } = &mut entry.kind {
+                    if !*reverted {
+                        *reverted = true;
+                        reverted_file = Some(file.clone());
+                        entry.revision += 1;
+                    }
+                }
+            }
+            if let Some(file) = &reverted_file {
+                store.push(s, Kind::Note(format!("Reverted change to {file}")));
+            }
+        });
+        if let Some(file) = reverted_file {
+            self.toast(format!("Reverted {file}"), false);
+            self.dispatch(
+                commands::REVERT_CHANGE,
+                serde_json::json!({
+                    "session_id": session_id,
+                    "entry_id": entry_id,
+                    "file": file,
+                }),
+            );
+        }
+    }
+
+    /// Dismisses a paused background task from a bot's queue.
+    pub fn dismiss_background_task(&self, session_id: u32, task_id: u32) {
+        self.edit(session_id, |s| {
+            s.background_queue.retain(|t| t.id != task_id);
+        });
+    }
+
+    /// Pops the first message marked `Steer` so it can be injected at a step/thinking boundary.
+    fn take_steer(&self, session_id: u32) -> Option<QueuedMessage> {
+        let mut found = None;
+        self.edit(session_id, |s| {
+            if let Some(pos) = s
+                .queue
+                .iter()
+                .position(|q| q.mode == BusySendMode::Steer)
+            {
+                found = Some(s.queue.remove(pos));
+            }
+        });
+        found
+    }
+
+    /// Starts the next queued message in a chat synchronously (with zero idle gap!)
+    /// once the active response completes. Steer items always go before regular Queued items.
+    fn finish_turn_or_drain(&self, session_id: u32, run: u32) {
+        if self.backend_ready.get_untracked() {
+            self.edit(session_id, |t| {
+                if t.run == run {
+                    t.busy = false;
+                }
+            });
+            return;
+        }
+        let mut next: Option<QueuedMessage> = None;
+        self.edit(session_id, |t| {
+            if t.run != run {
+                return;
+            }
+            if t.is_chat() && !t.queue.is_empty() {
+                // Keep `busy = true` across the handoff so fast typing never slips into a parallel run!
+                next = pop_next_queued(&mut t.queue);
+            } else {
+                t.busy = false;
+            }
+        });
+        if let Some(item) = next {
+            self.start_chat_turn(
+                session_id,
+                Submission {
+                    text: item.text,
+                    files: item.files,
+                },
+                item.reply_to,
+                item.mode == BusySendMode::Steer,
+            );
+        }
+    }
+
+    /// Injects a steering message at a step or reasoning boundary, returning the steered text if any.
+    fn apply_steer_at_boundary(&self, session_id: u32, boundary: &str) -> Option<String> {
+        let item = self.take_steer(session_id)?;
+        let store = *self;
+        let text = item.text.clone();
+        self.edit(session_id, |s| {
+            store.push(s, Kind::Note(format!("Steered after {boundary}")));
+            for file in &item.files {
+                if !s.files.contains(file) {
+                    s.files.push(file.clone());
+                }
+            }
+            store.push(
+                s,
+                Kind::Said {
+                    text: item.text,
+                    files: item.files,
+                },
+            );
+            if let Some(entry) = s.entries.last_mut() {
+                entry.reply_to = item.reply_to;
+            }
+        });
+        Some(text)
     }
 
     /// Streams a reply smoothly into a chat, piece by piece, so new characters
     /// blur into focus. Bots and groups never stream — they reply instantly.
     fn stream_reply(&self, id: u32, run: u32, text: String) {
+        let stream_enabled = self.settings.with_untracked(|s| s.stream_replies);
+        if !stream_enabled {
+            let store = *self;
+            let mut matched = false;
+            self.edit(id, |t| {
+                if t.run == run {
+                    store.push(t, Kind::Reply(text));
+                    matched = true;
+                }
+            });
+            if matched {
+                self.finish_turn_or_drain(id, run);
+            }
+            return;
+        }
+
         let stream = self.owner.get_value().with(TextStream::new);
         let store = *self;
         let mut active = false;
@@ -968,11 +2442,7 @@ impl Store {
         let total = pieces.len();
         if total == 0 {
             stream.finish();
-            self.edit(id, |t| {
-                if t.run == run {
-                    t.busy = false;
-                }
-            });
+            self.finish_turn_or_drain(id, run);
             return;
         }
 
@@ -992,17 +2462,12 @@ impl Store {
                 move || {
                     let still_running = untrack(|| store.read(id, |t| t.run == run));
                     if !still_running {
-                        stream.finish();
                         return;
                     }
                     stream.push(piece);
                     if is_last {
                         stream.finish();
-                        store.edit(id, |t| {
-                            if t.run == run {
-                                t.busy = false;
-                            }
-                        });
+                        store.finish_turn_or_drain(id, run);
                     }
                 },
                 Duration::from_millis(this_delay),
@@ -1010,11 +2475,40 @@ impl Store {
         }
     }
 
+    /// Sends a message in a chat — automatically queueing if a turn is already active
+    /// or waiting, so fast typing can never race or overwrite an in-flight response.
     pub fn send(&self, id: u32, submission: Submission, reply_to: Option<u32>) {
+        let should_queue = untrack(|| self.read(id, |s| s.busy || !s.queue.is_empty()));
+        if should_queue {
+            let mode = self.settings.with_untracked(|s| s.busy_chat_mode);
+            self.queue_message(id, submission, reply_to, mode);
+            return;
+        }
+        self.start_chat_turn(id, submission, reply_to, false);
+    }
+
+    fn start_chat_turn(
+        &self,
+        id: u32,
+        submission: Submission,
+        reply_to: Option<u32>,
+        was_steered: bool,
+    ) {
         let store = *self;
+        let payload_text = submission.text.clone();
+        let payload_files = submission.files.clone();
+        let memory_ask = self.settings.with_untracked(|s| {
+            (s.memory.global_memory_enabled && s.memory.auto_remember_chats)
+                .then(|| asked_of_memory(&submission.text))
+                .flatten()
+        });
+        let reasoning = self.settings.with_untracked(|s| s.reasoning);
         let plan_steps = plan_for_task(&submission.text, !submission.files.is_empty());
         let run = self.begin(id, |t| {
             t.fault = None;
+            if was_steered {
+                store.push(t, Kind::Note("Steered next".into()));
+            }
             let Submission { text, files } = submission;
             if t.is_chat() && t.entries.is_empty() {
                 let source = if text.is_empty() {
@@ -1034,25 +2528,77 @@ impl Store {
                 entry.reply_to = reply_to;
             }
         });
-        let model = models::name(untrack(|| self.chat_access.model.get()));
+        let model_id = untrack(|| self.chat_access.model.get());
+        let workspace = untrack(|| self.read(id, |s| s.workspace.clone()));
+
+        if self.backend_ready.get_untracked() {
+            self.dispatch(
+                commands::SEND_MESSAGE,
+                serde_json::json!({
+                    "session_id": id,
+                    "text": payload_text,
+                    "files": payload_files,
+                    "reply_to": reply_to,
+                    "model": model_id,
+                    "workspace": workspace,
+                }),
+            );
+            return;
+        }
+
+        let model = untrack(|| self.model_name(&model_id));
         let is_chat = untrack(|| self.read(id, |t| t.run == run && t.is_chat()));
 
         if is_chat {
+            if let Some(Asked::Keep(text)) = memory_ask {
+                let chat_title = untrack(|| self.read(id, |s| s.title.clone()));
+                let already = self.facts.with_untracked(|all| {
+                    all.iter()
+                        .filter(|f| f.bot.is_none())
+                        .any(|f| f.text.eq_ignore_ascii_case(&text))
+                });
+                let reply = if already {
+                    "That’s already in Global memory.".to_string()
+                } else {
+                    let fact_id = self.keep(None, text, &chat_title);
+                    self.edit(id, |t| {
+                        store.push(t, Kind::Remembered(fact_id));
+                    });
+                    "Saved to Global memory. Every chat and bot will keep that in mind."
+                        .to_string()
+                };
+                set_timeout(
+                    move || store.stream_reply(id, run, reply),
+                    Duration::from_millis(220),
+                );
+                return;
+            }
             if let Some(titles) = plan_steps {
                 let count = titles.len();
                 let reply = format!(
-                    "Walked through all {count} steps with {model}. No live model backend is \
-                     connected yet, so nothing ran on your machine — this previews how complex \
-                     tasks track progress step by step and stream their summary."
+                    "Walked through all {count} steps with **{model}**.\n\n- No live model backend is connected yet, so nothing ran on your machine.\n- Replies now render Markdown, inline `code`, and collapsible reasoning blocks.\n\n```rust\n// Ready for the Tauri backend\nlet model = \"{model_id}\";\n```"
                 );
+                if reasoning != ReasoningEffort::Off {
+                    self.run_preview_thinking(id, run, format!("Breaking down the {count}-step task for {model} and checking workspace constraints."));
+                }
+                if self.settings.with_untracked(|s| s.subagents.enabled) {
+                    let worker_model = self.settings.with_untracked(|s| {
+                        if s.subagents.default_model.trim().is_empty() {
+                            model.clone()
+                        } else {
+                            self.model_name(&s.subagents.default_model)
+                        }
+                    });
+                    self.run_preview_subagent(id, run, "Codebase Researcher", &payload_text, worker_model);
+                }
                 self.run_chat_plan(id, run, titles, reply);
                 return;
             }
         }
 
         let reply = format!(
-            "Streaming with {model}. No live model backend is connected yet, so nothing ran on \
-             your machine — your message is kept here so you can preview the streaming response."
+            "Streaming with **{model}**. No live model backend is connected yet, so nothing ran on \
+             your machine — your message is kept here so you can preview streaming and Markdown formatting."
         );
         set_timeout(
             move || {
@@ -1072,11 +2618,155 @@ impl Store {
         );
     }
 
+    /// Regenerates an assistant or bot reply using the active model for that session.
+    pub fn regenerate(&self, id: u32, entry_id: u32) {
+        let store = *self;
+        let (is_chat, speaker) = untrack(|| {
+            self.read(id, |s| {
+                let speaker = s
+                    .entry(entry_id)
+                    .and_then(|e| e.from)
+                    .or(s.bot)
+                    .or_else(|| s.group.and_then(|g| g.members.get_untracked().first().copied()));
+                (s.is_chat(), speaker)
+            })
+        });
+        let model_id = untrack(|| self.access(speaker).model.get());
+        let model = untrack(|| self.model_name(&model_id));
+        let run = self.begin(id, |t| {
+            t.fault = None;
+            if !is_chat {
+                t.typing = speaker;
+            }
+            t.entries.retain(|e| e.id != entry_id);
+        });
+        if self.backend_ready.get_untracked() {
+            self.dispatch(
+                commands::REGENERATE_REPLY,
+                serde_json::json!({
+                    "session_id": id,
+                    "entry_id": entry_id,
+                    "bot_id": speaker,
+                    "model": model_id,
+                }),
+            );
+            return;
+        }
+        let reply = format!(
+            "Regenerated with **{model}**. Once the live Rust backend is connected, this replays the turn against the active provider."
+        );
+        if is_chat {
+            set_timeout(
+                move || store.stream_reply(id, run, reply),
+                Duration::from_millis(240),
+            );
+        } else {
+            self.later(id, run, 900, move |store, s| {
+                store.push_from(s, speaker, Kind::Reply(reply));
+                s.typing = None;
+                s.busy = false;
+            });
+        }
+    }
+
+    fn run_preview_subagent(
+        &self,
+        id: u32,
+        run: u32,
+        role: &str,
+        prompt: &str,
+        model: String,
+    ) {
+        let store = *self;
+        let sub_id = format!("sub-{}", self.next_id());
+        let role_name = role.to_string();
+        let prompt_text = shorten(prompt, 120);
+        let sub_for_entry = sub_id.clone();
+        let role_for_entry = role_name.clone();
+        self.edit(id, |t| {
+            if t.run == run && t.is_chat() {
+                t.subagents.push(Subagent {
+                    id: sub_id.clone(),
+                    role: role_name.clone(),
+                    prompt: prompt_text,
+                    model,
+                    state: State::Working,
+                    detail: "Scanning workspace…".into(),
+                    steps: vec![step_with_input(
+                        "Search relevant files",
+                        "scanning…",
+                        State::Working,
+                        "rg --files src/",
+                        "",
+                    )],
+                    messages: Vec::new(),
+                    summary: None,
+                });
+                store.push(
+                    t,
+                    Kind::Subagent {
+                        id: sub_for_entry,
+                        role: role_for_entry,
+                    },
+                );
+            }
+        });
+        let sid = sub_id;
+        set_timeout(
+            move || {
+                store.edit(id, |t| {
+                    if t.run != run {
+                        return;
+                    }
+                    if let Some(sa) = t.subagents.iter_mut().find(|a| a.id == sid) {
+                        if sa.state != State::Working {
+                            return;
+                        }
+                        sa.state = State::Idle;
+                        sa.detail = "Done".into();
+                        if let Some(first) = sa.steps.first_mut() {
+                            first.state = State::Idle;
+                            first.detail = "4 files".into();
+                            first.output = "src/main.rs\nsrc/config.rs\nsrc/client.rs\ntests/sync.rs".into();
+                        }
+                        sa.summary = Some(
+                            "Located the relevant source files and passed context back to the main chat.".into(),
+                        );
+                    }
+                });
+            },
+            Duration::from_millis(1450),
+        );
+    }
+
+    fn run_preview_thinking(&self, id: u32, run: u32, thought: String) {
+        let block = self.owner.get_value().with(ThinkingStream::new);
+        let store = *self;
+        self.edit(id, |t| {
+            if t.run == run && t.is_chat() {
+                store.push(t, Kind::Thinking(block));
+            }
+        });
+        set_timeout(
+            move || {
+                if untrack(|| store.read(id, |t| t.run == run)) {
+                    block.push(thought);
+                    block.finish(Some(900));
+                    let _ = store.apply_steer_at_boundary(id, "reasoning");
+                } else {
+                    block.stop();
+                }
+            },
+            Duration::from_millis(520),
+        );
+    }
+
     /// Generates an inline step-by-step checklist in a chat, advances each step
-    /// live as work progresses, and streams the closing reply once finished.
+    /// live as work progresses, and checks for steering messages at each step boundary.
     fn run_chat_plan(&self, id: u32, run: u32, titles: Vec<String>, reply: String) {
         let store = *self;
         let step_count = titles.len();
+        let steered_note = StoredValue::new(None::<String>);
         set_timeout(
             move || {
                 let plan = store.owner.get_value().with(|| LivePlan::new(titles));
@@ -1104,8 +2794,17 @@ impl Store {
                                 return;
                             }
                             plan.advance();
-                            if let Some(reply) = reply {
-                                store.stream_reply(id, run, reply);
+                            if let Some(steered) = store.apply_steer_at_boundary(id, "step") {
+                                steered_note.set_value(Some(steered));
+                            }
+                            if let Some(base_reply) = reply {
+                                let final_reply = match steered_note.get_value() {
+                                    Some(steered) => format!(
+                                        "Adjusted mid-run after your steering note (“{steered}”).\n\n{base_reply}"
+                                    ),
+                                    None => base_reply,
+                                };
+                                store.stream_reply(id, run, final_reply);
                             }
                         },
                         Duration::from_millis(elapsed_ms),
@@ -1116,6 +2815,415 @@ impl Store {
         );
     }
 
+    /// Applies an event pushed from the Tauri desktop backend.
+    pub fn apply_backend_event(&self, event: BackendEvent) {
+        let store = *self;
+        match event {
+            BackendEvent::ThinkingChunk {
+                session_id,
+                entry_id,
+                chunk,
+                bot_id,
+            } => {
+                self.edit(session_id, |s| {
+                    if let Some(entry) = s.entries.iter().find(|e| e.id == entry_id) {
+                        if let Kind::Thinking(block) = &entry.kind {
+                            block.push(chunk);
+                            return;
+                        }
+                    }
+                    let block = store.owner.get_value().with(ThinkingStream::new);
+                    block.push(chunk);
+                    let mut entry = Entry::new(entry_id, Kind::Thinking(block));
+                    entry.from = bot_id.or(s.typing).or(s.bot);
+                    s.entries.push(entry);
+                });
+            }
+            BackendEvent::ThinkingCompleted {
+                session_id,
+                entry_id,
+                elapsed_ms,
+            } => {
+                self.edit(session_id, |s| {
+                    if let Some(entry) = s.entries.iter().find(|e| e.id == entry_id) {
+                        if let Kind::Thinking(block) = &entry.kind {
+                            block.finish(elapsed_ms);
+                        }
+                    }
+                });
+            }
+            BackendEvent::TokenChunk {
+                session_id,
+                entry_id,
+                chunk,
+                bot_id,
+            } => {
+                self.edit(session_id, |s| {
+                    if let Some(entry) = s.entries.iter().find(|e| e.id == entry_id) {
+                        if let Kind::Streaming(stream) = &entry.kind {
+                            stream.push(chunk);
+                            return;
+                        }
+                    }
+                    let stream = store.owner.get_value().with(TextStream::new);
+                    stream.push(chunk);
+                    let mut entry = Entry::new(entry_id, Kind::Streaming(stream));
+                    entry.from = bot_id.or(s.typing).or(s.bot);
+                    s.entries.push(entry);
+                });
+            }
+            BackendEvent::ReplyCompleted {
+                session_id,
+                entry_id,
+                text,
+                bot_id,
+                usage,
+            } => {
+                self.edit(session_id, |s| {
+                    s.busy = false;
+                    s.typing = None;
+                    if usage.is_some() {
+                        s.usage = usage;
+                    }
+                    if let Some(entry) = s.entries.iter_mut().find(|e| e.id == entry_id) {
+                        if let Kind::Streaming(stream) = entry.kind {
+                            stream.finish();
+                            let final_text = if text.is_empty() {
+                                stream.text()
+                            } else {
+                                text
+                            };
+                            entry.from = bot_id.or(entry.from).or(s.bot);
+                            entry.kind = Kind::Reply(final_text);
+                            entry.revision += 1;
+                            return;
+                        }
+                    }
+                    store.push_from(s, bot_id.or(s.bot), Kind::Reply(text));
+                });
+            }
+            BackendEvent::PlanUpdated { session_id, steps } => {
+                self.edit(session_id, |s| {
+                    s.plan = steps
+                        .into_iter()
+                        .map(|step| PlanStep {
+                            title: step.title,
+                            progress: match step.state.as_str() {
+                                "done" => Progress::Done,
+                                "now" => Progress::Now,
+                                _ => Progress::Next,
+                            },
+                        })
+                        .collect();
+                });
+            }
+            BackendEvent::StepUpdated {
+                session_id,
+                title,
+                detail,
+                working,
+                fault,
+                input,
+                output,
+            } => {
+                let state = if fault {
+                    State::Fault
+                } else if working {
+                    State::Working
+                } else {
+                    State::Idle
+                };
+                let new_step = Step {
+                    title,
+                    detail,
+                    state,
+                    input,
+                    output,
+                };
+                self.edit(session_id, |s| {
+                    if let Some(entry) = s.entries.last_mut() {
+                        if let Kind::Steps(steps) = &mut entry.kind {
+                            if let Some(existing) =
+                                steps.iter_mut().find(|st| st.title == new_step.title)
+                            {
+                                *existing = new_step;
+                            } else {
+                                steps.push(new_step);
+                            }
+                            entry.revision += 1;
+                            return;
+                        }
+                    }
+                    store.push(s, Kind::Steps(vec![new_step]));
+                });
+            }
+            BackendEvent::FileChanged {
+                session_id,
+                file,
+                removed,
+                added,
+            } => {
+                self.edit(session_id, |s| {
+                    if !s.files.contains(&file) {
+                        s.files.push(file.clone());
+                    }
+                    store.push(
+                        s,
+                        Kind::Change {
+                            file,
+                            removed,
+                            added,
+                            reverted: false,
+                        },
+                    );
+                });
+            }
+            BackendEvent::PermissionRequested {
+                session_id,
+                request_id,
+                bot_id,
+                question,
+                command,
+                edits,
+                runs,
+                web,
+            } => {
+                self.edit(session_id, |s| {
+                    s.busy = false;
+                    store.push_from(
+                        s,
+                        bot_id.or(s.bot),
+                        Kind::Ask(Request {
+                            id: request_id,
+                            question,
+                            command,
+                            edits,
+                            runs,
+                            web,
+                            answer: None,
+                            then: &[],
+                            outcome: String::new(),
+                            refused: String::new(),
+                        }),
+                    );
+                });
+            }
+            BackendEvent::BotTyping { session_id, bot_id } => {
+                self.edit(session_id, |s| {
+                    s.typing = bot_id;
+                    s.busy = bot_id.is_some();
+                });
+            }
+            BackendEvent::FactRemembered {
+                session_id,
+                bot_id,
+                text,
+                source,
+            } => {
+                let fact_id = self.keep(bot_id, text, &source);
+                self.edit(session_id, |s| {
+                    store.push_from(s, bot_id.or(s.bot), Kind::Remembered(fact_id));
+                });
+            }
+            BackendEvent::RunFault {
+                session_id,
+                message,
+            } => {
+                self.edit(session_id, |s| {
+                    s.busy = false;
+                    s.typing = None;
+                    s.fault = Some(message);
+                });
+            }
+            BackendEvent::ScheduleStatus {
+                routine_id,
+                last_run,
+                last_error,
+                next,
+            } => {
+                self.routines.update(|all| {
+                    if let Some(r) = all.iter_mut().find(|r| r.id == routine_id) {
+                        r.last_run = Some(last_run);
+                        r.last_error = last_error;
+                        r.next = next;
+                    }
+                });
+            }
+            BackendEvent::QueuedConsumed {
+                session_id,
+                queue_id,
+                steered,
+            } => {
+                self.edit(session_id, |s| {
+                    if let Some(pos) = s.queue.iter().position(|q| q.id == queue_id) {
+                        let item = s.queue.remove(pos);
+                        if steered {
+                            store.push(s, Kind::Note("Steered after step".into()));
+                        }
+                        store.push(
+                            s,
+                            Kind::Said {
+                                text: item.text,
+                                files: item.files,
+                            },
+                        );
+                        if let Some(entry) = s.entries.last_mut() {
+                            entry.reply_to = item.reply_to;
+                        }
+                    }
+                });
+            }
+            BackendEvent::BotInterrupted {
+                session_id,
+                paused_task,
+            } => {
+                let task_id = self.next_id();
+                self.edit(session_id, |s| {
+                    if let Some(label) = paused_task {
+                        store.push(s, Kind::Note(format!("Paused {label} to answer you")));
+                        s.background_queue.push(BackgroundTask {
+                            id: task_id,
+                            routine_id: None,
+                            label,
+                        });
+                    } else {
+                        store.push(s, Kind::Note("Interrupted current work to answer you".into()));
+                    }
+                });
+            }
+            BackendEvent::SessionUpdated {
+                session_id,
+                title,
+                workspace,
+                usage,
+            } => {
+                self.edit(session_id, |s| {
+                    if let Some(t) = title {
+                        s.title = t;
+                    }
+                    if let Some(w) = workspace {
+                        s.workspace = w;
+                    }
+                    if usage.is_some() {
+                        s.usage = usage;
+                    }
+                });
+            }
+            BackendEvent::MessageUpdated {
+                session_id,
+                entry_id,
+                read,
+                add_reaction,
+            } => {
+                self.edit(session_id, |s| {
+                    if let Some(entry) = s.entries.iter_mut().find(|e| e.id == entry_id) {
+                        if let Some(r) = read {
+                            entry.read = r;
+                        }
+                        if let Some(reaction) = add_reaction {
+                            entry.reactions.push(Pinned {
+                                emoji: reaction.emoji,
+                                by: reaction.by,
+                            });
+                        }
+                        entry.revision += 1;
+                    }
+                });
+            }
+            BackendEvent::SubagentSpawned {
+                session_id,
+                subagent_id,
+                role,
+                prompt,
+                model,
+            } => {
+                self.edit(session_id, |s| {
+                    if !s.subagents.iter().any(|a| a.id == subagent_id) {
+                        s.subagents.push(Subagent {
+                            id: subagent_id.clone(),
+                            role: role.clone(),
+                            prompt,
+                            model,
+                            state: State::Working,
+                            detail: "Working…".into(),
+                            steps: Vec::new(),
+                            messages: Vec::new(),
+                            summary: None,
+                        });
+                        store.push(
+                            s,
+                            Kind::Subagent {
+                                id: subagent_id,
+                                role,
+                            },
+                        );
+                    }
+                });
+            }
+            BackendEvent::SubagentUpdated {
+                session_id,
+                subagent_id,
+                state,
+                detail,
+                step: step_dto,
+            } => {
+                self.edit(session_id, |s| {
+                    if let Some(sa) = s.subagents.iter_mut().find(|a| a.id == subagent_id) {
+                        sa.state = parse_state(&state);
+                        if !detail.is_empty() {
+                            sa.detail = detail;
+                        }
+                        if let Some(st) = step_dto {
+                            let converted = Step {
+                                title: st.title,
+                                detail: st.detail,
+                                state: parse_state(&st.state),
+                                input: st.input,
+                                output: st.output,
+                            };
+                            if let Some(existing) =
+                                sa.steps.iter_mut().find(|x| x.title == converted.title)
+                            {
+                                *existing = converted;
+                            } else {
+                                sa.steps.push(converted);
+                            }
+                        }
+                    }
+                });
+            }
+            BackendEvent::SubagentMessage {
+                session_id,
+                subagent_id,
+                from_user,
+                text,
+            } => {
+                self.edit(session_id, |s| {
+                    if let Some(sa) = s.subagents.iter_mut().find(|a| a.id == subagent_id) {
+                        sa.messages.push(SubagentNote { from_user, text });
+                    }
+                });
+            }
+            BackendEvent::SubagentFinished {
+                session_id,
+                subagent_id,
+                summary,
+                failed,
+            } => {
+                self.edit(session_id, |s| {
+                    if let Some(sa) = s.subagents.iter_mut().find(|a| a.id == subagent_id) {
+                        sa.state = if failed { State::Fault } else { State::Idle };
+                        sa.detail = if failed { "Failed" } else { "Done" }.into();
+                        sa.summary = Some(summary);
+                    }
+                });
+            }
+            BackendEvent::Notice { message, fault } => {
+                self.toast(message, fault);
+            }
+        }
+    }
+
     /// Does something to a conversation a moment from now.
     fn after(&self, id: u32, millis: u64, f: impl FnOnce(&mut Session) + 'static) {
         let store = *self;
@@ -1123,11 +3231,13 @@ impl Store {
     }
 
     pub fn stop(&self, id: u32) {
+        self.dispatch(commands::STOP_RUN, serde_json::json!({ "session_id": id }));
         let store = *self;
         self.edit(id, |t| {
             t.run += 1;
             t.busy = false;
             let speaker = t.typing.take().or(t.bot);
+            let mut stopped_stream = false;
             for entry in &mut t.entries {
                 match &mut entry.kind {
                     Kind::Steps(steps) => {
@@ -1137,8 +3247,12 @@ impl Store {
                             entry.revision += 1;
                         }
                     }
+                    Kind::Thinking(block) => {
+                        block.stop();
+                    }
                     Kind::Streaming(stream) if stream.is_streaming_untracked() => {
-                        stream.finish();
+                        stream.stop();
+                        stopped_stream = true;
                     }
                     Kind::Plan(plan) => {
                         plan.stop();
@@ -1148,11 +3262,13 @@ impl Store {
             }
             pause(&mut t.plan);
             store.record(speaker, "Stopped when you asked");
-            store.push_from(
-                t,
-                speaker,
-                Kind::Reply("Stopped. Nothing else will run.".into()),
-            );
+            if !stopped_stream {
+                store.push_from(
+                    t,
+                    speaker,
+                    Kind::Reply("Stopped. Nothing else will run.".into()),
+                );
+            }
         });
     }
 
@@ -1173,15 +3289,40 @@ impl Store {
         };
         let store = *self;
 
+        if backend::is_tauri() {
+            let request_id = request.id.clone();
+            let choice = match answer {
+                Answer::Allowed => "allow_once",
+                Answer::Always => "always_allow",
+                Answer::Declined => "decline",
+            };
+            wasm_bindgen_futures::spawn_local(async move {
+                let _ = backend::invoke::<_, serde_json::Value>(
+                    commands::ANSWER_PERMISSION,
+                    &serde_json::json!({
+                        "session_id": id,
+                        "request_id": request_id,
+                        "answer": choice,
+                    }),
+                )
+                .await;
+            });
+        }
+
         if answer == Answer::Declined {
+            let refused = if request.refused.is_empty() {
+                "Understood. I won’t do that.".to_string()
+            } else {
+                request.refused
+            };
             let is_chat = untrack(|| self.read(id, Session::is_chat));
             if is_chat {
                 let run = self.begin(id, |t| pause(&mut t.plan));
-                self.stream_reply(id, run, request.refused.into());
+                self.stream_reply(id, run, refused);
             } else {
                 self.edit(id, |t| {
                     pause(&mut t.plan);
-                    store.push_from(t, bot, Kind::Reply(request.refused.into()));
+                    store.push_from(t, bot, Kind::Reply(refused));
                 });
             }
             return;
@@ -1193,6 +3334,9 @@ impl Store {
             }
             if request.runs {
                 access.run_freely.set(true);
+            }
+            if request.web {
+                access.web_freely.set(true);
             }
         }
 
@@ -1208,7 +3352,7 @@ impl Store {
         for (index, action) in actions.iter().copied().enumerate() {
             at += 1400 + index as u64 * 1200;
             let next = actions.get(index + 1).copied();
-            let outcome = request.outcome;
+            let outcome = request.outcome.clone();
             self.later(id, run, at, move |store, t| {
                 update_steps(t, activity, |steps| {
                     steps[index] = action.finished();
@@ -1220,12 +3364,12 @@ impl Store {
                     t.plan.iter_mut().for_each(|s| s.progress = Progress::Done);
                     if t.is_chat() {
                         set_timeout(
-                            move || store.stream_reply(id, run, outcome.into()),
+                            move || store.stream_reply(id, run, outcome),
                             Duration::from_millis(120),
                         );
                     } else {
                         t.busy = false;
-                        store.push_from(t, bot, Kind::Reply(outcome.into()));
+                        store.push_from(t, bot, Kind::Reply(outcome));
                     }
                 }
             });
@@ -1234,8 +3378,16 @@ impl Store {
 
     /// Tries again after a fault, or runs the report again.
     pub fn retry(&self, id: u32) {
+        if self.backend_ready.get_untracked() {
+            self.begin(id, |t| t.fault = None);
+            self.dispatch(commands::RETRY_RUN, serde_json::json!({ "session_id": id }));
+            return;
+        }
+        let server_url = self
+            .settings
+            .with_untracked(|s| s.local_server.base_url.clone());
         let run = self.begin(id, |t| t.fault = None);
-        self.later(id, run, 1800, |store, t| {
+        self.later(id, run, 1800, move |store, t| {
             t.busy = false;
             t.entries.iter_mut().for_each(mark_read);
             store.record(t.bot, "Ran the nightly report · 3 updates");
@@ -1243,7 +3395,7 @@ impl Store {
                 t,
                 Kind::Steps(vec![step(
                     "Reached the model server",
-                    "localhost:11434",
+                    &server_url,
                     State::Idle,
                     "",
                 )]),
@@ -1255,8 +3407,52 @@ impl Store {
                         .into(),
                 ),
             );
+            store.routines.update(|all| {
+                for r in all.iter_mut().filter(|r| r.ran_in == Some(id)) {
+                    r.last_error = None;
+                    r.last_run = Some("Just now".into());
+                }
+            });
+            store.finish_turn_or_drain(id, run);
         });
     }
+}
+
+/// Inserts a queued message in priority order: `Steer` items stay ahead of `Queue` items,
+/// preserving FIFO order within each group.
+fn insert_queued(queue: &mut Vec<QueuedMessage>, item: QueuedMessage) {
+    match item.mode {
+        BusySendMode::Steer => {
+            let at = queue
+                .iter()
+                .position(|q| q.mode != BusySendMode::Steer)
+                .unwrap_or(queue.len());
+            queue.insert(at, item);
+        }
+        BusySendMode::Queue => queue.push(item),
+    }
+}
+
+/// Changes a queued message's mode and repositions it so `Steer` items always precede `Queue` items.
+fn reprioritize_queued(queue: &mut Vec<QueuedMessage>, queue_id: u32, mode: BusySendMode) {
+    let Some(pos) = queue.iter().position(|q| q.id == queue_id) else {
+        return;
+    };
+    let mut item = queue.remove(pos);
+    item.mode = mode;
+    insert_queued(queue, item);
+}
+
+/// Pops the highest-priority queued message: first `Steer` item if any exist, otherwise FIFO front.
+fn pop_next_queued(queue: &mut Vec<QueuedMessage>) -> Option<QueuedMessage> {
+    if queue.is_empty() {
+        return None;
+    }
+    let idx = queue
+        .iter()
+        .position(|q| q.mode == BusySendMode::Steer)
+        .unwrap_or(0);
+    Some(queue.remove(idx))
 }
 
 impl Action {
@@ -1278,10 +3474,10 @@ fn mark_read(entry: &mut Entry) {
 }
 
 /// Gives a sample entry its time, and the reaction its bot gave it.
-fn stamp(session: &mut Session, index: usize, at: Option<&'static str>, theirs: Option<&str>) {
+fn stamp(session: &mut Session, index: usize, at: Option<&str>, theirs: Option<&str>) {
     let bot = session.bot;
     if let Some(entry) = session.entries.get_mut(index) {
-        entry.at = at;
+        entry.at = at.map(str::to_string);
         entry.reactions.extend(theirs.map(|emoji| Pinned {
             emoji: emoji.into(),
             by: bot,
@@ -1448,7 +3644,41 @@ fn plan_for_task(text: &str, has_files: bool) -> Option<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
-    use super::plan_for_task;
+    use super::{
+        insert_queued, plan_for_task, pop_next_queued, reprioritize_queued, BusySendMode,
+        QueuedMessage,
+    };
+
+    fn q(id: u32, text: &str, mode: BusySendMode) -> QueuedMessage {
+        QueuedMessage {
+            id,
+            text: text.into(),
+            files: Vec::new(),
+            reply_to: None,
+            mode,
+        }
+    }
+
+    #[test]
+    fn steering_last_queued_message_runs_ahead_of_regular_queued_messages() {
+        let mut queue = Vec::new();
+        insert_queued(&mut queue, q(1, "first", BusySendMode::Queue));
+        insert_queued(&mut queue, q(2, "second", BusySendMode::Queue));
+        insert_queued(&mut queue, q(3, "third", BusySendMode::Queue));
+
+        // Promote the last item to Steer: it must jump ahead of regular queued items
+        reprioritize_queued(&mut queue, 3, BusySendMode::Steer);
+        assert_eq!(queue[0].id, 3);
+        assert_eq!(queue[1].id, 1);
+        assert_eq!(queue[2].id, 2);
+
+        let first_out = pop_next_queued(&mut queue).expect("steered item first");
+        assert_eq!(first_out.id, 3);
+        assert_eq!(first_out.mode, BusySendMode::Steer);
+
+        let second_out = pop_next_queued(&mut queue).expect("remaining FIFO");
+        assert_eq!(second_out.id, 1);
+    }
 
     #[test]
     fn simple_messages_skip_plan_and_complex_tasks_generate_one() {
@@ -1468,16 +3698,30 @@ mod tests {
     }
 }
 
+fn parse_state(raw: &str) -> State {
+    match raw {
+        "working" => State::Working,
+        "waiting" => State::Waiting,
+        "fault" => State::Fault,
+        _ => State::Idle,
+    }
+}
+
 fn step(title: &str, detail: &str, state: State, output: &str) -> Step {
+    step_with_input(title, detail, state, "", output)
+}
+
+fn step_with_input(title: &str, detail: &str, state: State, input: &str, output: &str) -> Step {
     Step {
         title: title.into(),
         detail: detail.into(),
         state,
+        input: input.into(),
         output: output.into(),
     }
 }
 
-// ---------- Memory, as the mockup hears it ----------
+// ---------- Memory, as the preview hears it ----------
 
 /// What a message asks of a bot's memory.
 enum Asked {
@@ -1609,25 +3853,37 @@ fn reply(text: &str) -> Kind {
 }
 
 /// A conversation with nothing in it yet.
-fn blank(id: u32, bot: Option<u32>) -> Session {
+pub(super) fn blank(id: u32, bot: Option<u32>, workspace: &str) -> Session {
     Session {
         id,
         bot,
         group: None,
         typing: None,
         title: String::new(),
-        workspace: WORKSPACE.into(),
+        workspace: workspace.into(),
         when: "Now".into(),
         files: Vec::new(),
         entries: Vec::new(),
         plan: Vec::new(),
+        subagents: Vec::new(),
+        queue: Vec::new(),
+        background_queue: Vec::new(),
+        active_routine: None,
         busy: false,
         fault: None,
+        usage: None,
         run: 0,
     }
 }
 
-fn session(id: u32, bot: Option<u32>, title: &str, when: &str, kinds: Vec<Kind>) -> Session {
+fn session(
+    id: u32,
+    bot: Option<u32>,
+    workspace: &str,
+    title: &str,
+    when: &str,
+    kinds: Vec<Kind>,
+) -> Session {
     Session {
         title: title.into(),
         when: when.into(),
@@ -1640,12 +3896,12 @@ fn session(id: u32, bot: Option<u32>, title: &str, when: &str, kinds: Vec<Kind>)
                 ..Entry::new(id * 100 + entry, kind)
             })
             .collect(),
-        ..blank(id, bot)
+        ..blank(id, bot, workspace)
     }
 }
 
 /// Three bots working out a release together.
-fn sample_group() -> Session {
+fn sample_group(workspace: &str) -> Session {
     let mut release = Session {
         group: Some(Group {
             name: RwSignal::new("Lantern release".into()),
@@ -1654,6 +3910,7 @@ fn sample_group() -> Session {
         ..session(
             RELEASE_GROUP,
             None,
+            workspace,
             "",
             "Monday",
             vec![
@@ -1667,7 +3924,7 @@ fn sample_group() -> Session {
     for (index, bot) in [(1, CHIEF), (2, ENGINEER), (3, WATCH)] {
         release.entries[index].from = Some(bot);
     }
-    release.entries[0].at = Some("Monday 16:05");
+    release.entries[0].at = Some("Monday 16:05".into());
     release.entries[0].read = true;
     let pin = |emoji: &str, by| Pinned {
         emoji: emoji.into(),
@@ -1680,30 +3937,70 @@ fn sample_group() -> Session {
 }
 
 /// Three chats, then the conversation of each sample bot, then a group.
-fn sample_sessions() -> Vec<Session> {
+fn sample_sessions(workspace: &str) -> Vec<Session> {
     let sync = Session {
         files: vec!["tests/sync.rs".into(), "src/client.rs".into()],
         plan: plan(&["Reproduce", "Find the cause", "Edit", "Verify"], 2),
+        subagents: vec![Subagent {
+            id: "sub-sync-runner".into(),
+            role: "Test Runner".into(),
+            prompt: "Run tests/sync.rs 20 times and isolate the timing race.".into(),
+            model: "Qwen4 35B".into(),
+            state: State::Idle,
+            detail: "Done".into(),
+            steps: vec![step_with_input(
+                "Ran sync suite 20 times",
+                "4 failed",
+                State::Fault,
+                "cargo test sync -- --nocapture",
+                "test sync::delivers_in_order ... FAILED\n  expected 3 messages, found 2\n\n20 runs, 16 passed, 4 failed",
+            )],
+            messages: vec![SubagentNote {
+                from_user: false,
+                text: "Confirmed the 50ms sleep races whenever the server ack takes >50ms.".into(),
+            }],
+            summary: Some("Reproduced 4/20 failures caused by fixed 50ms sleep before server ack.".into()),
+        }],
+        usage: Some(UsageStats {
+            model: "Qwen4 35B".into(),
+            input_tokens: 4_820,
+            output_tokens: 612,
+            cached_tokens: 3_940,
+            elapsed_ms: 2_340,
+        }),
         ..session(
             1,
             None,
+            workspace,
             "Fix the flaky sync test",
             "9:14",
             vec![
                 said("The sync test fails about one run in five. Find out why and fix it."),
                 reply("I’ll reproduce it first, then look at how the test waits for the server."),
+                Kind::Subagent {
+                    id: "sub-sync-runner".into(),
+                    role: "Test Runner".into(),
+                },
                 Kind::Steps(vec![
-                    step(
+                    step_with_input(
                         "Searched the workspace",
                         "3 matches",
                         State::Idle,
+                        "rg \"delivers_in_order\" tests/ src/",
                         "tests/sync.rs\nsrc/client.rs\nsrc/server.rs",
                     ),
-                    step("Read tests/sync.rs", "148 lines", State::Idle, ""),
-                    step(
+                    step_with_input(
+                        "Read tests/sync.rs",
+                        "148 lines",
+                        State::Idle,
+                        "read_file tests/sync.rs (1..148)",
+                        "",
+                    ),
+                    step_with_input(
                         "Ran the sync test 20 times",
                         "4 failed",
                         State::Fault,
+                        "cargo test sync -- --nocapture",
                         "test sync::delivers_in_order ... FAILED\n  expected 3 messages, found 2\n\n20 runs, 16 passed, 4 failed",
                     ),
                 ]),
@@ -1715,16 +4012,21 @@ fn sample_sessions() -> Vec<Session> {
                     file: "tests/sync.rs".into(),
                     removed: vec!["sleep(Duration::from_millis(50)).await;".into()],
                     added: vec!["client.acknowledged().await?;".into()],
+                    reverted: false,
                 },
                 Kind::Ask(Request {
-                    question: "Edit tests/sync.rs, then run the test 20 more times.",
+                    id: "req-sync-1".into(),
+                    question: "Edit tests/sync.rs, then run the test 20 more times.".into(),
+                    command: Some("cargo test sync".into()),
                     edits: true,
                     runs: true,
+                    web: false,
                     answer: None,
                     then: &SYNC_ACTIONS,
                     outcome: "Fixed. The test now waits for the server to acknowledge the message, \
-                              and it passed 20 runs out of 20.",
-                    refused: "Nothing was changed. Ask again when you want the edit.",
+                              and it passed 20 runs out of 20."
+                        .into(),
+                    refused: "Nothing was changed. Ask again when you want the edit.".into(),
                 }),
             ],
         )
@@ -1736,20 +4038,25 @@ fn sample_sessions() -> Vec<Session> {
         ..session(
             5,
             None,
+            workspace,
             "Check for security advisories",
             "8:30",
             vec![
                 said("Check whether any of our dependencies have known security advisories."),
                 reply("I’ve read the lockfile. The audit needs to run a command."),
                 Kind::Ask(Request {
-                    question: "Run cargo audit in ~/projects/lantern. It changes no files.",
+                    id: "req-audit-1".into(),
+                    question: format!("Run cargo audit in {workspace}. It changes no files."),
+                    command: Some("cargo audit".into()),
                     edits: false,
                     runs: true,
+                    web: false,
                     answer: None,
                     then: &AUDIT_ACTIONS,
                     outcome:
-                        "Two advisories, both in crates used only by tests. Updating them is safe.",
-                    refused: "I didn’t run the audit. Ask again when you want it.",
+                        "Two advisories, both in crates used only by tests. Updating them is safe."
+                            .into(),
+                    refused: "I didn’t run the audit. Ask again when you want it.".into(),
                 }),
             ],
         )
@@ -1758,6 +4065,7 @@ fn sample_sessions() -> Vec<Session> {
     let config = session(
         4,
         None,
+        workspace,
         "Rename the config keys",
         "Monday",
         vec![
@@ -1771,6 +4079,7 @@ fn sample_sessions() -> Vec<Session> {
     let mut chief = session(
         CHIEF_SESSION,
         Some(CHIEF),
+        workspace,
         "",
         "8:00",
         vec![
@@ -1788,6 +4097,7 @@ fn sample_sessions() -> Vec<Session> {
     let mut engineer = session(
         ENGINEER_SESSION,
         Some(ENGINEER),
+        workspace,
         "",
         "Monday",
         vec![
@@ -1796,13 +4106,16 @@ fn sample_sessions() -> Vec<Session> {
             Kind::Remembered(4),
             reply("Mind if I run its tests now, to be sure nothing still reads them?"),
             Kind::Ask(Request {
-                question: "Run cargo test config in ~/projects/lantern. It changes no files.",
+                id: "req-eng-1".into(),
+                question: format!("Run cargo test config in {workspace}. It changes no files."),
+                command: Some("cargo test config".into()),
                 edits: false,
                 runs: true,
+                web: false,
                 answer: None,
                 then: &CONFIG_ACTIONS,
-                outcome: "All 9 pass, and nothing reads the old names any more.",
-                refused: "No problem. I’ll leave them for now.",
+                outcome: "All 9 pass, and nothing reads the old names any more.".into(),
+                refused: "No problem. I’ll leave them for now.".into(),
             }),
         ],
     );
@@ -1818,6 +4131,7 @@ fn sample_sessions() -> Vec<Session> {
         ..session(
             ARCHIVIST_SESSION,
             Some(ARCHIVIST),
+            "~/notes",
             "",
             "8:52",
             vec![
@@ -1834,10 +4148,11 @@ fn sample_sessions() -> Vec<Session> {
     archivist.entries.iter_mut().for_each(mark_read);
 
     let mut watch = Session {
-        fault: Some(UNREACHED),
+        fault: Some(UNREACHED.into()),
         ..session(
             WATCH_SESSION,
             Some(WATCH),
+            workspace,
             "",
             "Yesterday",
             vec![
@@ -1868,7 +4183,7 @@ fn sample_sessions() -> Vec<Session> {
         engineer,
         archivist,
         watch,
-        sample_group(),
+        sample_group(workspace),
     ]
 }
 
@@ -1914,10 +4229,10 @@ fn sample_facts() -> Vec<Fact> {
 }
 
 fn sample_log() -> Vec<Work> {
-    let work = |bot, day, at, what: &str| Work {
+    let work = |bot, day: &str, at: &str, what: &str| Work {
         bot,
-        day,
-        at,
+        day: day.into(),
+        at: at.into(),
         what: what.into(),
     };
     vec![

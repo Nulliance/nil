@@ -1,5 +1,5 @@
-//! The mockup of the app: a navigation rail and one main plate. Layout is
-//! defined in `app.css`.
+//! The Null Agent application frame: a navigation rail and one main plate.
+//! Layout is defined in `app.css`.
 
 mod bots;
 mod cards;
@@ -15,16 +15,19 @@ mod models;
 mod pages;
 mod palette;
 mod rail;
+mod settings;
 mod store;
 
 use leptos::{ev, prelude::*};
 
 use crate::{
     bench::Bench,
+    components::{Button, Glyph, Size, Tone},
     theme::{use_appearance, Appearance},
 };
 use layout::{Edge, Layout, ResizeHandle};
 use rail::Rail;
+use settings::SettingsTab;
 use store::Store;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -53,12 +56,19 @@ pub struct Frame {
     pub view: RwSignal<View>,
     /// The finder, over whatever is showing.
     pub finding: RwSignal<bool>,
+    /// Which section of Settings is active.
+    pub settings_tab: RwSignal<SettingsTab>,
 }
 
 impl Frame {
     pub fn go(&self, view: View) {
         self.finding.set(false);
         self.view.set(view);
+    }
+
+    pub fn open_settings(&self, tab: SettingsTab) {
+        self.settings_tab.set(tab);
+        self.go(View::Settings);
     }
 
     pub fn open_chat(&self, store: Store, id: u32) {
@@ -95,14 +105,22 @@ pub fn App() -> impl IntoView {
     let frame = Frame {
         view: RwSignal::new(View::Dashboard),
         finding: RwSignal::new(false),
+        settings_tab: RwSignal::new(SettingsTab::General),
     };
     let on_bench = Memo::new(move |_| frame.view.get() == View::Components);
 
     // Lives as long as the app does
     let _shortcut = window_event_listener(ev::keydown, move |event| {
-        if (event.ctrl_key() || event.meta_key()) && event.key().eq_ignore_ascii_case("k") {
+        let accel = event.ctrl_key() || event.meta_key();
+        if accel && event.key().eq_ignore_ascii_case("k") {
             event.prevent_default();
             frame.finding.update(|finding| *finding = !*finding);
+        } else if accel && event.key() == "," {
+            event.prevent_default();
+            frame.go(View::Settings);
+        } else if accel && event.key().eq_ignore_ascii_case("n") {
+            event.prevent_default();
+            frame.go(View::Chats);
         }
     });
 
@@ -137,7 +155,7 @@ fn Shell(store: Store, frame: Frame, appearance: Appearance) -> impl IntoView {
                     }
                     View::Chats => view! { <chats::Chats store=store frame=frame /> }.into_any(),
                     View::Chat => {
-                        (move || view! { <chat::ChatView store=store id=chat.get() /> }).into_any()
+                        (move || view! { <chat::ChatView store=store frame=frame id=chat.get() /> }).into_any()
                     }
                     View::Bots => view! { <bots::Bots store=store frame=frame /> }.into_any(),
                     View::Bot => {
@@ -151,16 +169,46 @@ fn Shell(store: Store, frame: Frame, appearance: Appearance) -> impl IntoView {
                     }
                     View::NewGroup => view! { <groups::NewGroup store=store frame=frame /> }.into_any(),
                     View::Schedules => view! { <pages::Schedules store=store frame=frame /> }.into_any(),
-                    View::Skills => view! { <pages::Skills store=store /> }.into_any(),
+                    View::Skills => view! { <pages::Skills store=store frame=frame /> }.into_any(),
                     View::Memory => view! { <pages::Memory store=store /> }.into_any(),
                     View::Settings => {
-                        view! { <pages::Settings store=store frame=frame appearance=appearance /> }.into_any()
+                        view! { <settings::Settings store=store frame=frame appearance=appearance /> }.into_any()
                     }
                 }}
             </main>
             <Show when=move || frame.finding.get()>
                 <palette::Palette store=store frame=frame />
             </Show>
+            <Toasts store=store />
         </div>
+    }
+}
+
+#[component]
+fn Toasts(store: Store) -> impl IntoView {
+    view! {
+        <Show when=move || !store.toasts.with(Vec::is_empty)>
+            <div class="toasts" role="status" aria-live="polite">
+                <For each=move || store.toasts.get() key=|t| t.id let:toast>
+                    {
+                        let tid = toast.id;
+                        let dismiss = Callback::new(move |()| store.dismiss_toast(tid));
+                        view! {
+                            <div class="toast rimmed" class:toast--fault=toast.fault>
+                                <span class="toast__msg">{toast.message}</span>
+                                <Button
+                                    label="Dismiss"
+                                    tone=Tone::Quiet
+                                    size=Size::Small
+                                    icon=Glyph::Close
+                                    icon_only=true
+                                    on_press=dismiss
+                                />
+                            </div>
+                        }
+                    }
+                </For>
+            </div>
+        </Show>
     }
 }

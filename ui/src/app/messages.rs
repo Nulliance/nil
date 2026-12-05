@@ -5,13 +5,16 @@
 use leptos::{html, prelude::*};
 
 use super::{
+    cards::ProviderNotice,
     memory::Remembered,
     message_menu::{anchor, reveal, MessageMenu, Picked},
     store::{Answer, Entry, Kind, Pinned, Store},
+    Frame,
 };
 use crate::components::{
-    glide, phase_of, presence, Bubble, Button, Change, Changing, Composer, Note, Panel, Phase,
-    Reaction, Size, Speaker, State, Steps, Submission, Tone, Typing,
+    glide, phase_of, presence, Bubble, Button, Change, Changing, Composer, Glyph, Note, Panel,
+    Phase, Reaction, Size, Speaker, State, Status, Steps, StreamingBubble, Submission, Thinking,
+    Tone, Typing,
 };
 
 /// An entry, with what its neighbours say about how to draw it.
@@ -99,7 +102,12 @@ impl Drafting {
 
 /// The conversation of a bot, or of a group.
 #[component]
-pub fn Conversation(store: Store, session: u32) -> impl IntoView {
+pub fn Conversation(
+    store: Store,
+    frame: Frame,
+    session: u32,
+    #[prop(optional)] on_inspect_subagent: Option<Callback<()>>,
+) -> impl IntoView {
     let bot = untrack(|| store.read(session, |s| s.bot));
     let grouped = bot.is_none();
     let name = Signal::derive(move || match bot {
@@ -175,13 +183,21 @@ pub fn Conversation(store: Store, session: u32) -> impl IntoView {
         }
     });
     let retry = Callback::new(move |()| store.retry(session));
+    let stop = Callback::new(move |()| store.stop(session));
+    let regenerate = Callback::new(move |entry: u32| store.regenerate(session, entry));
     let close = Callback::new(move |()| writing.menu.set(None));
 
     // What the thread holds, in order, the sign of writing or of trouble last
     let all = Memo::new(move |_| store.read(session, |s| lines(&s.entries)));
     let items = Memo::new(move |_| {
         let mut items: Vec<Item> = all.with(|lines| lines.iter().map(|l| item(&l.entry)).collect());
-        if working.get() {
+        let has_live_stream = all.with(|lines| {
+            lines.iter().any(|l| match l.entry.kind {
+                Kind::Streaming(s) => s.is_streaming_untracked(),
+                _ => false,
+            })
+        });
+        if working.get() && !has_live_stream {
             items.extend(writer.get().map(Item::Typing));
         } else if faulted.get() {
             items.push(Item::Fault);
@@ -192,7 +208,9 @@ pub fn Conversation(store: Store, session: u32) -> impl IntoView {
     let place = move |wanted: Item| {
         let phase = phase_of(shown, wanted);
         let held = match wanted {
-            Item::Entry { .. } => draw(store, session, grouped, writing, all, wanted),
+            Item::Entry { .. } => {
+                draw(store, session, grouped, writing, all, wanted, on_inspect_subagent)
+            }
             Item::Typing(bot) => {
                 let name = Signal::derive(move || store.bot_name(bot));
                 let look = grouped.then(|| Signal::derive(move || store.look(bot)));
@@ -201,7 +219,7 @@ pub fn Conversation(store: Store, session: u32) -> impl IntoView {
             Item::Fault => {
                 let why = Memo::new(move |last: Option<&String>| {
                     store
-                        .read(session, |s| s.fault.map(str::to_string))
+                        .read(session, |s| s.fault.clone())
                         .or_else(|| last.cloned())
                         .unwrap_or_default()
                 });
@@ -238,8 +256,20 @@ pub fn Conversation(store: Store, session: u32) -> impl IntoView {
     let column = NodeRef::<html::Div>::new();
     glide(column);
 
-    // Keeps the newest message in view. A reaction further up moves nothing
+    // Keeps the newest message in view unless the user scrolled up to read earlier messages
     let scroll = NodeRef::<html::Div>::new();
+    let pinned_bottom = RwSignal::new(true);
+    let on_scroll = move |_| {
+        if let Some(el) = scroll.get_untracked() {
+            pinned_bottom.set(el.scroll_top().abs() <= 48);
+        }
+    };
+    let jump_latest = Callback::new(move |()| {
+        pinned_bottom.set(true);
+        if let Some(el) = scroll.get_untracked() {
+            el.set_scroll_top(0);
+        }
+    });
     let newest = Memo::new(move |_| {
         store.read(session, |s| {
             (s.entries.len(), s.entries.last().map(|e| e.id), s.typing)
@@ -248,18 +278,25 @@ pub fn Conversation(store: Store, session: u32) -> impl IntoView {
     Effect::new(move |_| {
         newest.track();
         working.track();
+        if !pinned_bottom.get_untracked() {
+            return;
+        }
         request_animation_frame(move || {
             // The view may be gone by now
             if let Some(el) = scroll.try_get_untracked().flatten() {
-                // The scroller is reversed in `app.css`, so zero is the newest
-                el.set_scroll_top(0);
+                if el.scroll_top().abs() <= 64 {
+                    // The scroller is reversed in `app.css`, so zero is the newest
+                    el.set_scroll_top(0);
+                }
             }
         });
     });
 
+    let bg_queue = Memo::new(move |_| store.read(session, |s| s.background_queue.clone()));
+
     view! {
         <section class="talk" aria-label="Conversation">
-            <div class="thread thread--messages" node_ref=scroll>
+            <div class="thread thread--messages" node_ref=scroll on:scroll=on_scroll>
                 <div class="thread__column thread__column--messages" node_ref=column aria-live="polite">
                     <Show when=move || empty.get()>
                         <Note text=Signal::derive(move || {
@@ -275,19 +312,76 @@ pub fn Conversation(store: Store, session: u32) -> impl IntoView {
                     </For>
                 </div>
             </div>
+            <Show when=move || !pinned_bottom.get()>
+                <div class="jump-latest">
+                    <Button
+                        label="Jump to latest"
+                        tone=Tone::Secondary
+                        size=Size::Small
+                        on_press=jump_latest
+                    />
+                </div>
+            </Show>
             <div class="dock">
-                <Composer
-                    compact=true
-                    working=Signal::stored(false)
-                    model=store.model_choice(bot)
-                    placeholder=Signal::derive(move || format!("Message {}", name.get()))
-                    draft=writing.draft
-                    context=context
-                    on_dismiss=dismiss
-                    mentions=mentions
-                    on_send=send
-                    on_stop=Callback::new(|()| {})
-                />
+                <div class="composer-stack">
+                    <Show when=move || !bg_queue.with(Vec::is_empty)>
+                        <ul class="queue-tray rimmed" aria-label="Queued background tasks">
+                            <For each=move || bg_queue.get() key=|task| task.id let:task>
+                                {
+                                    let tid = task.id;
+                                    let dismiss_task = Callback::new(move |()| {
+                                        store.dismiss_background_task(session, tid);
+                                    });
+                                    view! {
+                                        <li class="queue-item">
+                                            <div class="queue-item__body">
+                                                <span class="queue-item__tag">"Waiting behind you"</span>
+                                                <span class="queue-item__text">{task.label}</span>
+                                            </div>
+                                            <div class="queue-item__actions">
+                                                <Button
+                                                    label="Dismiss"
+                                                    tone=Tone::Quiet
+                                                    size=Size::Small
+                                                    icon=Glyph::Close
+                                                    icon_only=true
+                                                    on_press=dismiss_task
+                                                />
+                                            </div>
+                                        </li>
+                                    }
+                                }
+                            </For>
+                        </ul>
+                    </Show>
+                    {bot.map(|bot_id| view! {
+                        <ProviderNotice
+                            store=store
+                            frame=frame
+                            model=Signal::derive(move || store.access(Some(bot_id)).model.get())
+                        />
+                    })}
+                    <Composer
+                        compact=true
+                        working=Signal::stored(false)
+                        stop_when=Signal::derive(move || working.get())
+                        model=store.model_choice(bot)
+                        placeholder=Signal::derive(move || {
+                            if working.get() {
+                                format!("Message {} to interrupt or redirect…", name.get())
+                            } else {
+                                format!("Message {}", name.get())
+                            }
+                        })
+                        draft=writing.draft
+                        context=context
+                        send_on_enter=store.send_on_enter()
+                        on_dismiss=dismiss
+                        mentions=mentions
+                        on_send=send
+                        on_stop=stop
+                    />
+                </div>
             </div>
             {move || {
                 writing.menu.get().map(|picked| view! {
@@ -298,6 +392,7 @@ pub fn Conversation(store: Store, session: u32) -> impl IntoView {
                         reacting=true
                         on_reply=reply
                         on_edit=edit
+                        on_regenerate=regenerate
                         deleting=true
                         on_close=close
                     />
@@ -353,7 +448,9 @@ fn item(entry: &Entry) -> Item {
     Item::Entry {
         id: entry.id,
         answered: matches!(&entry.kind, Kind::Ask(request) if request.answer.is_some()),
-        reply_by: entry.from.filter(|_| matches!(entry.kind, Kind::Reply(_))),
+        reply_by: entry
+            .from
+            .filter(|_| matches!(entry.kind, Kind::Reply(_) | Kind::Streaming(_))),
     }
 }
 
@@ -377,6 +474,7 @@ fn draw(
     writing: Drafting,
     all: Memo<Vec<Line>>,
     wanted: Item,
+    on_inspect_subagent: Option<Callback<()>>,
 ) -> AnyView {
     let Some(start) = all.with_untracked(|lines| find(lines, wanted)) else {
         return ().into_any();
@@ -389,8 +487,8 @@ fn draw(
                 .unwrap_or_else(|| last.unwrap_or(&start).clone())
         })
     };
-    let time = start.entry.at.map(|at| {
-        let at = if at == "Now" { "Today" } else { at };
+    let time = start.entry.at.clone().map(|at| {
+        let at = if at == "Now" { "Today".to_string() } else { at };
         view! { <Note text=at /> }
     });
     let body = match &start.entry.kind {
@@ -416,11 +514,25 @@ fn draw(
             .into_any()
         }
         Kind::Reply(_) => message(store, session, grouped, writing, line, false).into_any(),
+        Kind::Streaming(stream) => {
+            let stream = *stream;
+            let speaker = start.entry.from.filter(|_| grouped).map(|bot| {
+                untrack(|| Speaker {
+                    name: store.bot_name(bot),
+                    look: store.look(bot),
+                })
+            });
+            view! { <StreamingBubble stream=stream speaker=speaker /> }.into_any()
+        }
+        Kind::Thinking(block) => {
+            let block = *block;
+            view! { <div class="message-card"><Thinking block=block /></div> }.into_any()
+        }
         kind => {
             // A card stays put while what it shows changes, so that it can grow
             let carded = matches!(kind, Kind::Steps(_) | Kind::Change { .. })
                 || matches!(kind, Kind::Ask(request) if request.answer.is_none());
-            let shown = move || card(store, session, grouped, line.get().entry);
+            let shown = move || card(store, session, grouped, line.get().entry, on_inspect_subagent);
             if carded {
                 view! { <div class="message-card">{shown}</div> }.into_any()
             } else {
@@ -516,22 +628,70 @@ fn message(
 }
 
 /// Whatever happens between messages: work, requests, and notes of events.
-fn card(store: Store, session: u32, grouped: bool, entry: Entry) -> AnyView {
+fn card(
+    store: Store,
+    session: u32,
+    grouped: bool,
+    entry: Entry,
+    on_inspect_subagent: Option<Callback<()>>,
+) -> AnyView {
     let id = entry.id;
     let from = entry.from;
     match entry.kind {
-        Kind::Said { .. } | Kind::Reply(_) | Kind::Streaming(_) | Kind::Plan(_) => ().into_any(),
+        Kind::Said { .. }
+        | Kind::Reply(_)
+        | Kind::Thinking(_)
+        | Kind::Streaming(_)
+        | Kind::Plan(_) => ().into_any(),
         Kind::Steps(steps) => view! { <Steps steps=steps /> }.into_any(),
         Kind::Change {
             file,
             removed,
             added,
-        } => view! { <Change file=file removed=removed added=added /> }.into_any(),
+            reverted,
+        } => {
+            let revert = Callback::new(move |()| store.revert_change(session, id));
+            view! {
+                <Change
+                    file=file
+                    removed=removed
+                    added=added
+                    reverted=reverted
+                    on_revert=revert
+                />
+            }
+            .into_any()
+        }
+        Kind::Subagent { id: sub_id, role } => {
+            let sub_state = Signal::derive(move || {
+                store.read(session, |s| {
+                    s.subagents
+                        .iter()
+                        .find(|a| a.id == sub_id)
+                        .map_or(State::Idle, |a| a.state)
+                })
+            });
+            view! {
+                <div class="pointer">
+                    <Status state=sub_state label=format!("Subagent · {role}") />
+                    {on_inspect_subagent.map(|inspect| view! {
+                        <Button
+                            label="Inspect"
+                            size=Size::Small
+                            icon=Glyph::Bot
+                            on_press=inspect
+                        />
+                    })}
+                </div>
+            }
+            .into_any()
+        }
         Kind::Ask(request) => match request.answer {
             None => {
                 let answer =
                     move |answer| Callback::new(move |()| store.answer(session, id, answer));
                 let question = request.question;
+                let command = request.command;
                 let asker = from
                     .filter(|_| grouped)
                     .map(|bot| untrack(|| format!("{} is asking", store.bot_name(bot))))
@@ -548,6 +708,7 @@ fn card(store: Store, session: u32, grouped: bool, entry: Entry) -> AnyView {
                         }
                     >
                         <p>{question}</p>
+                        {command.map(|cmd| view! { <pre class="ask-cmd">{cmd}</pre> })}
                     </Panel>
                 }
                 .into_any()
@@ -573,6 +734,7 @@ fn card(store: Store, session: u32, grouped: bool, entry: Entry) -> AnyView {
             view! { <Note text=text /> }.into_any()
         }
         Kind::Routine(name) => view! { <Note text=format!("Schedule · {name}") /> }.into_any(),
+        Kind::Note(text) => view! { <Note text=text /> }.into_any(),
         Kind::Remembered(fact) => view! { <Remembered store=store fact=fact /> }.into_any(),
     }
 }

@@ -5,12 +5,12 @@ use leptos::prelude::*;
 
 use super::{
     cards::{state_word, Group, Header, Link, ModelPanel, PageHead, PermissionsPanel, Setting},
+    chat::SubagentCard,
     groups::GroupCard,
     layout::{Edge, ResizeHandle},
     memory::FactItem,
     messages::Conversation,
-    models,
-    store::{Bot, Store, WORKSPACE},
+    store::{Bot, Store},
     Frame, View,
 };
 use crate::components::{
@@ -27,8 +27,9 @@ fn ids(store: Store) -> Vec<u32> {
 pub fn Bots(store: Store, frame: Frame) -> impl IntoView {
     let count = Signal::derive(move || {
         format!(
-            "{} on this machine, sharing {WORKSPACE}",
-            store.bots.with(Vec::len)
+            "{} on this machine, sharing {}",
+            store.bots.with(Vec::len),
+            store.default_workspace()
         )
     });
     let add = Callback::new(move |()| frame.go(View::NewBot));
@@ -67,9 +68,10 @@ fn BotCard(store: Store, frame: Frame, id: u32) -> impl IntoView {
     let Some(bot) = untrack(|| store.bot(id)) else {
         return ().into_any();
     };
-    let name = untrack(|| store.bot_name(id));
-    let subtitle = untrack(|| format!("{} · {}", store.bot_kind(id), store.bot_model_name(id)));
-    let job = bot.job.get_untracked();
+    let name = Signal::derive(move || store.bot_name(id));
+    let subtitle =
+        Signal::derive(move || format!("{} · {}", store.bot_kind(id), store.bot_model_name(id)));
+    let job = bot.job;
     let state = Memo::new(move |_| store.bot_state(id));
     let open = Callback::new(move |()| frame.open_bot(store, id));
     let look = Signal::derive(move || store.look(id));
@@ -90,7 +92,7 @@ fn BotCard(store: Store, frame: Frame, id: u32) -> impl IntoView {
             waiting=Signal::derive(move || state.get() == State::Waiting)
             fault=Signal::derive(move || state.get() == State::Fault)
         >
-            <p class="card__line">{job}</p>
+            <p class="card__line">{move || job.get()}</p>
         </Panel>
     }
     .into_any()
@@ -136,7 +138,12 @@ pub fn BotView(store: Store, frame: Frame, id: u32) -> impl IntoView {
             />
         </Header>
         <div class="messenger" class:is-detailing=move || details.get()>
-            <Conversation store=store session=session />
+            <Conversation
+                store=store
+                frame=frame
+                session=session
+                on_inspect_subagent=Callback::new(move |()| details.set(true))
+            />
             <Show when=move || details.get()>
                 <ResizeHandle edge=Edge::Side />
                 <Details store=store frame=frame bot=bot.clone() />
@@ -152,7 +159,6 @@ pub fn BotView(store: Store, frame: Frame, id: u32) -> impl IntoView {
 fn Details(store: Store, frame: Frame, bot: Bot) -> impl IntoView {
     let id = bot.id;
     let session = bot.session;
-    let skills = store.skills.get_value();
     let uses = bot.uses.clone();
     let facts = Memo::new(move |_| {
         store.facts.with(|all| {
@@ -171,6 +177,7 @@ fn Details(store: Store, frame: Frame, bot: Bot) -> impl IntoView {
         })
     });
     let plan = Signal::derive(move || store.read(session, |s| s.plan.clone()));
+    let subagents = Memo::new(move |_| store.read(session, |s| s.subagents.clone()));
     let state = Signal::derive(move || store.bot_state(id));
     let nameless = Signal::derive({
         let name = bot.name;
@@ -180,7 +187,22 @@ fn Details(store: Store, frame: Frame, bot: Bot) -> impl IntoView {
         }
     });
     let promote = Callback::new(move |()| store.primary.set(Some(id)));
-    let (name, job, access, look) = (bot.name, bot.job, bot.access, bot.look);
+    let add_schedule = Callback::new(move |()| {
+        store.schedule_draft_bot.set(Some(id));
+        frame.go(View::Schedules);
+    });
+    let (name, job, instructions, workspace, access, look) = (
+        bot.name,
+        bot.job,
+        bot.instructions,
+        bot.workspace,
+        bot.access,
+        bot.look,
+    );
+    let default_ws = untrack(|| store.default_workspace());
+    let browse_ws = Callback::new(move |()| {
+        store.pick_folder_into(Callback::new(move |path| workspace.set(path)));
+    });
 
     view! {
         <aside class="details" aria-label="Details">
@@ -198,6 +220,27 @@ fn Details(store: Store, frame: Frame, bot: Bot) -> impl IntoView {
                 <div class="form">
                     <TextField label="Name" value=name error=nameless />
                     <TextField label="Job" value=job multiline=true />
+                    <TextField
+                        label="Instructions"
+                        value=instructions
+                        multiline=true
+                        placeholder="Extra tone, rules, or formatting preferences"
+                        hint="Appended to this bot’s system prompt."
+                    />
+                    <div class="inline-add">
+                        <TextField
+                            label="Workspace"
+                            value=workspace
+                            placeholder=default_ws
+                            icon=Glyph::Folder
+                            mono=true
+                            clearable=true
+                            hint="Leave blank to follow the default workspace."
+                        />
+                        <Show when=move || store.backend_connected.get()>
+                            <Button label="Browse" size=Size::Small on_press=browse_ws />
+                        </Show>
+                    </div>
                 </div>
             </Panel>
             <Panel title="Avatar">
@@ -208,7 +251,32 @@ fn Details(store: Store, frame: Frame, bot: Bot) -> impl IntoView {
                     <Plan steps=plan state=state />
                 </Group>
             </Show>
-            <Panel title="Its memory" subtitle="Shared memory is under Memory">
+            <Show when=move || !subagents.with(Vec::is_empty)>
+                <Group name="Subagents">
+                    {move || {
+                        subagents
+                            .get()
+                            .into_iter()
+                            .map(|agent| view! { <SubagentCard store=store session_id=session agent=agent /> })
+                            .collect_view()
+                    }}
+                </Group>
+            </Show>
+            <Panel
+                title="Its memory"
+                subtitle="Global memory also applies to every chat and bot"
+                footer=move || view! {
+                    <span class="panel__foot-note">
+                        {move || format!("Global memory · {} items", store.global_fact_count())}
+                    </span>
+                    <Button
+                        label="Open Memory"
+                        tone=Tone::Quiet
+                        size=Size::Small
+                        on_press=Callback::new(move |()| frame.go(View::Memory))
+                    />
+                }
+            >
                 <ul class="facts">
                     <For each=move || facts.get() key=|id| *id let:fact>
                         <FactItem store=store id=fact />
@@ -219,7 +287,20 @@ fn Details(store: Store, frame: Frame, bot: Bot) -> impl IntoView {
                 </Show>
             </Panel>
             <WorkLog store=store bot=id />
-            <Panel title="Schedules" subtitle="What it starts on its own">
+            <Panel
+                title="Schedules"
+                subtitle="What it starts on its own"
+                actions=move || view! {
+                    <Button
+                        label="New schedule"
+                        tone=Tone::Quiet
+                        size=Size::Small
+                        icon=Glyph::Plus
+                        icon_only=true
+                        on_press=add_schedule
+                    />
+                }
+            >
                 <div class="list">
                     <For each=move || routines.get() key=|r| r.0 let:routine>
                         <Link
@@ -235,19 +316,27 @@ fn Details(store: Store, frame: Frame, bot: Bot) -> impl IntoView {
                     <p>"Nothing scheduled."</p>
                 </Show>
             </Panel>
-            <PermissionsPanel edit=access.edit_freely run=access.run_freely />
+            <PermissionsPanel
+                edit=access.edit_freely
+                run=access.run_freely
+                web=access.web_freely
+            />
             <ModelPanel choice=store.model_choice(Some(id)) />
             <Panel title="Skills" subtitle="What it may reach for">
-                {skills
-                    .into_iter()
-                    .zip(uses)
-                    .map(|(skill, on)| {
-                        let blocked = Signal::derive(move || {
-                            (!skill.on.get()).then(|| "Off everywhere".to_string())
-                        });
-                        view! { <Setting label=skill.name on=on blocked=blocked /> }
-                    })
-                    .collect_view()}
+                {move || {
+                    store
+                        .skills
+                        .get()
+                        .into_iter()
+                        .zip(uses.clone())
+                        .map(|(skill, on)| {
+                            let blocked = Signal::derive(move || {
+                                (!skill.on.get()).then(|| "Off everywhere".to_string())
+                            });
+                            view! { <Setting label=skill.name on=on blocked=blocked /> }
+                        })
+                        .collect_view()
+                }}
             </Panel>
             <Removal store=store frame=frame id=id />
         </aside>
@@ -259,12 +348,12 @@ fn Details(store: Store, frame: Frame, bot: Bot) -> impl IntoView {
 fn WorkLog(store: Store, bot: u32) -> impl IntoView {
     let days = Memo::new(move |_| {
         store.log.with(|all| {
-            let mut days: Vec<(&str, Vec<(&str, String)>)> = Vec::new();
+            let mut days: Vec<(String, Vec<(String, String)>)> = Vec::new();
             for work in all.iter().filter(|work| work.bot == bot) {
-                let line = (work.at, work.what.clone());
+                let line = (work.at.clone(), work.what.clone());
                 match days.last_mut() {
                     Some((day, lines)) if *day == work.day => lines.push(line),
-                    _ => days.push((work.day, vec![line])),
+                    _ => days.push((work.day.clone(), vec![line])),
                 }
             }
             days
@@ -340,9 +429,11 @@ fn Removal(store: Store, frame: Frame, id: u32) -> impl IntoView {
 pub fn NewBot(store: Store, frame: Frame) -> impl IntoView {
     let name = RwSignal::new(String::new());
     let job = RwSignal::new(String::new());
+    let instructions = RwSignal::new(String::new());
+    let workspace = RwSignal::new(String::new());
     let model = RwSignal::new(store.chat_access.model.get_untracked());
     let choice = ModelChoice {
-        models: &models::MODELS,
+        models: store.all_models(),
         chosen: model,
         favorites: store.favorites,
     };
@@ -362,10 +453,16 @@ pub fn NewBot(store: Store, frame: Frame) -> impl IntoView {
         let id = store.create_bot(
             name.get_untracked().trim().to_string(),
             job.get_untracked().trim().to_string(),
+            instructions.get_untracked().trim().to_string(),
+            workspace.get_untracked().trim().to_string(),
             look.get_untracked(),
             model.get_untracked(),
         );
         frame.open_bot(store, id);
+    });
+    let default_ws = untrack(|| store.default_workspace());
+    let browse_ws = Callback::new(move |()| {
+        store.pick_folder_into(Callback::new(move |path| workspace.set(path)));
     });
 
     view! {
@@ -400,6 +497,26 @@ pub fn NewBot(store: Store, frame: Frame) -> impl IntoView {
                         placeholder="Drafts release notes from merged changes."
                         hint="What it is for, what it should look at, and when it should ask you."
                     />
+                    <TextField
+                        label="Instructions (optional)"
+                        value=instructions
+                        multiline=true
+                        placeholder="Use bullet points grouped by Added, Changed and Fixed."
+                    />
+                    <div class="inline-add">
+                        <TextField
+                            label="Workspace (optional)"
+                            value=workspace
+                            placeholder=default_ws
+                            icon=Glyph::Folder
+                            mono=true
+                            clearable=true
+                            hint="Leave blank to share the default workspace."
+                        />
+                        <Show when=move || store.backend_connected.get()>
+                            <Button label="Browse" size=Size::Small on_press=browse_ws />
+                        </Show>
+                    </div>
                     <div class="field">
                         <span class="field__label">"Model"</span>
                         <div class="choice-row">
@@ -407,7 +524,7 @@ pub fn NewBot(store: Store, frame: Frame) -> impl IntoView {
                         </div>
                         <p class="field__note">
                             {move || {
-                                if models::is_local(model.get()) {
+                                if store.is_local_model(&model.get()) {
                                     "Runs on this machine and works offline."
                                 } else {
                                     "What it is sent leaves this machine."

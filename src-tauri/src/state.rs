@@ -1,0 +1,727 @@
+//! Persistent desktop state, atomic disk storage, permission gates,
+//! priority message queues, and live run / subagent coordination.
+
+use std::{
+    collections::HashMap,
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use chrono::Local;
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter};
+use tokio::sync::{mpsc, oneshot, watch};
+
+use crate::{
+    mcp::McpRemoteTool,
+    protocol::{
+        AppSettings, BackendEvent, BootstrapState, BotDto, BusySendMode, EntryDto, EntryKindDto,
+        FactDto, SessionDto, SkillDto, SubagentDto, SubagentMessageDto, WorkDto,
+        BACKEND_EVENT_CHANNEL,
+    },
+};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FileSnapshot {
+    pub path: String,
+    /// `None` means the file did not exist before the edit (revert removes it).
+    pub previous_content: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PersistedState {
+    pub bootstrap: BootstrapState,
+    pub next_id: u32,
+    /// Keyed by `"{session_id}:{entry_id}"` or `"{session_id}:{file}"` for reverting diffs.
+    pub file_snapshots: HashMap<String, FileSnapshot>,
+}
+
+impl Default for PersistedState {
+    fn default() -> Self {
+        let settings = AppSettings::default();
+        let ws = settings.default_workspace.clone();
+        let skills = default_skills();
+        let skill_flags = skills.iter().map(|s| s.on).collect::<Vec<_>>();
+        let primary_bot = BotDto {
+            id: 1,
+            name: "Atlas".into(),
+            job: "General software engineering, codebase research, and workspace automation.".into(),
+            instructions: "Be concise, verify changes with real tools, and report exact file paths.".into(),
+            workspace: String::new(),
+            color: Some("#68acff".into()),
+            session: 11,
+            model: settings.default_model.clone(),
+            edit_freely: settings.permissions.edit_freely,
+            run_freely: settings.permissions.run_freely,
+            web_freely: settings.permissions.web_freely,
+            skill_enabled: skill_flags,
+        };
+        let bot_session = SessionDto {
+            id: 11,
+            bot: Some(1),
+            group_name: None,
+            group_members: Vec::new(),
+            title: "Atlas".into(),
+            workspace: ws.clone(),
+            when: "Today".into(),
+            files: Vec::new(),
+            entries: Vec::new(),
+            plan: Vec::new(),
+            subagents: Vec::new(),
+            fault: None,
+            usage: None,
+        };
+        let starter_chat = SessionDto {
+            id: 1,
+            bot: None,
+            group_name: None,
+            group_members: Vec::new(),
+            title: "New chat".into(),
+            workspace: ws,
+            when: "Just now".into(),
+            files: Vec::new(),
+            entries: Vec::new(),
+            plan: Vec::new(),
+            subagents: Vec::new(),
+            fault: None,
+            usage: None,
+        };
+        Self {
+            bootstrap: BootstrapState {
+                settings,
+                bots: vec![primary_bot],
+                sessions: vec![starter_chat, bot_session],
+                routines: Vec::new(),
+                facts: Vec::new(),
+                log: Vec::new(),
+                skills,
+                primary_bot: Some(1),
+            },
+            next_id: 2000,
+            file_snapshots: HashMap::new(),
+        }
+    }
+}
+
+pub fn default_skills() -> Vec<SkillDto> {
+    vec![
+        SkillDto {
+            id: "files".into(),
+            name: "Files".into(),
+            about: "Read, search and edit files in the workspace.".into(),
+            on: true,
+        },
+        SkillDto {
+            id: "terminal".into(),
+            name: "Terminal".into(),
+            about: "Run commands and read what they print.".into(),
+            on: true,
+        },
+        SkillDto {
+            id: "web_search".into(),
+            name: "Web search".into(),
+            about: "Look things up and cite where they came from.".into(),
+            on: true,
+        },
+        SkillDto {
+            id: "browser".into(),
+            name: "Browser".into(),
+            about: "Open pages and fill in forms.".into(),
+            on: false,
+        },
+        SkillDto {
+            id: "messages".into(),
+            name: "Messages".into(),
+            about: "Send you updates in a chat app.".into(),
+            on: false,
+        },
+        SkillDto {
+            id: "schedules".into(),
+            name: "Schedules".into(),
+            about: "Start work at times you set.".into(),
+            on: true,
+        },
+    ]
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PermissionDecision {
+    Allowed,
+    Always,
+    Declined,
+}
+
+#[derive(Clone, Debug)]
+pub struct QueuedItem {
+    pub queue_id: u32,
+    pub text: String,
+    pub files: Vec<String>,
+    pub reply_to: Option<u32>,
+    pub mode: BusySendMode,
+}
+
+pub struct ActiveRun {
+    pub generation: u64,
+    pub cancel: watch::Sender<bool>,
+    pub active_routine: Option<(u32, String)>,
+}
+
+pub struct SubagentHandle {
+    pub cancel: watch::Sender<bool>,
+    pub inbox: mpsc::UnboundedSender<String>,
+}
+
+pub struct AppState {
+    pub data: Mutex<PersistedState>,
+    pub runs: Mutex<HashMap<u32, ActiveRun>>,
+    pub queues: Mutex<HashMap<u32, Vec<QueuedItem>>>,
+    pub permissions: Mutex<HashMap<String, oneshot::Sender<PermissionDecision>>>,
+    pub subagents: Mutex<HashMap<String, SubagentHandle>>,
+    /// Cached MCP tool schemas keyed by server ID so we don't respawn stdio servers every turn.
+    pub mcp_cache: Mutex<HashMap<String, (Instant, Vec<McpRemoteTool>)>>,
+    pub http: reqwest::Client,
+    emitter: Mutex<Option<AppHandle>>,
+}
+
+impl AppState {
+    pub fn load() -> Arc<Self> {
+        let state = load_persisted_state().unwrap_or_default();
+        let http = reqwest::Client::builder()
+            .user_agent("NullAgent/0.1")
+            .connect_timeout(Duration::from_secs(15))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        Arc::new(Self {
+            data: Mutex::new(state),
+            runs: Mutex::new(HashMap::new()),
+            queues: Mutex::new(HashMap::new()),
+            permissions: Mutex::new(HashMap::new()),
+            subagents: Mutex::new(HashMap::new()),
+            mcp_cache: Mutex::new(HashMap::new()),
+            http,
+            emitter: Mutex::new(None),
+        })
+    }
+
+    pub fn invalidate_mcp_cache(&self) {
+        if let Ok(mut guard) = self.mcp_cache.lock() {
+            guard.clear();
+        }
+    }
+
+    pub fn attach_handle(&self, handle: AppHandle) {
+        if let Ok(mut guard) = self.emitter.lock() {
+            *guard = Some(handle);
+        }
+    }
+
+    pub fn emit(&self, event: BackendEvent) {
+        if let Ok(guard) = self.emitter.lock() {
+            if let Some(handle) = guard.as_ref() {
+                let _ = handle.emit(BACKEND_EVENT_CHANNEL, &event);
+            }
+        }
+    }
+
+    pub fn next_id(&self) -> u32 {
+        let mut guard = self.data.lock().expect("state mutex poisoned");
+        guard.next_id = guard.next_id.saturating_add(1);
+        guard.next_id
+    }
+
+    pub fn save(&self) {
+        let snapshot = {
+            let guard = self.data.lock().expect("state mutex poisoned");
+            guard.clone()
+        };
+        let _ = save_persisted_state(&snapshot);
+    }
+
+    pub fn settings(&self) -> AppSettings {
+        self.data
+            .lock()
+            .expect("state mutex poisoned")
+            .bootstrap
+            .settings
+            .clone()
+    }
+
+    /// Registers a new active run for `session_id`, cancelling any previous in-flight run.
+    pub fn start_run(
+        &self,
+        session_id: u32,
+        active_routine: Option<(u32, String)>,
+    ) -> (u64, watch::Receiver<bool>, Option<(u32, String)>) {
+        let mut runs = self.runs.lock().expect("runs mutex poisoned");
+        let mut generation = 1u64;
+        let mut displaced_routine = None;
+        if let Some(prev) = runs.remove(&session_id) {
+            generation = prev.generation.saturating_add(1);
+            let _ = prev.cancel.send(true);
+            displaced_routine = prev.active_routine;
+        }
+        let (tx, rx) = watch::channel(false);
+        runs.insert(
+            session_id,
+            ActiveRun {
+                generation,
+                cancel: tx,
+                active_routine,
+            },
+        );
+        (generation, rx, displaced_routine)
+    }
+
+    pub fn finish_run(&self, session_id: u32, generation: u64) {
+        let mut runs = self.runs.lock().expect("runs mutex poisoned");
+        if runs.get(&session_id).is_some_and(|r| r.generation == generation) {
+            runs.remove(&session_id);
+        }
+    }
+
+    pub fn is_session_running(&self, session_id: u32) -> bool {
+        self.runs
+            .lock()
+            .expect("runs mutex poisoned")
+            .contains_key(&session_id)
+    }
+
+    pub fn cancel_run(&self, session_id: u32) -> Option<(u32, String)> {
+        let mut runs = self.runs.lock().expect("runs mutex poisoned");
+        if let Some(active) = runs.remove(&session_id) {
+            let _ = active.cancel.send(true);
+            active.active_routine
+        } else {
+            None
+        }
+    }
+
+    // ---------- Priority Queue (Steer ahead of Queue) ----------
+
+    pub fn enqueue(&self, session_id: u32, item: QueuedItem) {
+        let mut queues = self.queues.lock().expect("queues mutex poisoned");
+        let list = queues.entry(session_id).or_default();
+        insert_queued_priority(list, item);
+    }
+
+    pub fn reprioritize_queued(&self, session_id: u32, queue_id: u32, mode: BusySendMode) {
+        let mut queues = self.queues.lock().expect("queues mutex poisoned");
+        if let Some(list) = queues.get_mut(&session_id) {
+            if let Some(pos) = list.iter().position(|q| q.queue_id == queue_id) {
+                let mut item = list.remove(pos);
+                item.mode = mode;
+                insert_queued_priority(list, item);
+            }
+        }
+    }
+
+    pub fn cancel_queued(&self, session_id: u32, queue_id: u32) -> Option<QueuedItem> {
+        let mut queues = self.queues.lock().expect("queues mutex poisoned");
+        let list = queues.get_mut(&session_id)?;
+        let pos = list.iter().position(|q| q.queue_id == queue_id)?;
+        Some(list.remove(pos))
+    }
+
+    pub fn pop_next_steer(&self, session_id: u32) -> Option<QueuedItem> {
+        let mut queues = self.queues.lock().expect("queues mutex poisoned");
+        let list = queues.get_mut(&session_id)?;
+        let pos = list.iter().position(|q| q.mode == BusySendMode::Steer)?;
+        Some(list.remove(pos))
+    }
+
+    pub fn pop_next_queued(&self, session_id: u32) -> Option<QueuedItem> {
+        let mut queues = self.queues.lock().expect("queues mutex poisoned");
+        let list = queues.get_mut(&session_id)?;
+        if list.is_empty() {
+            return None;
+        }
+        if let Some(pos) = list.iter().position(|q| q.mode == BusySendMode::Steer) {
+            Some(list.remove(pos))
+        } else {
+            Some(list.remove(0))
+        }
+    }
+
+    // ---------- Permission Gates ----------
+
+    pub fn register_permission(&self, request_id: String) -> oneshot::Receiver<PermissionDecision> {
+        let (tx, rx) = oneshot::channel();
+        self.permissions
+            .lock()
+            .expect("permissions mutex poisoned")
+            .insert(request_id, tx);
+        rx
+    }
+
+    pub fn resolve_permission(&self, request_id: &str, decision: PermissionDecision) -> bool {
+        if let Some(tx) = self
+            .permissions
+            .lock()
+            .expect("permissions mutex poisoned")
+            .remove(request_id)
+        {
+            let _ = tx.send(decision);
+            true
+        } else {
+            false
+        }
+    }
+
+    // ---------- Subagents ----------
+
+    pub fn register_subagent(
+        &self,
+        subagent_id: String,
+    ) -> (watch::Receiver<bool>, mpsc::UnboundedReceiver<String>) {
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        let (msg_tx, msg_rx) = mpsc::unbounded_channel();
+        self.subagents
+            .lock()
+            .expect("subagents mutex poisoned")
+            .insert(
+                subagent_id,
+                SubagentHandle {
+                    cancel: cancel_tx,
+                    inbox: msg_tx,
+                },
+            );
+        (cancel_rx, msg_rx)
+    }
+
+    pub fn send_to_subagent(&self, subagent_id: &str, text: String) -> bool {
+        self.subagents
+            .lock()
+            .expect("subagents mutex poisoned")
+            .get(subagent_id)
+            .map(|h| h.inbox.send(text).is_ok())
+            .unwrap_or(false)
+    }
+
+    pub fn stop_subagent_handle(&self, subagent_id: &str) {
+        if let Some(handle) = self
+            .subagents
+            .lock()
+            .expect("subagents mutex poisoned")
+            .remove(subagent_id)
+        {
+            let _ = handle.cancel.send(true);
+        }
+    }
+
+    pub fn remove_subagent_handle(&self, subagent_id: &str) {
+        self.subagents
+            .lock()
+            .expect("subagents mutex poisoned")
+            .remove(subagent_id);
+    }
+
+    // ---------- Session & Data Helpers ----------
+
+    pub fn record_entry(&self, session_id: u32, entry: EntryDto) {
+        {
+            let mut guard = self.data.lock().expect("state mutex poisoned");
+            if let Some(session) = guard
+                .bootstrap
+                .sessions
+                .iter_mut()
+                .find(|s| s.id == session_id)
+            {
+                session.entries.push(entry);
+                session.when = "Just now".into();
+            }
+        }
+        self.save();
+    }
+
+    pub fn record_work_log(&self, bot_id: Option<u32>, what: impl Into<String>) {
+        let Some(bot) = bot_id else {
+            return;
+        };
+        let now = Local::now();
+        {
+            let mut guard = self.data.lock().expect("state mutex poisoned");
+            if !guard.bootstrap.settings.memory.auto_work_log {
+                return;
+            }
+            guard.bootstrap.log.insert(
+                0,
+                WorkDto {
+                    bot,
+                    day: now.format("%b %d").to_string(),
+                    at: now.format("%H:%M").to_string(),
+                    what: what.into(),
+                },
+            );
+            guard.bootstrap.log.truncate(200);
+        }
+        self.save();
+    }
+
+    pub fn add_fact(&self, bot: Option<u32>, text: String, source: String) -> FactDto {
+        let id = self.next_id();
+        let fact = FactDto {
+            id,
+            text,
+            source,
+            bot,
+        };
+        {
+            let mut guard = self.data.lock().expect("state mutex poisoned");
+            let max_facts = guard.bootstrap.settings.memory.max_facts.max(10) as usize;
+            guard.bootstrap.facts.insert(0, fact.clone());
+            guard.bootstrap.facts.truncate(max_facts);
+        }
+        self.save();
+        fact
+    }
+
+    pub fn push_subagent_message(&self, session_id: u32, subagent_id: &str, from_user: bool, text: String) {
+        {
+            let mut guard = self.data.lock().expect("state mutex poisoned");
+            if let Some(session) = guard
+                .bootstrap
+                .sessions
+                .iter_mut()
+                .find(|s| s.id == session_id)
+            {
+                if let Some(sa) = session.subagents.iter_mut().find(|a| a.id == subagent_id) {
+                    sa.messages.push(SubagentMessageDto {
+                        from_user,
+                        text: text.clone(),
+                    });
+                }
+            }
+        }
+        self.save();
+        self.emit(BackendEvent::SubagentMessage {
+            session_id,
+            subagent_id: subagent_id.to_string(),
+            from_user,
+            text,
+        });
+    }
+
+    pub fn add_subagent(&self, session_id: u32, subagent: SubagentDto) {
+        let entry_id = self.next_id();
+        {
+            let mut guard = self.data.lock().expect("state mutex poisoned");
+            if let Some(session) = guard
+                .bootstrap
+                .sessions
+                .iter_mut()
+                .find(|s| s.id == session_id)
+            {
+                session.entries.push(EntryDto {
+                    id: entry_id,
+                    body: EntryKindDto::Subagent {
+                        subagent_id: subagent.id.clone(),
+                        role: subagent.role.clone(),
+                    },
+                    at: None,
+                    read: true,
+                    from: session.bot,
+                    reactions: Vec::new(),
+                    reply_to: None,
+                    edited: false,
+                });
+                session.subagents.push(subagent.clone());
+            }
+        }
+        self.save();
+        self.emit(BackendEvent::SubagentSpawned {
+            session_id,
+            subagent_id: subagent.id,
+            role: subagent.role,
+            prompt: subagent.prompt,
+            model: subagent.model,
+        });
+    }
+
+    pub fn record_file_snapshot(
+        &self,
+        session_id: u32,
+        entry_id: u32,
+        file: &str,
+        snapshot: FileSnapshot,
+    ) {
+        {
+            let mut guard = self.data.lock().expect("state mutex poisoned");
+            guard
+                .file_snapshots
+                .insert(format!("{session_id}:{entry_id}"), snapshot.clone());
+            guard
+                .file_snapshots
+                .insert(format!("{session_id}:{file}"), snapshot);
+        }
+        self.save();
+    }
+
+    pub fn take_file_snapshot(
+        &self,
+        session_id: u32,
+        entry_id: u32,
+        file: &str,
+    ) -> Option<FileSnapshot> {
+        let mut guard = self.data.lock().expect("state mutex poisoned");
+        guard
+            .file_snapshots
+            .remove(&format!("{session_id}:{entry_id}"))
+            .or_else(|| guard.file_snapshots.remove(&format!("{session_id}:{file}")))
+    }
+}
+
+pub fn insert_queued_priority(queue: &mut Vec<QueuedItem>, item: QueuedItem) {
+    if item.mode == BusySendMode::Steer {
+        let pos = queue
+            .iter()
+            .position(|q| q.mode != BusySendMode::Steer)
+            .unwrap_or(queue.len());
+        queue.insert(pos, item);
+    } else {
+        queue.push(item);
+    }
+}
+
+// ---------- Disk Persistence ----------
+
+pub fn expand_tilde(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
+        if let Some(home) = home_dir() {
+            return home.join(rest);
+        }
+    } else if trimmed == "~" {
+        if let Some(home) = home_dir() {
+            return home;
+        }
+    }
+    PathBuf::from(trimmed)
+}
+
+pub fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+}
+
+pub fn data_dir_for(settings: &AppSettings) -> PathBuf {
+    let raw = settings.diagnostics.data_dir.trim();
+    if raw.is_empty() {
+        expand_tilde("~/.null-agent")
+    } else {
+        expand_tilde(raw)
+    }
+}
+
+fn default_state_dir() -> PathBuf {
+    expand_tilde("~/.null-agent")
+}
+
+fn load_persisted_state() -> Option<PersistedState> {
+    let default_dir = default_state_dir();
+    let boot_settings = fs::read_to_string(default_dir.join("settings.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<AppSettings>(&raw).ok());
+    let active_dir = boot_settings
+        .as_ref()
+        .map(data_dir_for)
+        .unwrap_or(default_dir);
+
+    let settings_path = active_dir.join("settings.json");
+    let state_path = active_dir.join("state.json");
+
+    let mut persisted = if let Ok(raw) = fs::read_to_string(&state_path) {
+        serde_json::from_str::<PersistedState>(&raw).ok()
+    } else {
+        None
+    }?;
+
+    if let Ok(raw) = fs::read_to_string(&settings_path) {
+        if let Ok(settings) = serde_json::from_str::<AppSettings>(&raw) {
+            persisted.bootstrap.settings = settings;
+        }
+    } else if let Some(settings) = boot_settings {
+        persisted.bootstrap.settings = settings;
+    }
+
+    if persisted.bootstrap.skills.is_empty() {
+        persisted.bootstrap.skills = default_skills();
+    }
+    Some(persisted)
+}
+
+fn save_persisted_state(state: &PersistedState) -> std::io::Result<()> {
+    let dir = data_dir_for(&state.bootstrap.settings);
+    fs::create_dir_all(&dir)?;
+    let settings_bytes = serde_json::to_vec_pretty(&state.bootstrap.settings)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    atomic_write(&dir.join("settings.json"), &settings_bytes)?;
+
+    // Keep default bootstrap settings pointer synced if user configured a custom data_dir
+    let default_dir = default_state_dir();
+    if dir != default_dir {
+        let _ = fs::create_dir_all(&default_dir);
+        let _ = atomic_write(&default_dir.join("settings.json"), &settings_bytes);
+    }
+
+    let state_bytes = serde_json::to_vec_pretty(state)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    atomic_write(&dir.join("state.json"), &state_bytes)?;
+    Ok(())
+}
+
+fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, bytes)?;
+    if path.exists() {
+        let _ = fs::remove_file(path);
+    }
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steer_items_sort_ahead_of_regular_queue_items() {
+        let mut q = Vec::new();
+        insert_queued_priority(
+            &mut q,
+            QueuedItem {
+                queue_id: 1,
+                text: "first".into(),
+                files: vec![],
+                reply_to: None,
+                mode: BusySendMode::Queue,
+            },
+        );
+        insert_queued_priority(
+            &mut q,
+            QueuedItem {
+                queue_id: 2,
+                text: "second".into(),
+                files: vec![],
+                reply_to: None,
+                mode: BusySendMode::Queue,
+            },
+        );
+        insert_queued_priority(
+            &mut q,
+            QueuedItem {
+                queue_id: 3,
+                text: "urgent".into(),
+                files: vec![],
+                reply_to: None,
+                mode: BusySendMode::Steer,
+            },
+        );
+        assert_eq!(q[0].queue_id, 3);
+        assert_eq!(q[1].queue_id, 1);
+        assert_eq!(q[2].queue_id, 2);
+    }
+}

@@ -1,9 +1,20 @@
 // No console window behind the app in release builds
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agent;
+mod commands;
+mod mcp;
+mod protocol;
+mod providers;
+mod scheduler;
+mod state;
+mod tools;
+
 use std::{thread, time::Duration};
 
 use tauri::{window::Color, Manager, WebviewWindow};
+
+use crate::state::AppState;
 
 /// The longest the window is held back if the interface never reports in.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -29,9 +40,65 @@ fn reveal(window: &WebviewWindow) {
 }
 
 fn main() {
+    let app_state = AppState::load();
+
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![dressed])
-        .setup(|app| {
+        .manage(app_state.clone())
+        .invoke_handler(tauri::generate_handler![
+            dressed,
+            commands::bootstrap,
+            commands::load_settings,
+            commands::save_settings,
+            commands::test_provider,
+            commands::discover_local_models,
+            commands::test_mcp_server,
+            commands::pick_folder,
+            commands::pick_files,
+            commands::open_data_dir,
+            commands::open_file,
+            commands::create_chat,
+            commands::rename_chat,
+            commands::set_chat_workspace,
+            commands::delete_chat,
+            commands::clear_chats,
+            commands::send_message,
+            commands::queue_message,
+            commands::steer_message,
+            commands::cancel_queued_message,
+            commands::stop_run,
+            commands::retry_run,
+            commands::regenerate_reply,
+            commands::edit_message,
+            commands::delete_message,
+            commands::react_message,
+            commands::answer_permission,
+            commands::compact_session,
+            commands::revert_change,
+            commands::message_subagent,
+            commands::stop_subagent,
+            commands::create_bot,
+            commands::update_bot,
+            commands::delete_bot,
+            commands::set_primary_bot,
+            commands::create_group,
+            commands::update_group,
+            commands::delete_group,
+            commands::create_schedule,
+            commands::update_schedule,
+            commands::toggle_schedule,
+            commands::delete_schedule,
+            commands::run_schedule,
+            commands::toggle_skill,
+            commands::remember_fact,
+            commands::correct_fact,
+            commands::set_fact_scope,
+            commands::forget_fact,
+            commands::clear_facts,
+        ])
+        .setup(move |app| {
+            app_state.attach_handle(app.handle().clone());
+            scheduler::spawn_scheduler(app_state.clone());
+
             let window = app
                 .get_webview_window("main")
                 .ok_or("there is no main window")?;

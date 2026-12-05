@@ -26,7 +26,8 @@
   transition: --lit var(--calm) var(--ease);
 }
 
-.composer:focus-within {
+.composer:focus-within,
+.composer.is-dropping {
   --rim: var(--rim-focus);
   --lit: 1;
 }
@@ -146,6 +147,7 @@
 .composer__send {
   display: flex;
   flex: none;
+  gap: var(--space-1);
 }
 
 /* What the next message answers or changes */
@@ -198,6 +200,26 @@
 
 .composer__mentions .menu__item.is-marked {
   background: rgb(var(--key) / 0.16);
+}
+
+.composer__cmd {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-width: 280px;
+}
+
+.composer__cmd-name {
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: var(--size-xs);
+  font-weight: var(--weight-medium);
+}
+
+.composer__cmd-desc {
+  color: var(--ink-3);
+  font-size: var(--size-xs);
 }
 
 /* The reading beside the model shortens before its name does */

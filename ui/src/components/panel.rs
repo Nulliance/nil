@@ -9,8 +9,8 @@ use super::light::follow_pointer;
 /// both: use `on_open`, which needs a `title`.
 #[component]
 pub fn Panel(
-    #[prop(into, optional)] title: String,
-    #[prop(into, optional)] subtitle: String,
+    #[prop(into, optional)] title: Signal<String>,
+    #[prop(into, optional)] subtitle: Signal<String>,
     /// Controls in the top right corner.
     #[prop(into, optional)]
     actions: Option<ViewFn>,
@@ -48,7 +48,7 @@ pub fn Panel(
         }
     };
 
-    let has_head = !title.is_empty() || actions.is_some();
+    let has_head = !title.with_untracked(String::is_empty) || actions.is_some();
 
     view! {
         <section
@@ -75,16 +75,16 @@ pub fn Panel(
                             {match on_open {
                                 Some(open) => view! {
                                     <button type="button" class="panel__open" on:click=move |_| open.run(())>
-                                        {title}
+                                        {move || title.get()}
                                     </button>
                                 }
                                 .into_any(),
-                                None => title.into_any(),
+                                None => (move || title.get()).into_any(),
                             }}
                         </h2>
-                        {(!subtitle.is_empty()).then(|| view! {
-                            <p class="panel__subtitle">{subtitle}</p>
-                        })}
+                        <Show when=move || !subtitle.with(String::is_empty)>
+                            <p class="panel__subtitle">{move || subtitle.get()}</p>
+                        </Show>
                     </div>
                     {actions.map(|actions| view! {
                         <div class="panel__actions">{move || actions.run()}</div>

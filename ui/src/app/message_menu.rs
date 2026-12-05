@@ -114,11 +114,14 @@ pub fn MessageMenu(
     /// Offered on what you said, where it can be changed.
     #[prop(optional)]
     on_edit: Option<Callback<u32>>,
+    /// Offered on assistant replies, to re-run with the active model.
+    #[prop(optional)]
+    on_regenerate: Option<Callback<u32>>,
     #[prop(optional)] deleting: bool,
     on_close: Callback<()>,
 ) -> impl IntoView {
     let entry = picked.entry;
-    let (mine, yours) = untrack(|| {
+    let (mine, assistant_reply, yours) = untrack(|| {
         store.read(session, |s| {
             s.entry(entry).map_or_else(Default::default, |e| {
                 let yours: Vec<String> = e
@@ -127,7 +130,11 @@ pub fn MessageMenu(
                     .filter(|r| r.by.is_none())
                     .map(|r| r.emoji.clone())
                     .collect();
-                (matches!(e.kind, Kind::Said { .. }), yours)
+                (
+                    matches!(e.kind, Kind::Said { .. }),
+                    matches!(e.kind, Kind::Reply(_) | Kind::Streaming(_)),
+                    yours,
+                )
             })
         })
     });
@@ -164,6 +171,12 @@ pub fn MessageMenu(
         Callback::new(move |()| {
             on_close.run(());
             on_edit.run(entry);
+        })
+    });
+    let regenerate = on_regenerate.filter(|_| assistant_reply).map(|on_regen| {
+        Callback::new(move |()| {
+            on_close.run(());
+            on_regen.run(entry);
         })
     });
     let delete = Callback::new(move |()| {
@@ -221,6 +234,7 @@ pub fn MessageMenu(
                 fallback=move || view! {
                     <MenuItem label="Reply" icon=Glyph::Reply on_press=reply />
                     <MenuItem label="Copy" icon=Glyph::Copy on_press=copy />
+                    {regenerate.map(|regen| view! { <MenuItem label="Regenerate" icon=Glyph::Refresh on_press=regen /> })}
                     {edit.map(|edit| view! { <MenuItem label="Edit" icon=Glyph::Edit on_press=edit /> })}
                     {deleting.then(|| view! {
                         <MenuItem
