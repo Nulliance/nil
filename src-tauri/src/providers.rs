@@ -191,7 +191,12 @@ where
     let route = resolve_route(settings, model_id)?;
     let started = Instant::now();
     let temperature = settings.response_style.temperature();
-    let max_tokens = settings.max_output_tokens.clamp(256, 65_536);
+    let max_tokens = match route.kind {
+        ProviderKind::Google => settings.max_output_tokens.clamp(512, 1_048_576),
+        ProviderKind::Anthropic | ProviderKind::OpenAi | ProviderKind::OpenAiCompatible => {
+            settings.max_output_tokens.clamp(512, 128_000)
+        }
+    };
 
     // Deterministic tool order keeps prefix hashes byte-identical across turns
     let mut sorted_tools: Vec<ToolDefinition> = tools.to_vec();
@@ -1271,13 +1276,14 @@ fn build_anthropic_payload(
     if reasoning == ReasoningEffort::Off {
         body["temperature"] = json!(temperature);
     } else {
-        let budget = match reasoning {
-            ReasoningEffort::Low => 1024,
-            ReasoningEffort::Medium => 2048,
-            ReasoningEffort::High => 4096,
+        let desired = match reasoning {
+            ReasoningEffort::Low => 2_048,
+            ReasoningEffort::Medium => 8_192,
+            ReasoningEffort::High => 16_384,
             ReasoningEffort::Off => 0,
         };
-        if max_tokens > budget + 512 {
+        let budget = desired.min(max_tokens.saturating_sub(1_024));
+        if budget >= 1_024 {
             body["thinking"] = json!({
                 "type": "enabled",
                 "budget_tokens": budget,

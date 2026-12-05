@@ -615,8 +615,8 @@ impl Default for AppSettings {
             utility_model: String::new(),
             reasoning: ReasoningEffort::Medium,
             response_style: ResponseStyle::Balanced,
-            max_context_tokens: 128_000,
-            max_output_tokens: 8_192,
+            max_context_tokens: 256_000,
+            max_output_tokens: 32_768,
             default_workspace: "~/projects".into(),
             allowed_folders: Vec::new(),
             ignored_patterns: vec![

@@ -660,15 +660,15 @@ fn ModelsSection(store: Store) -> impl IntoView {
         store.settings,
         |s| s.max_context_tokens,
         |s, v| s.max_context_tokens = v,
-        2_048,
+        4_096,
         2_000_000,
     );
     let (max_output, output_err) = bind_u32_text(
         store.settings,
         |s| s.max_output_tokens,
         |s, v| s.max_output_tokens = v,
-        256,
-        200_000,
+        512,
+        1_048_576,
     );
 
     // Inline form for adding a custom model ID
@@ -765,15 +765,49 @@ fn ModelsSection(store: Store) -> impl IntoView {
                         value=max_context
                         error=context_err
                         mono=true
-                        hint="Older messages are compacted once this limit approaches."
+                        hint="Auto-compacts around 80% of this budget. Frontier models support 1M+; 256K avoids long-context surcharges."
                     />
                     <TextField
                         label="Max output tokens"
                         value=max_output
                         error=output_err
                         mono=true
-                        hint="Maximum length of a single model response."
+                        hint="Includes reasoning/thinking tokens plus the reply. Modern models support 64K–128K+; 32K fits every provider."
                     />
+                    <div class="field">
+                        <span class="field__label">"Presets"</span>
+                        <div class="choice-row" role="group" aria-label="Token limit presets">
+                            {[
+                                ("Local · 32K / 8K", 32_768u32, 8_192u32),
+                                ("Standard · 256K / 32K", 256_000, 32_768),
+                                ("Long · 400K / 64K", 400_000, 65_536),
+                                ("Frontier · 1M / 128K", 1_000_000, 128_000),
+                            ]
+                            .into_iter()
+                            .map(|(label, ctx, out)| {
+                                let tone = Signal::derive(move || {
+                                    let active = store.settings.with(|s| {
+                                        s.max_context_tokens == ctx && s.max_output_tokens == out
+                                    });
+                                    if active { Tone::Secondary } else { Tone::Quiet }
+                                });
+                                view! {
+                                    <Button
+                                        label=label
+                                        size=Size::Small
+                                        tone=tone
+                                        on_press=Callback::new(move |()| {
+                                            store.settings.update(|s| {
+                                                s.max_context_tokens = ctx;
+                                                s.max_output_tokens = out;
+                                            });
+                                        })
+                                    />
+                                }
+                            })
+                            .collect_view()}
+                        </div>
+                    </div>
                 </div>
             </Panel>
         </div>
