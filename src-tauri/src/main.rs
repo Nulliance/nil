@@ -65,6 +65,7 @@ fn main() {
             commands::queue_message,
             commands::steer_message,
             commands::cancel_queued_message,
+            commands::dismiss_background_task,
             commands::stop_run,
             commands::retry_run,
             commands::regenerate_reply,

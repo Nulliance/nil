@@ -279,10 +279,10 @@ pub fn send_message(
     // Grok Bot direct halt command while working: stop cleanly without launching a new turn
     if halt.unwrap_or(false) && interrupt.unwrap_or(false) {
         let displaced = state.cancel_run(session_id);
-        if let Some((_, label)) = displaced {
+        if let Some(bg_job) = displaced {
             state.emit(BackendEvent::BotInterrupted {
                 session_id,
-                paused_task: Some(label),
+                paused_task: Some(bg_job.label),
             });
         }
         let reply_id = state.next_id();
@@ -313,7 +313,18 @@ pub fn send_message(
         return Ok(());
     }
 
-    agent::spawn_session_turn(state.inner().clone(), session_id, resolved_targets, model, None);
+    // Coalesce rapid consecutive direct bot/group messages (350ms) so multi-line bursts
+    // batch cleanly into one API turn instead of aborting multiple requests.
+    let is_bot_direct = priority.as_deref() == Some("direct");
+    let coalesce_ms = if is_bot_direct { 350 } else { 0 };
+    agent::spawn_session_turn(
+        state.inner().clone(),
+        session_id,
+        resolved_targets,
+        model,
+        None,
+        coalesce_ms,
+    );
     Ok(())
 }
 
@@ -362,6 +373,16 @@ pub fn cancel_queued_message(
 }
 
 #[tauri::command(rename_all = "snake_case")]
+pub fn dismiss_background_task(
+    state: State<'_, Shared>,
+    session_id: u32,
+    task_id: u32,
+) -> Result<(), String> {
+    state.dismiss_background(session_id, task_id);
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
 pub fn stop_run(state: State<'_, Shared>, session_id: u32) -> Result<(), String> {
     let _ = state.cancel_run(session_id);
     Ok(())
@@ -387,7 +408,7 @@ pub fn retry_run(state: State<'_, Shared>, session_id: u32) -> Result<(), String
         }
     };
     state.save();
-    agent::spawn_session_turn(state.inner().clone(), session_id, targets, None, None);
+    agent::spawn_session_turn(state.inner().clone(), session_id, targets, None, None, 0);
     Ok(())
 }
 
@@ -419,7 +440,7 @@ pub fn regenerate_reply(
         inferred
     };
     state.save();
-    agent::spawn_session_turn(state.inner().clone(), session_id, vec![target], model, None);
+    agent::spawn_session_turn(state.inner().clone(), session_id, vec![target], model, None, 0);
     Ok(())
 }
 

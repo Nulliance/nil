@@ -439,6 +439,13 @@ pub struct ConnectionCheck {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BackgroundTaskDto {
+    pub id: u32,
+    pub routine_id: Option<u32>,
+    pub label: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum BackendEvent {
     ThinkingChunk {
@@ -525,6 +532,18 @@ pub enum BackendEvent {
     BotInterrupted {
         session_id: u32,
         paused_task: Option<String>,
+    },
+    /// Authoritative list of queued background tasks (schedules/handoffs) waiting behind user turns.
+    BackgroundQueueUpdated {
+        session_id: u32,
+        tasks: Vec<BackgroundTaskDto>,
+    },
+    /// Another bot handed work off into this bot's conversation.
+    HandoffReceived {
+        session_id: u32,
+        from_bot: u32,
+        to_bot: u32,
+        message: String,
     },
     SessionUpdated {
         session_id: u32,

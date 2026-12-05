@@ -4,7 +4,7 @@
 use std::{
     path::PathBuf,
     sync::Arc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use anyhow::{anyhow, Result};
@@ -18,27 +18,192 @@ use crate::{
         UsageStats,
     },
     providers::{self, ChatMessage, StreamDelta},
-    state::{expand_tilde, AppState},
+    scheduler,
+    state::{expand_tilde, AppState, BackgroundJob, BackgroundJobKind},
     tools::{self, EnabledSkills, ToolContext},
 };
 
+/// Dispatches a lower-priority background job (scheduled routine or bot-to-bot handoff)
+/// onto `session_id`: starts immediately if idle, or queues politely behind any active
+/// user conversation (matching xAI's Grok Bot model). Returns `true` if queued.
+pub fn dispatch_background_job(state: Arc<AppState>, session_id: u32, job: BackgroundJob) -> bool {
+    if state.is_session_running(session_id) {
+        state.enqueue_background(session_id, job, false);
+        true
+    } else {
+        start_background_job(state, session_id, job);
+        false
+    }
+}
+
+/// Begins executing a concrete background job (routine or handoff) on `session_id`.
+pub fn start_background_job(state: Arc<AppState>, session_id: u32, job: BackgroundJob) {
+    match job.kind.clone() {
+        BackgroundJobKind::Routine {
+            routine_id,
+            bot_id,
+            name,
+            about,
+            cron,
+        } => {
+            let now = Local::now();
+            let last_run = now.format("Today %H:%M").to_string();
+            let next = scheduler::describe_next_run(&cron, now);
+            let note_id = state.next_id();
+            let prompt_id = state.next_id();
+            {
+                let mut guard = state.data.lock().expect("state mutex poisoned");
+                if let Some(r) = guard
+                    .bootstrap
+                    .routines
+                    .iter_mut()
+                    .find(|r| r.id == routine_id)
+                {
+                    r.ran_in = Some(session_id);
+                    r.last_run = Some(last_run.clone());
+                    r.last_error = None;
+                    r.next = next.clone();
+                }
+                if let Some(s) = guard
+                    .bootstrap
+                    .sessions
+                    .iter_mut()
+                    .find(|s| s.id == session_id)
+                {
+                    s.entries.push(EntryDto {
+                        id: note_id,
+                        body: EntryKindDto::Routine { name: name.clone() },
+                        at: Some("Now".into()),
+                        read: true,
+                        from: Some(bot_id),
+                        reactions: Vec::new(),
+                        reply_to: None,
+                        edited: false,
+                    });
+                    s.entries.push(EntryDto {
+                        id: prompt_id,
+                        body: EntryKindDto::Said {
+                            text: format!("[Scheduled run · {name}]: {about}"),
+                            files: Vec::new(),
+                        },
+                        at: None,
+                        read: true,
+                        from: Some(bot_id),
+                        reactions: Vec::new(),
+                        reply_to: None,
+                        edited: false,
+                    });
+                }
+            }
+            state.save();
+            state.emit(BackendEvent::ScheduleStatus {
+                routine_id,
+                last_run,
+                last_error: None,
+                next,
+            });
+            spawn_session_turn(state, session_id, vec![Some(bot_id)], None, Some(job), 0);
+        }
+        BackgroundJobKind::Handoff {
+            from_bot,
+            target_bot,
+            message,
+        } => {
+            let handoff_id = state.next_id();
+            let msg_id = state.next_id();
+            let sender_name = {
+                let guard = state.data.lock().expect("state mutex poisoned");
+                guard
+                    .bootstrap
+                    .bots
+                    .iter()
+                    .find(|b| b.id == from_bot)
+                    .map(|b| b.name.clone())
+                    .unwrap_or_else(|| "Teammate".into())
+            };
+            {
+                let mut guard = state.data.lock().expect("state mutex poisoned");
+                if let Some(s) = guard
+                    .bootstrap
+                    .sessions
+                    .iter_mut()
+                    .find(|s| s.id == session_id)
+                {
+                    s.entries.push(EntryDto {
+                        id: handoff_id,
+                        body: EntryKindDto::Handoff { from: from_bot },
+                        at: Some("Now".into()),
+                        read: true,
+                        from: Some(target_bot),
+                        reactions: Vec::new(),
+                        reply_to: None,
+                        edited: false,
+                    });
+                    s.entries.push(EntryDto {
+                        id: msg_id,
+                        body: EntryKindDto::Said {
+                            text: format!("[Handoff from {sender_name}]: {message}"),
+                            files: Vec::new(),
+                        },
+                        at: None,
+                        read: true,
+                        from: Some(target_bot),
+                        reactions: Vec::new(),
+                        reply_to: None,
+                        edited: false,
+                    });
+                }
+            }
+            state.save();
+            state.emit(BackendEvent::HandoffReceived {
+                session_id,
+                from_bot,
+                to_bot: target_bot,
+                message,
+            });
+            spawn_session_turn(state, session_id, vec![Some(target_bot)], None, Some(job), 0);
+        }
+    }
+}
+
 /// Spawns a full turn on `session_id` for either a Chat, Bot, or Group.
+/// - `coalesce_ms`: brief debounce for rapid consecutive direct bot messages so bursts
+///   batch into one turn instead of aborting multiple API requests.
+/// - Displaced background jobs are re-queued at the front and resumed automatically
+///   once the direct user turn finishes.
 pub fn spawn_session_turn(
     state: Arc<AppState>,
     session_id: u32,
     targets: Vec<Option<u32>>,
     model_override: Option<String>,
-    active_routine: Option<(u32, String)>,
+    active_bg: Option<BackgroundJob>,
+    coalesce_ms: u64,
 ) {
-    let (generation, mut cancel, displaced) = state.start_run(session_id, active_routine.clone());
-    if let Some((_, paused_label)) = displaced {
-        state.emit(BackendEvent::BotInterrupted {
-            session_id,
-            paused_task: Some(paused_label),
-        });
+    let is_direct = active_bg.is_none();
+    let (generation, mut cancel, displaced) = state.start_run(session_id, active_bg);
+    if is_direct {
+        if let Some(bg_job) = displaced {
+            let paused_label = bg_job.label.clone();
+            state.enqueue_background(session_id, bg_job, true);
+            state.emit(BackendEvent::BotInterrupted {
+                session_id,
+                paused_task: Some(paused_label),
+            });
+        }
     }
 
     tauri::async_runtime::spawn(async move {
+        // Coalesce rapid consecutive direct bot messages before starting the LLM call
+        if coalesce_ms > 0 {
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_millis(coalesce_ms)) => {}
+                _ = cancel.changed() => {
+                    state.finish_run(session_id, generation);
+                    return;
+                }
+            }
+        }
+
         let mut current_targets = if targets.is_empty() {
             vec![None]
         } else {
@@ -126,7 +291,16 @@ pub fn spawn_session_turn(
             break;
         }
 
+        let cancelled = *cancel.borrow();
         state.finish_run(session_id, generation);
+
+        // Once a bot/group finishes answering you, automatically resume any paused or
+        // queued background task (schedule or teammate handoff) waiting behind you!
+        if !cancelled {
+            if let Some(next_bg) = state.pop_next_background(session_id) {
+                start_background_job(state.clone(), session_id, next_bg);
+            }
+        }
     });
 }
 
@@ -137,6 +311,37 @@ async fn run_single_turn(
     model_override: Option<String>,
     cancel: &mut watch::Receiver<bool>,
 ) -> Result<()> {
+    // Mark pending user messages as Read right as the bot/agent picks up the turn!
+    let newly_read_ids: Vec<u32> = {
+        let mut guard = state.data.lock().expect("state mutex poisoned");
+        let mut marked = Vec::new();
+        if let Some(session) = guard
+            .bootstrap
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == session_id)
+        {
+            for e in &mut session.entries {
+                if matches!(e.body, EntryKindDto::Said { .. }) && !e.read {
+                    e.read = true;
+                    marked.push(e.id);
+                }
+            }
+        }
+        marked
+    };
+    if !newly_read_ids.is_empty() {
+        state.save();
+        for entry_id in newly_read_ids {
+            state.emit(BackendEvent::MessageUpdated {
+                session_id,
+                entry_id,
+                read: Some(true),
+                add_reaction: None,
+            });
+        }
+    }
+
     let (settings, workspace_str, model_id, mut messages, needs_title, is_persistent) = {
         let guard = state.data.lock().expect("state mutex poisoned");
         let settings = guard.bootstrap.settings.clone();
@@ -147,6 +352,7 @@ async fn run_single_turn(
             .find(|s| s.id == session_id)
             .ok_or_else(|| anyhow!("Session {session_id} not found"))?;
         let is_persistent = session.bot.is_some() || session.group_name.is_some();
+        let is_group = session.group_name.is_some();
         let bot = bot_id
             .or(session.bot)
             .and_then(|bid| guard.bootstrap.bots.iter().find(|b| b.id == bid).cloned());
@@ -164,6 +370,8 @@ async fn run_single_turn(
         let msgs = assemble_turn_messages(
             &settings,
             bot.as_ref(),
+            &guard.bootstrap.bots,
+            is_group,
             &workspace_str,
             &session.entries,
             &guard.bootstrap.facts,
@@ -213,6 +421,8 @@ async fn run_single_turn(
             messages = assemble_turn_messages(
                 &settings,
                 bot.as_ref(),
+                &guard.bootstrap.bots,
+                session.group_name.is_some(),
                 &workspace_str,
                 &session.entries,
                 &guard.bootstrap.facts,
@@ -731,6 +941,7 @@ pub async fn compact_session(state: Arc<AppState>, session_id: u32) -> Result<()
         let (static_prompt, memory_prompt) = build_system_prompts(
             &settings,
             bot.as_ref(),
+            &guard.bootstrap.bots,
             &session.workspace,
             &guard.bootstrap.facts,
             &guard.bootstrap.log,
@@ -933,17 +1144,20 @@ fn split_summary_and_memories(raw: &str) -> (String, Vec<String>) {
 fn assemble_turn_messages(
     settings: &AppSettings,
     bot: Option<&BotDto>,
+    all_bots: &[BotDto],
+    is_group: bool,
     workspace_str: &str,
     entries: &[EntryDto],
     facts: &[crate::protocol::FactDto],
     log: &[crate::protocol::WorkDto],
 ) -> Vec<ChatMessage> {
     let (static_prompt, memory_prompt) =
-        build_system_prompts(settings, bot, workspace_str, facts, log);
+        build_system_prompts(settings, bot, all_bots, workspace_str, facts, log);
     let mut msgs = vec![ChatMessage::System(static_prompt)];
     if let Some(mem) = memory_prompt {
         msgs.push(ChatMessage::System(mem));
     }
+    let my_bot_id = bot.map(|b| b.id);
     // Start active LLM replay from the latest compaction checkpoint so earlier history costs 0 tokens
     let start_idx = entries
         .iter()
@@ -965,12 +1179,23 @@ fn assemble_turn_messages(
             }
             EntryKindDto::Reply { text } => {
                 if !text.trim().is_empty() {
-                    msgs.push(ChatMessage::Assistant {
-                        text: text.clone(),
-                        // Cleared across completed turns to avoid chain-of-thought bloat
-                        reasoning: None,
-                        tool_calls: Vec::new(),
-                    });
+                    // In multi-bot groups, attribute teammate replies so each bot knows
+                    // which words were its own vs. another bot's!
+                    if is_group && entry.from.is_some() && entry.from != my_bot_id {
+                        let speaker = entry
+                            .from
+                            .and_then(|bid| all_bots.iter().find(|b| b.id == bid))
+                            .map(|b| b.name.as_str())
+                            .unwrap_or("Teammate");
+                        msgs.push(ChatMessage::User(format!("[{speaker}]: {text}")));
+                    } else {
+                        msgs.push(ChatMessage::Assistant {
+                            text: text.clone(),
+                            // Cleared across completed turns to avoid chain-of-thought bloat
+                            reasoning: None,
+                            tool_calls: Vec::new(),
+                        });
+                    }
                 }
             }
             EntryKindDto::Note { text } if text.starts_with("Compacted summary:") => {
@@ -1040,6 +1265,7 @@ pub fn prune_stale_tool_outputs(messages: &mut [ChatMessage]) -> usize {
 fn build_system_prompts(
     settings: &AppSettings,
     bot: Option<&BotDto>,
+    all_bots: &[BotDto],
     workspace: &str,
     facts: &[crate::protocol::FactDto],
     log: &[crate::protocol::WorkDto],
@@ -1092,6 +1318,18 @@ fn build_system_prompts(
     }
 
     if let Some(b) = bot {
+        let teammates: Vec<String> = all_bots
+            .iter()
+            .filter(|other| other.id != b.id)
+            .map(|other| format!("- {}: {}", other.name, tools::truncate_str(&other.job, 90)))
+            .collect();
+        if !teammates.is_empty() {
+            mem_sections.push(format!(
+                "Teammate bots (use handoff_to_bot when another bot should own a task):\n{}",
+                teammates.join("\n")
+            ));
+        }
+
         let recent_work: Vec<String> = log
             .iter()
             .filter(|w| w.bot == b.id)
@@ -1127,7 +1365,7 @@ mod tests {
     #[test]
     fn system_prompt_omits_volatile_minute_timestamp() {
         let settings = AppSettings::default();
-        let (static_sys, _) = build_system_prompts(&settings, None, "/repo", &[], &[]);
+        let (static_sys, _) = build_system_prompts(&settings, None, &[], "/repo", &[], &[]);
         assert!(static_sys.contains("Date: "));
         assert!(!static_sys.contains("Current local time:"));
     }
@@ -1196,7 +1434,7 @@ mod tests {
         // Full scrollback is preserved (4 original + 1 checkpoint = 5)
         assert_eq!(entries.len(), 5);
         let settings = AppSettings::default();
-        let active = assemble_turn_messages(&settings, None, "/repo", &entries, &[], &[]);
+        let active = assemble_turn_messages(&settings, None, &[], false, "/repo", &entries, &[], &[]);
         // Active LLM context starts at the checkpoint and does NOT include old messages 1 & 2
         let joined: String = active
             .iter()
@@ -1224,5 +1462,83 @@ mod tests {
                 "Default deploy target is fly.io"
             ]
         );
+    }
+
+    #[test]
+    fn group_history_attributes_teammate_replies_separately_from_self() {
+        let mk_bot = |id: u32, name: &str| BotDto {
+            id,
+            name: name.into(),
+            job: "dev".into(),
+            instructions: String::new(),
+            workspace: String::new(),
+            color: None,
+            session: id + 10,
+            model: "qwen4-35b".into(),
+            edit_freely: false,
+            run_freely: false,
+            web_freely: true,
+            skill_enabled: vec![],
+        };
+        let bots = vec![mk_bot(1, "Atlas"), mk_bot(2, "Forge")];
+        let entries = vec![
+            EntryDto {
+                id: 1,
+                body: EntryKindDto::Said {
+                    text: "@all review this".into(),
+                    files: vec![],
+                },
+                at: None,
+                read: true,
+                from: None,
+                reactions: vec![],
+                reply_to: None,
+                edited: false,
+            },
+            EntryDto {
+                id: 2,
+                body: EntryKindDto::Reply {
+                    text: "Atlas here: tests look clean.".into(),
+                },
+                at: None,
+                read: true,
+                from: Some(1),
+                reactions: vec![],
+                reply_to: None,
+                edited: false,
+            },
+            EntryDto {
+                id: 3,
+                body: EntryKindDto::Reply {
+                    text: "Forge here: build script needs work.".into(),
+                },
+                at: None,
+                read: true,
+                from: Some(2),
+                reactions: vec![],
+                reply_to: None,
+                edited: false,
+            },
+        ];
+
+        // From Forge's perspective (bot 2), Atlas's reply is attributed as `[Atlas]: ...` (User role),
+        // while Forge's own reply stays Assistant role.
+        let settings = AppSettings::default();
+        let msgs = assemble_turn_messages(
+            &settings,
+            Some(&bots[1]),
+            &bots,
+            true,
+            "/repo",
+            &entries,
+            &[],
+            &[],
+        );
+        assert!(msgs
+            .iter()
+            .any(|m| matches!(m, ChatMessage::User(s) if s == "[Atlas]: Atlas here: tests look clean.")));
+        assert!(msgs
+            .iter()
+            .any(|m| matches!(m, ChatMessage::Assistant { text, .. } if text == "Forge here: build script needs work.")));
     }
 }

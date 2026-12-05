@@ -691,6 +691,13 @@ pub struct ConnectionCheck {
     pub latency_ms: Option<u64>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BackgroundTaskDto {
+    pub id: u32,
+    pub routine_id: Option<u32>,
+    pub label: String,
+}
+
 /// Events pushed from the Rust/Tauri backend to the reactive UI store.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -781,6 +788,18 @@ pub enum BackendEvent {
     BotInterrupted {
         session_id: u32,
         paused_task: Option<String>,
+    },
+    /// Authoritative list of queued background tasks (schedules/handoffs) waiting behind user turns.
+    BackgroundQueueUpdated {
+        session_id: u32,
+        tasks: Vec<BackgroundTaskDto>,
+    },
+    /// Another bot handed work off into this bot's conversation.
+    HandoffReceived {
+        session_id: u32,
+        from_bot: u32,
+        to_bot: u32,
+        message: String,
     },
     /// Backend updated a session's auto-generated title, workspace, or usage stats.
     SessionUpdated {
@@ -1053,6 +1072,7 @@ pub mod commands {
     pub const QUEUE_MESSAGE: &str = "queue_message";
     pub const STEER_MESSAGE: &str = "steer_message";
     pub const CANCEL_QUEUED_MESSAGE: &str = "cancel_queued_message";
+    pub const DISMISS_BACKGROUND_TASK: &str = "dismiss_background_task";
     pub const STOP_RUN: &str = "stop_run";
     pub const RETRY_RUN: &str = "retry_run";
     pub const REGENERATE_REPLY: &str = "regenerate_reply";

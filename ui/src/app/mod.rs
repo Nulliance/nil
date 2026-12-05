@@ -118,6 +118,9 @@ pub fn App() -> impl IntoView {
         } else if accel && event.key() == "," {
             event.prevent_default();
             frame.go(View::Settings);
+        } else if accel && event.shift_key() && event.key().eq_ignore_ascii_case("n") {
+            event.prevent_default();
+            frame.go(View::NewGroup);
         } else if accel && event.key().eq_ignore_ascii_case("n") {
             event.prevent_default();
             frame.go(View::Chats);

@@ -6,8 +6,7 @@ use chrono::{DateTime, Datelike, Local, Timelike};
 
 use crate::{
     agent,
-    protocol::{BackendEvent, EntryDto, EntryKindDto},
-    state::AppState,
+    state::{AppState, BackgroundJob, BackgroundJobKind},
 };
 
 /// Spawns the background scheduler loop that checks enabled routines every 30s.
@@ -73,16 +72,23 @@ fn tick_schedules(state: &Arc<AppState>, now: DateTime<Local>) {
         let Some(session_id) = session_id else {
             continue;
         };
-        // Never interrupt an active direct user conversation in that bot
-        if state.is_session_running(session_id) {
-            continue;
-        }
-        trigger_routine(state.clone(), routine_id, session_id, bot_id, name, about, cron);
+        // Never interrupt an active direct user conversation: queue politely behind it!
+        let job = BackgroundJob {
+            id: state.next_id(),
+            label: format!("Schedule · {name}"),
+            kind: BackgroundJobKind::Routine {
+                routine_id,
+                bot_id,
+                name,
+                about,
+                cron,
+            },
+        };
+        agent::dispatch_background_job(state.clone(), session_id, job);
     }
 }
 
-/// Immediately triggers a routine on its owning bot session (used by both the
-/// background cron tick and the user clicking "Run now").
+/// Immediately triggers a routine on its owning bot session (used when user clicks "Run now").
 pub fn trigger_routine(
     state: Arc<AppState>,
     routine_id: u32,
@@ -92,72 +98,18 @@ pub fn trigger_routine(
     about: String,
     cron: String,
 ) {
-    let now = Local::now();
-    let last_run = now.format("Today %H:%M").to_string();
-    let next = describe_next_run(&cron, now);
-
-    let note_id = state.next_id();
-    let prompt_id = state.next_id();
-    {
-        let mut guard = state.data.lock().expect("state mutex poisoned");
-        if let Some(r) = guard
-            .bootstrap
-            .routines
-            .iter_mut()
-            .find(|r| r.id == routine_id)
-        {
-            r.ran_in = Some(session_id);
-            r.last_run = Some(last_run.clone());
-            r.last_error = None;
-            r.next = next.clone();
-        }
-        if let Some(s) = guard
-            .bootstrap
-            .sessions
-            .iter_mut()
-            .find(|s| s.id == session_id)
-        {
-            s.entries.push(EntryDto {
-                id: note_id,
-                body: EntryKindDto::Routine { name: name.clone() },
-                at: Some("Now".into()),
-                read: true,
-                from: Some(bot_id),
-                reactions: Vec::new(),
-                reply_to: None,
-                edited: false,
-            });
-            s.entries.push(EntryDto {
-                id: prompt_id,
-                body: EntryKindDto::Said {
-                    text: format!("[Scheduled run · {name}]: {about}"),
-                    files: Vec::new(),
-                },
-                at: None,
-                read: true,
-                from: Some(bot_id),
-                reactions: Vec::new(),
-                reply_to: None,
-                edited: false,
-            });
-        }
-    }
-    state.save();
-
-    state.emit(BackendEvent::ScheduleStatus {
-        routine_id,
-        last_run,
-        last_error: None,
-        next,
-    });
-
-    agent::spawn_session_turn(
-        state,
-        session_id,
-        vec![Some(bot_id)],
-        None,
-        Some((routine_id, name)),
-    );
+    let job = BackgroundJob {
+        id: state.next_id(),
+        label: format!("Schedule · {name}"),
+        kind: BackgroundJobKind::Routine {
+            routine_id,
+            bot_id,
+            name,
+            about,
+            cron,
+        },
+    };
+    agent::dispatch_background_job(state, session_id, job);
 }
 
 /// Evaluates a standard 5-field cron expression: `minute hour day-of-month month day-of-week`.

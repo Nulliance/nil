@@ -2329,6 +2329,13 @@ impl Store {
         self.edit(session_id, |s| {
             s.background_queue.retain(|t| t.id != task_id);
         });
+        self.dispatch(
+            commands::DISMISS_BACKGROUND_TASK,
+            serde_json::json!({
+                "session_id": session_id,
+                "task_id": task_id,
+            }),
+        );
     }
 
     /// Pops the first message marked `Steer` so it can be injected at a step/thinking boundary.
@@ -3079,18 +3086,43 @@ impl Store {
                 session_id,
                 paused_task,
             } => {
-                let task_id = self.next_id();
                 self.edit(session_id, |s| {
                     if let Some(label) = paused_task {
                         store.push(s, Kind::Note(format!("Paused {label} to answer you")));
-                        s.background_queue.push(BackgroundTask {
-                            id: task_id,
-                            routine_id: None,
-                            label,
-                        });
                     } else {
                         store.push(s, Kind::Note("Interrupted current work to answer you".into()));
                     }
+                });
+            }
+            BackendEvent::BackgroundQueueUpdated { session_id, tasks } => {
+                self.edit(session_id, |s| {
+                    s.background_queue = tasks
+                        .into_iter()
+                        .map(|t| BackgroundTask {
+                            id: t.id,
+                            routine_id: t.routine_id,
+                            label: t.label,
+                        })
+                        .collect();
+                });
+            }
+            BackendEvent::HandoffReceived {
+                session_id,
+                from_bot,
+                to_bot,
+                message,
+            } => {
+                let sender = untrack(|| store.bot_name(from_bot));
+                self.edit(session_id, |s| {
+                    store.push_from(s, Some(to_bot), Kind::Handoff { from: from_bot });
+                    store.push_from(
+                        s,
+                        Some(to_bot),
+                        Kind::Said {
+                            text: format!("[Handoff from {sender}]: {message}"),
+                            files: Vec::new(),
+                        },
+                    );
                 });
             }
             BackendEvent::SessionUpdated {

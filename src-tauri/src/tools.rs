@@ -204,6 +204,18 @@ pub fn builtin_tool_definitions(
                 }
             }),
         });
+        tools.push(ToolDefinition {
+            name: "handoff_to_bot".into(),
+            description: "Hand off a task or message asynchronously to another teammate bot by name. Queues politely behind any active user turn on the target bot.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "bot_name": { "type": "string", "description": "Exact name of the teammate bot to hand off to" },
+                    "message": { "type": "string", "description": "Clear instructions, context, or results to hand off" }
+                },
+                "required": ["bot_name", "message"]
+            }),
+        });
     }
 
     if allow_subagents && settings.subagents.enabled {
@@ -297,6 +309,7 @@ pub async fn execute_tool(
         "remember_fact" => tool_remember_fact(ctx, &args),
         "search_history" => tool_search_history(ctx, &args),
         "read_history" => tool_read_history(ctx, &args),
+        "handoff_to_bot" => tool_handoff_to_bot(ctx, &args),
         "spawn_subagent" => tool_spawn_subagent(ctx, &args, cancel).await,
         other => tool_mcp(ctx, other, args).await,
     };
@@ -378,6 +391,10 @@ fn step_title(name: &str, args: &Value) -> String {
             args.get("query").and_then(Value::as_str).unwrap_or("")
         ),
         "read_history" => "Read earlier messages".into(),
+        "handoff_to_bot" => format!(
+            "Hand off to {}",
+            args.get("bot_name").and_then(Value::as_str).unwrap_or("bot")
+        ),
         "spawn_subagent" => format!(
             "Subagent · {}",
             args.get("role").and_then(Value::as_str).unwrap_or("Worker")
@@ -1349,6 +1366,100 @@ pub fn read_session_entries_slice(
         format!("[Conversation history: entries {start}..{end} of {total}]"),
         out,
     )
+}
+
+fn tool_handoff_to_bot(ctx: &ToolContext, args: &Value) -> Result<(String, String)> {
+    let target_name = args
+        .get("bot_name")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("Missing 'bot_name' argument"))?
+        .trim();
+    let message = args
+        .get("message")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("Missing 'message' argument"))?
+        .trim()
+        .to_string();
+    if message.is_empty() {
+        return Err(anyhow!("Handoff message cannot be empty."));
+    }
+
+    let (sender_id, sender_name, target_id, target_exact_name, target_session) = {
+        let guard = ctx.state.data.lock().expect("state mutex poisoned");
+        let sender_id = ctx
+            .bot_id
+            .or(guard.bootstrap.primary_bot)
+            .ok_or_else(|| anyhow!("No active bot identity for handoff."))?;
+        let sender_name = guard
+            .bootstrap
+            .bots
+            .iter()
+            .find(|b| b.id == sender_id)
+            .map(|b| b.name.clone())
+            .unwrap_or_else(|| "Teammate".into());
+        let target = guard
+            .bootstrap
+            .bots
+            .iter()
+            .find(|b| b.name.eq_ignore_ascii_case(target_name))
+            .ok_or_else(|| {
+                let names: Vec<&str> = guard
+                    .bootstrap
+                    .bots
+                    .iter()
+                    .filter(|b| b.id != sender_id)
+                    .map(|b| b.name.as_str())
+                    .collect();
+                anyhow!(
+                    "No teammate bot named '{target_name}'. Available teammates: {}",
+                    if names.is_empty() {
+                        "none".into()
+                    } else {
+                        names.join(", ")
+                    }
+                )
+            })?;
+        if target.id == sender_id {
+            return Err(anyhow!("Cannot hand off to yourself."));
+        }
+        (
+            sender_id,
+            sender_name,
+            target.id,
+            target.name.clone(),
+            target.session,
+        )
+    };
+
+    let job = crate::state::BackgroundJob {
+        id: ctx.state.next_id(),
+        label: format!("Handoff from {sender_name}"),
+        kind: crate::state::BackgroundJobKind::Handoff {
+            from_bot: sender_id,
+            target_bot: target_id,
+            message: message.clone(),
+        },
+    };
+
+    let queued = crate::agent::dispatch_background_job(ctx.state.clone(), target_session, job);
+    ctx.state.record_work_log(
+        Some(sender_id),
+        format!("Handed off work to {target_exact_name}"),
+    );
+
+    if queued {
+        Ok((
+            format!("queued for {target_exact_name}"),
+            format!(
+                "{target_exact_name} is currently busy with the user; your handoff was queued behind their turn."
+            ),
+        ))
+    } else {
+        Ok((
+            format!("sent to {target_exact_name}"),
+            format!("Handed off task to {target_exact_name}; it has started working on it."),
+        ))
+    }
 }
 
 async fn tool_spawn_subagent(

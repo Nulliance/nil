@@ -17,9 +17,9 @@ use tokio::sync::{mpsc, oneshot, watch};
 use crate::{
     mcp::McpRemoteTool,
     protocol::{
-        AppSettings, BackendEvent, BootstrapState, BotDto, BusySendMode, EntryDto, EntryKindDto,
-        FactDto, SessionDto, SkillDto, SubagentDto, SubagentMessageDto, WorkDto,
-        BACKEND_EVENT_CHANNEL,
+        AppSettings, BackendEvent, BackgroundTaskDto, BootstrapState, BotDto, BusySendMode,
+        EntryDto, EntryKindDto, FactDto, SessionDto, SkillDto, SubagentDto, SubagentMessageDto,
+        WorkDto, BACKEND_EVENT_CHANNEL,
     },
 };
 
@@ -163,10 +163,47 @@ pub struct QueuedItem {
     pub mode: BusySendMode,
 }
 
+#[derive(Clone, Debug)]
+pub enum BackgroundJobKind {
+    Routine {
+        routine_id: u32,
+        bot_id: u32,
+        name: String,
+        about: String,
+        cron: String,
+    },
+    Handoff {
+        from_bot: u32,
+        target_bot: u32,
+        message: String,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct BackgroundJob {
+    pub id: u32,
+    pub label: String,
+    pub kind: BackgroundJobKind,
+}
+
+impl BackgroundJob {
+    pub fn to_dto(&self) -> BackgroundTaskDto {
+        let routine_id = match &self.kind {
+            BackgroundJobKind::Routine { routine_id, .. } => Some(*routine_id),
+            BackgroundJobKind::Handoff { .. } => None,
+        };
+        BackgroundTaskDto {
+            id: self.id,
+            routine_id,
+            label: self.label.clone(),
+        }
+    }
+}
+
 pub struct ActiveRun {
     pub generation: u64,
     pub cancel: watch::Sender<bool>,
-    pub active_routine: Option<(u32, String)>,
+    pub active_bg: Option<BackgroundJob>,
 }
 
 pub struct SubagentHandle {
@@ -178,6 +215,8 @@ pub struct AppState {
     pub data: Mutex<PersistedState>,
     pub runs: Mutex<HashMap<u32, ActiveRun>>,
     pub queues: Mutex<HashMap<u32, Vec<QueuedItem>>>,
+    /// Per-bot/group background queue for schedules & bot-to-bot handoffs waiting behind user turns.
+    pub bg_queues: Mutex<HashMap<u32, Vec<BackgroundJob>>>,
     pub permissions: Mutex<HashMap<String, oneshot::Sender<PermissionDecision>>>,
     pub subagents: Mutex<HashMap<String, SubagentHandle>>,
     /// Cached MCP tool schemas keyed by server ID so we don't respawn stdio servers every turn.
@@ -198,6 +237,7 @@ impl AppState {
             data: Mutex::new(state),
             runs: Mutex::new(HashMap::new()),
             queues: Mutex::new(HashMap::new()),
+            bg_queues: Mutex::new(HashMap::new()),
             permissions: Mutex::new(HashMap::new()),
             subagents: Mutex::new(HashMap::new()),
             mcp_cache: Mutex::new(HashMap::new()),
@@ -253,15 +293,15 @@ impl AppState {
     pub fn start_run(
         &self,
         session_id: u32,
-        active_routine: Option<(u32, String)>,
-    ) -> (u64, watch::Receiver<bool>, Option<(u32, String)>) {
+        active_bg: Option<BackgroundJob>,
+    ) -> (u64, watch::Receiver<bool>, Option<BackgroundJob>) {
         let mut runs = self.runs.lock().expect("runs mutex poisoned");
         let mut generation = 1u64;
-        let mut displaced_routine = None;
+        let mut displaced_bg = None;
         if let Some(prev) = runs.remove(&session_id) {
             generation = prev.generation.saturating_add(1);
             let _ = prev.cancel.send(true);
-            displaced_routine = prev.active_routine;
+            displaced_bg = prev.active_bg;
         }
         let (tx, rx) = watch::channel(false);
         runs.insert(
@@ -269,10 +309,10 @@ impl AppState {
             ActiveRun {
                 generation,
                 cancel: tx,
-                active_routine,
+                active_bg,
             },
         );
-        (generation, rx, displaced_routine)
+        (generation, rx, displaced_bg)
     }
 
     pub fn finish_run(&self, session_id: u32, generation: u64) {
@@ -289,14 +329,64 @@ impl AppState {
             .contains_key(&session_id)
     }
 
-    pub fn cancel_run(&self, session_id: u32) -> Option<(u32, String)> {
+    pub fn cancel_run(&self, session_id: u32) -> Option<BackgroundJob> {
         let mut runs = self.runs.lock().expect("runs mutex poisoned");
         if let Some(active) = runs.remove(&session_id) {
             let _ = active.cancel.send(true);
-            active.active_routine
+            active.active_bg
         } else {
             None
         }
+    }
+
+    // ---------- Bot Background Queue (Schedules & Handoffs) ----------
+
+    pub fn enqueue_background(&self, session_id: u32, job: BackgroundJob, front: bool) {
+        let snapshot = {
+            let mut queues = self.bg_queues.lock().expect("bg_queues mutex poisoned");
+            let list = queues.entry(session_id).or_default();
+            if front {
+                list.insert(0, job);
+            } else {
+                list.push(job);
+            }
+            list.iter().map(BackgroundJob::to_dto).collect::<Vec<_>>()
+        };
+        self.emit(BackendEvent::BackgroundQueueUpdated {
+            session_id,
+            tasks: snapshot,
+        });
+    }
+
+    pub fn pop_next_background(&self, session_id: u32) -> Option<BackgroundJob> {
+        let (popped, snapshot) = {
+            let mut queues = self.bg_queues.lock().expect("bg_queues mutex poisoned");
+            let list = queues.get_mut(&session_id)?;
+            if list.is_empty() {
+                return None;
+            }
+            let job = list.remove(0);
+            let snap = list.iter().map(BackgroundJob::to_dto).collect::<Vec<_>>();
+            (job, snap)
+        };
+        self.emit(BackendEvent::BackgroundQueueUpdated {
+            session_id,
+            tasks: snapshot,
+        });
+        Some(popped)
+    }
+
+    pub fn dismiss_background(&self, session_id: u32, task_id: u32) {
+        let snapshot = {
+            let mut queues = self.bg_queues.lock().expect("bg_queues mutex poisoned");
+            let list = queues.entry(session_id).or_default();
+            list.retain(|j| j.id != task_id);
+            list.iter().map(BackgroundJob::to_dto).collect::<Vec<_>>()
+        };
+        self.emit(BackendEvent::BackgroundQueueUpdated {
+            session_id,
+            tasks: snapshot,
+        });
     }
 
     // ---------- Priority Queue (Steer ahead of Queue) ----------
@@ -723,5 +813,29 @@ mod tests {
         assert_eq!(q[0].queue_id, 3);
         assert_eq!(q[1].queue_id, 1);
         assert_eq!(q[2].queue_id, 2);
+    }
+
+    #[test]
+    fn background_queue_requeues_displaced_jobs_at_front_and_supports_dismiss() {
+        let state = AppState::load();
+        let make_job = |id: u32, label: &str| BackgroundJob {
+            id,
+            label: label.into(),
+            kind: BackgroundJobKind::Handoff {
+                from_bot: 1,
+                target_bot: 2,
+                message: label.into(),
+            },
+        };
+        state.enqueue_background(99, make_job(10, "queued handoff"), false);
+        state.enqueue_background(99, make_job(11, "displaced schedule"), true);
+        state.enqueue_background(99, make_job(12, "dismissed job"), false);
+        state.dismiss_background(99, 12);
+
+        let first = state.pop_next_background(99).expect("first job");
+        assert_eq!(first.id, 11);
+        let second = state.pop_next_background(99).expect("second job");
+        assert_eq!(second.id, 10);
+        assert!(state.pop_next_background(99).is_none());
     }
 }
