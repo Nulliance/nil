@@ -15,10 +15,11 @@ use tokio::{process::Command, sync::watch};
 use crate::{
     mcp::{self, McpRemoteTool},
     protocol::{
-        AppSettings, BackendEvent, EntryDto, EntryKindDto, PlanStepDto, ShellKind,
-        WebSearchProvider,
+        AppSettings, BackendEvent, EntryDto, EntryKindDto, LogLevel, MessagingConfig,
+        MessagingProvider, PlanStepDto, RoutineDto, ShellKind, WebSearchProvider,
     },
     providers::ToolDefinition,
+    scheduler,
     state::{expand_tilde, AppState, FileSnapshot, PermissionDecision},
 };
 
@@ -29,6 +30,7 @@ pub struct ToolContext {
     pub bot_id: Option<u32>,
     pub workspace: PathBuf,
     pub allow_subagents: bool,
+    pub inherit_permissions: bool,
     pub mcp_tools: Vec<McpRemoteTool>,
 }
 
@@ -145,6 +147,61 @@ pub fn builtin_tool_definitions(
         });
     }
 
+    if skills_on.browser {
+        tools.push(ToolDefinition {
+            name: "browse_page".into(),
+            description: "Load a web page (optionally rendering JavaScript via local headless Chrome/Edge) and extract its title, clean text, hyperlinks, and HTML forms/fields.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "url": { "type": "string", "description": "HTTP or HTTPS URL to inspect" },
+                    "render_js": { "type": "boolean", "description": "If true, render JavaScript DOM using local headless Chrome/Edge/Chromium when installed" }
+                },
+                "required": ["url"]
+            }),
+        });
+        tools.push(ToolDefinition {
+            name: "submit_form".into(),
+            description: "Submit an HTML or JSON form to an HTTP/HTTPS endpoint and return the response status, title, and page text.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "url": { "type": "string", "description": "Form action URL (http:// or https://)" },
+                    "method": { "type": "string", "enum": ["GET", "POST"], "description": "HTTP method (default POST)" },
+                    "fields": { "type": "object", "description": "Key-value map of form fields to submit" },
+                    "content_type": { "type": "string", "enum": ["form", "json"], "description": "Body encoding for POST (default form)" }
+                },
+                "required": ["url", "fields"]
+            }),
+        });
+        tools.push(ToolDefinition {
+            name: "open_url".into(),
+            description: "Open a web URL in the user's default desktop browser.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "url": { "type": "string", "description": "HTTP or HTTPS URL to open" }
+                },
+                "required": ["url"]
+            }),
+        });
+    }
+
+    if skills_on.messages {
+        tools.push(ToolDefinition {
+            name: "send_message_update".into(),
+            description: "Send a concise update or alert to the user via their configured messaging channel (Desktop notification, Slack, Discord, Telegram, or Webhook).".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string", "description": "Short headline for the update" },
+                    "message": { "type": "string", "description": "Body text of the update" }
+                },
+                "required": ["title", "message"]
+            }),
+        });
+    }
+
     tools.push(ToolDefinition {
         name: "update_plan".into(),
         description: "Publish or update the checklist of steps for a multi-step task.".into(),
@@ -216,6 +273,42 @@ pub fn builtin_tool_definitions(
                 "required": ["bot_name", "message"]
             }),
         });
+        if skills_on.schedules {
+            tools.push(ToolDefinition {
+                name: "list_schedules".into(),
+                description: "List scheduled routines assigned to this bot.".into(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {}
+                }),
+            });
+            tools.push(ToolDefinition {
+                name: "create_schedule".into(),
+                description: "Create a recurring cron schedule for this bot.".into(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "description": "Short schedule name" },
+                        "cron": { "type": "string", "description": "Standard 5-field cron expression: minute hour day month weekday" },
+                        "instructions": { "type": "string", "description": "Task instructions to run when triggered" },
+                        "when": { "type": "string", "description": "Human-readable cadence summary, e.g. 'Weekdays at 9:00'" }
+                    },
+                    "required": ["name", "cron", "instructions"]
+                }),
+            });
+            tools.push(ToolDefinition {
+                name: "toggle_schedule".into(),
+                description: "Enable or pause one of this bot's schedules by ID.".into(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "schedule_id": { "type": "integer", "description": "Numeric schedule ID from list_schedules" },
+                        "enabled": { "type": "boolean", "description": "True to enable, false to pause" }
+                    },
+                    "required": ["schedule_id", "enabled"]
+                }),
+            });
+        }
     }
 
     if allow_subagents && settings.subagents.enabled {
@@ -241,6 +334,9 @@ pub struct EnabledSkills {
     pub files: bool,
     pub terminal: bool,
     pub web_search: bool,
+    pub browser: bool,
+    pub messages: bool,
+    pub schedules: bool,
 }
 
 impl EnabledSkills {
@@ -270,6 +366,9 @@ impl EnabledSkills {
             files: is_on("files"),
             terminal: is_on("terminal"),
             web_search: is_on("web_search"),
+            browser: is_on("browser"),
+            messages: is_on("messages"),
+            schedules: is_on("schedules"),
         }
     }
 }
@@ -305,6 +404,13 @@ pub async fn execute_tool(
         "run_command" => tool_run_command(ctx, &args, cancel).await,
         "web_search" => tool_web_search(ctx, &args, cancel).await,
         "fetch_url" => tool_fetch_url(ctx, &args, cancel).await,
+        "browse_page" => tool_browse_page(ctx, &args, cancel).await,
+        "submit_form" => tool_submit_form(ctx, &args, cancel).await,
+        "open_url" => tool_open_url(ctx, &args, cancel).await,
+        "send_message_update" => tool_send_message_update(ctx, &args, cancel).await,
+        "list_schedules" => tool_list_schedules(ctx),
+        "create_schedule" => tool_create_schedule(ctx, &args),
+        "toggle_schedule" => tool_toggle_schedule(ctx, &args),
         "update_plan" => tool_update_plan(ctx, &args),
         "remember_fact" => tool_remember_fact(ctx, &args),
         "search_history" => tool_search_history(ctx, &args),
@@ -339,6 +445,8 @@ pub async fn execute_tool(
         }
         Err(err) => {
             let msg = err.to_string();
+            ctx.state
+                .log(LogLevel::Warn, "tool", &format!("{name} failed: {msg}"));
             ctx.state.emit(BackendEvent::StepUpdated {
                 session_id: ctx.session_id,
                 title,
@@ -384,6 +492,28 @@ fn step_title(name: &str, args: &Value) -> String {
             "Fetch {}",
             args.get("url").and_then(Value::as_str).unwrap_or("URL")
         ),
+        "browse_page" => format!(
+            "Browse {}",
+            truncate_str(args.get("url").and_then(Value::as_str).unwrap_or("page"), 48)
+        ),
+        "submit_form" => format!(
+            "Submit form · {}",
+            truncate_str(args.get("url").and_then(Value::as_str).unwrap_or("URL"), 40)
+        ),
+        "open_url" => format!(
+            "Open {}",
+            truncate_str(args.get("url").and_then(Value::as_str).unwrap_or("URL"), 48)
+        ),
+        "send_message_update" => format!(
+            "Send update · {}",
+            truncate_str(args.get("title").and_then(Value::as_str).unwrap_or("message"), 36)
+        ),
+        "list_schedules" => "List schedules".into(),
+        "create_schedule" => format!(
+            "Schedule · {}",
+            truncate_str(args.get("name").and_then(Value::as_str).unwrap_or("new"), 40)
+        ),
+        "toggle_schedule" => "Update schedule".into(),
         "update_plan" => "Update plan".into(),
         "remember_fact" => "Save to memory".into(),
         "search_history" => format!(
@@ -463,17 +593,26 @@ fn normalize_path(path: &Path) -> PathBuf {
     out
 }
 
-fn session_permissions(state: &AppState, bot_id: Option<u32>) -> (bool, bool, bool) {
+fn session_permissions(
+    state: &AppState,
+    bot_id: Option<u32>,
+    inherit_permissions: bool,
+) -> (bool, bool, bool, bool) {
+    if !inherit_permissions {
+        return (false, false, false, false);
+    }
     let guard = state.data.lock().expect("state mutex poisoned");
+    let ext_ok = guard.bootstrap.settings.permissions.external_freely;
     if let Some(bid) = bot_id {
         if let Some(bot) = guard.bootstrap.bots.iter().find(|b| b.id == bid) {
-            return (bot.edit_freely, bot.run_freely, bot.web_freely);
+            return (bot.edit_freely, bot.run_freely, bot.web_freely, ext_ok);
         }
     }
     let p = &guard.bootstrap.settings.permissions;
-    (p.edit_freely, p.run_freely, p.web_freely)
+    (p.edit_freely, p.run_freely, p.web_freely, ext_ok)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn require_permission(
     ctx: &ToolContext,
     question: String,
@@ -483,8 +622,27 @@ async fn require_permission(
     web: bool,
     cancel: &mut watch::Receiver<bool>,
 ) -> Result<()> {
-    let (edit_ok, run_ok, web_ok) = session_permissions(&ctx.state, ctx.bot_id);
-    if (edits && edit_ok) || (runs && run_ok) || (web && web_ok) {
+    require_permission_ext(ctx, question, command, edits, runs, web, false, cancel).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn require_permission_ext(
+    ctx: &ToolContext,
+    question: String,
+    command: Option<String>,
+    edits: bool,
+    runs: bool,
+    web: bool,
+    external: bool,
+    cancel: &mut watch::Receiver<bool>,
+) -> Result<()> {
+    let (edit_ok, run_ok, web_ok, ext_ok) =
+        session_permissions(&ctx.state, ctx.bot_id, ctx.inherit_permissions);
+    if (edits && edit_ok)
+        || (runs && run_ok)
+        || (web && !external && web_ok)
+        || (external && ext_ok)
+    {
         return Ok(());
     }
 
@@ -498,7 +656,7 @@ async fn require_permission(
         command,
         edits,
         runs,
-        web,
+        web: web || external,
     });
 
     let decision = tokio::select! {
@@ -511,6 +669,9 @@ async fn require_permission(
         PermissionDecision::Always => {
             {
                 let mut guard = ctx.state.data.lock().expect("state mutex poisoned");
+                if external {
+                    guard.bootstrap.settings.permissions.external_freely = true;
+                }
                 if let Some(bid) = ctx.bot_id {
                     if let Some(bot) = guard.bootstrap.bots.iter_mut().find(|b| b.id == bid) {
                         if edits {
@@ -519,7 +680,7 @@ async fn require_permission(
                         if runs {
                             bot.run_freely = true;
                         }
-                        if web {
+                        if web && !external {
                             bot.web_freely = true;
                         }
                     }
@@ -531,7 +692,7 @@ async fn require_permission(
                     if runs {
                         p.run_freely = true;
                     }
-                    if web {
+                    if web && !external {
                         p.web_freely = true;
                     }
                 }
@@ -1138,9 +1299,10 @@ async fn tool_fetch_url(
 }
 
 fn strip_html_tags(input: &str) -> String {
-    let mut out = String::with_capacity(input.len().min(16_384));
+    let cleaned = strip_html_blocks(input, &["script", "style", "noscript", "svg"]);
+    let mut out = String::with_capacity(cleaned.len().min(16_384));
     let mut in_tag = false;
-    for ch in input.chars() {
+    for ch in cleaned.chars() {
         match ch {
             '<' => in_tag = true,
             '>' => {
@@ -1151,7 +1313,728 @@ fn strip_html_tags(input: &str) -> String {
             _ => {}
         }
     }
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
+    decode_html_entities(&out)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+// ---------- Browser Skill Tools (`browse_page`, `submit_form`, `open_url`) ----------
+
+async fn tool_browse_page(
+    ctx: &ToolContext,
+    args: &Value,
+    cancel: &mut watch::Receiver<bool>,
+) -> Result<(String, String)> {
+    let url = args
+        .get("url")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("Missing 'url' argument"))?
+        .trim();
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err(anyhow!("Only http:// and https:// URLs are supported."));
+    }
+    let render_js = args.get("render_js").and_then(Value::as_bool).unwrap_or(false);
+
+    require_permission(
+        ctx,
+        format!("Allow inspecting page {url}?"),
+        None,
+        false,
+        false,
+        true,
+        cancel,
+    )
+    .await?;
+
+    let (source_label, html) = if render_js {
+        match render_dom_headless(url, cancel).await {
+            Ok(dom) if !dom.trim().is_empty() => ("headless browser".to_string(), dom),
+            _ => {
+                let resp = ctx
+                    .state
+                    .http
+                    .get(url)
+                    .timeout(Duration::from_secs(20))
+                    .send()
+                    .await?;
+                let status = resp.status();
+                (format!("HTTP {status}"), resp.text().await?)
+            }
+        }
+    } else {
+        let resp = ctx
+            .state
+            .http
+            .get(url)
+            .timeout(Duration::from_secs(20))
+            .send()
+            .await?;
+        let status = resp.status();
+        (format!("HTTP {status}"), resp.text().await?)
+    };
+
+    let parsed = parse_html_page(url, &html);
+    Ok((source_label, parsed))
+}
+
+async fn render_dom_headless(url: &str, cancel: &mut watch::Receiver<bool>) -> Result<String> {
+    let browser_bin = find_chromium_binary().ok_or_else(|| anyhow!("No Chromium/Edge/Chrome binary found"))?;
+    let mut cmd = Command::new(&browser_bin);
+    cmd.args([
+        "--headless=new",
+        "--disable-gpu",
+        "--no-sandbox",
+        "--virtual-time-budget=4000",
+        "--dump-dom",
+        url,
+    ]);
+    #[cfg(target_os = "windows")]
+    crate::os::hide_windows_console(&mut cmd);
+
+    let output = tokio::select! {
+        res = tokio::time::timeout(Duration::from_secs(20), cmd.output()) => {
+            res.map_err(|_| anyhow!("Headless browser timed out"))??
+        }
+        _ = cancel.changed() => return Err(anyhow!("Cancelled")),
+    };
+    if !output.status.success() {
+        return Err(anyhow!("Headless browser exited with {}", output.status));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
+fn find_chromium_binary() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    let candidates = [
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    ];
+    #[cfg(target_os = "macos")]
+    let candidates = [
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+        "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    ];
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let candidates = [
+        "/usr/bin/google-chrome",
+        "/usr/bin/chromium",
+        "/usr/bin/chromium-browser",
+        "/usr/bin/microsoft-edge",
+    ];
+
+    for c in candidates {
+        let p = PathBuf::from(c);
+        if p.exists() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+async fn tool_submit_form(
+    ctx: &ToolContext,
+    args: &Value,
+    cancel: &mut watch::Receiver<bool>,
+) -> Result<(String, String)> {
+    let url = args
+        .get("url")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("Missing 'url' argument"))?
+        .trim();
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err(anyhow!("Only http:// and https:// URLs are supported."));
+    }
+    let method = args
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or("POST")
+        .to_ascii_uppercase();
+    let content_type = args
+        .get("content_type")
+        .and_then(Value::as_str)
+        .unwrap_or("form");
+    let fields = args
+        .get("fields")
+        .and_then(Value::as_object)
+        .ok_or_else(|| anyhow!("Missing 'fields' object"))?;
+
+    let is_external_post = method != "GET";
+    require_permission_ext(
+        ctx,
+        format!("Allow submitting {method} form to {url}?"),
+        Some(serde_json::to_string(fields).unwrap_or_default()),
+        false,
+        false,
+        true,
+        is_external_post,
+        cancel,
+    )
+    .await?;
+
+    let pairs: Vec<(String, String)> = fields
+        .iter()
+        .map(|(k, v)| {
+            let val = match v {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            };
+            (k.clone(), val)
+        })
+        .collect();
+
+    let resp = if method == "GET" {
+        let mut parsed = reqwest::Url::parse(url)?;
+        {
+            let mut qp = parsed.query_pairs_mut();
+            for (k, v) in &pairs {
+                qp.append_pair(k, v);
+            }
+        }
+        ctx.state
+            .http
+            .get(parsed)
+            .timeout(Duration::from_secs(20))
+            .send()
+            .await?
+    } else if content_type.eq_ignore_ascii_case("json") {
+        ctx.state
+            .http
+            .post(url)
+            .json(fields)
+            .timeout(Duration::from_secs(20))
+            .send()
+            .await?
+    } else {
+        let mut encoded = reqwest::Url::parse("http://localhost/")?;
+        {
+            let mut qp = encoded.query_pairs_mut();
+            for (k, v) in &pairs {
+                qp.append_pair(k, v);
+            }
+        }
+        let form_body = encoded.query().unwrap_or("").to_string();
+        ctx.state
+            .http
+            .post(url)
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body(form_body)
+            .timeout(Duration::from_secs(20))
+            .send()
+            .await?
+    };
+
+    let status = resp.status();
+    let final_url = resp.url().to_string();
+    let body = resp.text().await?;
+    let summary = parse_html_page(&final_url, &body);
+    Ok((format!("HTTP {status}"), summary))
+}
+
+async fn tool_open_url(
+    ctx: &ToolContext,
+    args: &Value,
+    cancel: &mut watch::Receiver<bool>,
+) -> Result<(String, String)> {
+    let url = args
+        .get("url")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("Missing 'url' argument"))?
+        .trim();
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err(anyhow!("Only http:// and https:// URLs are supported."));
+    }
+    require_permission(
+        ctx,
+        format!("Open {url} in your default browser?"),
+        None,
+        false,
+        false,
+        true,
+        cancel,
+    )
+    .await?;
+    crate::os::open_url_in_browser(url).await?;
+    Ok(("opened".into(), format!("Opened {url} in your default browser.")))
+}
+
+/// Extracts page title, readable text, top links, and HTML `<form>` definitions
+/// so agents can inspect pages and fill/submit forms reliably.
+pub fn parse_html_page(base_url: &str, html: &str) -> String {
+    let base = reqwest::Url::parse(base_url).ok();
+    let title = extract_tag_inner(html, "title").unwrap_or_default();
+    let links = extract_links(html, base.as_ref(), 25);
+    let forms = extract_forms(html, base.as_ref(), 10);
+    let text = strip_html_tags(html);
+
+    let mut out = String::new();
+    out.push_str(&format!("URL: {base_url}\n"));
+    if !title.is_empty() {
+        out.push_str(&format!("Title: {}\n", decode_html_entities(title.trim())));
+    }
+    if !forms.is_empty() {
+        out.push_str("\nForms:\n");
+        for (i, form) in forms.iter().enumerate() {
+            out.push_str(&format!("  Form #{}: {}\n", i + 1, form));
+        }
+    }
+    if !links.is_empty() {
+        out.push_str("\nLinks:\n");
+        for (label, href) in &links {
+            out.push_str(&format!("  - [{label}]({href})\n"));
+        }
+    }
+    out.push_str("\nText:\n");
+    out.push_str(&truncate_str(&text, 6_000));
+    out
+}
+
+fn strip_html_blocks(html: &str, tags: &[&str]) -> String {
+    let mut cur = html.to_string();
+    for tag in tags {
+        let open_pat = format!("<{tag}");
+        let close_pat = format!("</{tag}>");
+        loop {
+            let lower = cur.to_ascii_lowercase();
+            let Some(start) = lower.find(&open_pat) else {
+                break;
+            };
+            let end = lower[start..]
+                .find(&close_pat)
+                .map(|rel| start + rel + close_pat.len())
+                .unwrap_or(cur.len());
+            cur.replace_range(start..end, " ");
+        }
+    }
+    cur
+}
+
+fn extract_tag_inner(html: &str, tag: &str) -> Option<String> {
+    let lower = html.to_ascii_lowercase();
+    let open = format!("<{tag}");
+    let close = format!("</{tag}>");
+    let start = lower.find(&open)?;
+    let content_start = lower[start..].find('>')? + start + 1;
+    let end = lower[content_start..].find(&close)? + content_start;
+    Some(html[content_start..end].to_string())
+}
+
+fn extract_attr(tag_str: &str, attr: &str) -> Option<String> {
+    let lower = tag_str.to_ascii_lowercase();
+    let needle = format!("{attr}=");
+    let mut search_from = 0;
+    while let Some(pos) = lower[search_from..].find(&needle) {
+        let abs = search_from + pos;
+        let prev_ok = abs == 0
+            || !tag_str.as_bytes()[abs - 1].is_ascii_alphanumeric();
+        if !prev_ok {
+            search_from = abs + needle.len();
+            continue;
+        }
+        let rest = &tag_str[abs + needle.len()..];
+        let trimmed = rest.trim_start();
+        if let Some(q) = trimmed.chars().next() {
+            if q == '"' || q == '\'' {
+                let inner = &trimmed[1..];
+                if let Some(end) = inner.find(q) {
+                    return Some(decode_html_entities(&inner[..end]));
+                }
+            } else {
+                let end = trimmed
+                    .find(|c: char| c.is_whitespace() || c == '>' || c == '/')
+                    .unwrap_or(trimmed.len());
+                return Some(decode_html_entities(&trimmed[..end]));
+            }
+        }
+        break;
+    }
+    None
+}
+
+fn resolve_href(base: Option<&reqwest::Url>, href: &str) -> String {
+    let trimmed = href.trim();
+    if let Some(b) = base {
+        if let Ok(joined) = b.join(trimmed) {
+            return joined.to_string();
+        }
+    }
+    trimmed.to_string()
+}
+
+fn extract_links(html: &str, base: Option<&reqwest::Url>, limit: usize) -> Vec<(String, String)> {
+    let lower = html.to_ascii_lowercase();
+    let mut out = Vec::new();
+    let mut cursor = 0;
+    while out.len() < limit {
+        let Some(rel) = lower[cursor..].find("<a ") else {
+            break;
+        };
+        let start = cursor + rel;
+        let Some(tag_end_rel) = lower[start..].find('>') else {
+            break;
+        };
+        let tag_end = start + tag_end_rel;
+        let close_rel = lower[tag_end..].find("</a>").unwrap_or(0);
+        let tag_str = &html[start..=tag_end];
+        let inner = if close_rel > 0 {
+            strip_html_tags(&html[tag_end + 1..tag_end + close_rel])
+        } else {
+            String::new()
+        };
+        if let Some(href) = extract_attr(tag_str, "href") {
+            if !href.is_empty() && !href.starts_with('#') && !href.starts_with("javascript:") {
+                let resolved = resolve_href(base, &href);
+                let label = if inner.is_empty() {
+                    resolved.clone()
+                } else {
+                    truncate_str(&inner, 80)
+                };
+                if !out.iter().any(|(_, u)| u == &resolved) {
+                    out.push((label, resolved));
+                }
+            }
+        }
+        cursor = tag_end + 1;
+    }
+    out
+}
+
+fn extract_forms(html: &str, base: Option<&reqwest::Url>, limit: usize) -> Vec<String> {
+    let lower = html.to_ascii_lowercase();
+    let mut out = Vec::new();
+    let mut cursor = 0;
+    while out.len() < limit {
+        let Some(rel) = lower[cursor..].find("<form") else {
+            break;
+        };
+        let start = cursor + rel;
+        let Some(tag_end_rel) = lower[start..].find('>') else {
+            break;
+        };
+        let tag_end = start + tag_end_rel;
+        let form_close = lower[tag_end..]
+            .find("</form>")
+            .map(|r| tag_end + r)
+            .unwrap_or_else(|| html.len().min(tag_end + 8192));
+        let open_tag = &html[start..=tag_end];
+        let action = extract_attr(open_tag, "action")
+            .map(|a| resolve_href(base, &a))
+            .unwrap_or_else(|| base.map(|b| b.to_string()).unwrap_or_default());
+        let method = extract_attr(open_tag, "method")
+            .unwrap_or_else(|| "GET".into())
+            .to_ascii_uppercase();
+
+        let body = &html[tag_end + 1..form_close];
+        let body_lower = body.to_ascii_lowercase();
+        let mut fields = Vec::new();
+        for tag_name in ["<input", "<textarea", "<select"] {
+            let mut fc = 0;
+            while let Some(r) = body_lower[fc..].find(tag_name) {
+                let fs = fc + r;
+                let Some(fe_rel) = body_lower[fs..].find('>') else {
+                    break;
+                };
+                let ftag = &body[fs..=fs + fe_rel];
+                if let Some(name) = extract_attr(ftag, "name") {
+                    let kind = extract_attr(ftag, "type").unwrap_or_else(|| {
+                        tag_name.trim_start_matches('<').to_string()
+                    });
+                    let ph = extract_attr(ftag, "placeholder")
+                        .map(|p| format!(" placeholder=\"{p}\""))
+                        .unwrap_or_default();
+                    fields.push(format!("{name} ({kind}{ph})"));
+                }
+                fc = fs + fe_rel + 1;
+            }
+        }
+        out.push(format!(
+            "{method} {action} · fields: [{}]",
+            fields.join(", ")
+        ));
+        cursor = form_close + 1;
+    }
+    out
+}
+
+fn decode_html_entities(s: &str) -> String {
+    s.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&nbsp;", " ")
+}
+
+// ---------- Messages Skill Tool (`send_message_update`) ----------
+
+async fn tool_send_message_update(
+    ctx: &ToolContext,
+    args: &Value,
+    cancel: &mut watch::Receiver<bool>,
+) -> Result<(String, String)> {
+    let title = args
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or("Null Agent update")
+        .trim();
+    let message = args
+        .get("message")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("Missing 'message' argument"))?
+        .trim();
+    if message.is_empty() {
+        return Err(anyhow!("Message body cannot be empty."));
+    }
+
+    let cfg = ctx.state.settings().messaging;
+    let is_external = cfg.provider != MessagingProvider::Desktop;
+    if is_external {
+        require_permission_ext(
+            ctx,
+            format!("Allow sending an external message via {:?}?", cfg.provider),
+            Some(format!("{title}: {}", truncate_str(message, 120))),
+            false,
+            false,
+            false,
+            true,
+            cancel,
+        )
+        .await?;
+    }
+
+    let detail = deliver_message_update(&ctx.state.http, &cfg, title, message).await?;
+    ctx.state.emit(BackendEvent::Notice {
+        message: format!("{title}: {}", truncate_str(message, 100)),
+        fault: false,
+    });
+    Ok((detail.clone(), format!("Delivered update ({detail}).")))
+}
+
+/// Delivers a real message update via Desktop notification, Slack, Discord, Telegram, or Custom Webhook.
+/// Shared by the `send_message_update` tool and `commands::test_messaging`.
+pub async fn deliver_message_update(
+    http: &reqwest::Client,
+    cfg: &MessagingConfig,
+    title: &str,
+    message: &str,
+) -> Result<String> {
+    match cfg.provider {
+        MessagingProvider::Desktop => {
+            crate::os::send_desktop_notification_async(title, message).await?;
+            Ok("desktop notification".into())
+        }
+        MessagingProvider::Slack => {
+            let url = cfg.webhook_url.trim();
+            if url.is_empty() {
+                return Err(anyhow!(
+                    "Configure your Slack Incoming Webhook URL in Settings → Tools & MCP."
+                ));
+            }
+            let resp = http
+                .post(url)
+                .json(&json!({ "text": format!("*{title}*\n{message}") }))
+                .timeout(Duration::from_secs(15))
+                .send()
+                .await?;
+            if !resp.status().is_success() {
+                return Err(anyhow!("Slack webhook returned HTTP {}", resp.status()));
+            }
+            Ok("Slack".into())
+        }
+        MessagingProvider::Discord => {
+            let url = cfg.webhook_url.trim();
+            if url.is_empty() {
+                return Err(anyhow!(
+                    "Configure your Discord Webhook URL in Settings → Tools & MCP."
+                ));
+            }
+            let resp = http
+                .post(url)
+                .json(&json!({ "content": format!("**{title}**\n{message}") }))
+                .timeout(Duration::from_secs(15))
+                .send()
+                .await?;
+            if !resp.status().is_success() {
+                return Err(anyhow!("Discord webhook returned HTTP {}", resp.status()));
+            }
+            Ok("Discord".into())
+        }
+        MessagingProvider::Telegram => {
+            let token = cfg.bot_token.trim();
+            let chat_id = cfg.chat_id.trim();
+            if token.is_empty() || chat_id.is_empty() {
+                return Err(anyhow!(
+                    "Configure your Telegram bot token and chat ID in Settings → Tools & MCP."
+                ));
+            }
+            let url = format!("https://api.telegram.org/bot{token}/sendMessage");
+            let resp = http
+                .post(url)
+                .json(&json!({
+                    "chat_id": chat_id,
+                    "text": format!("{title}\n\n{message}")
+                }))
+                .timeout(Duration::from_secs(15))
+                .send()
+                .await?;
+            if !resp.status().is_success() {
+                return Err(anyhow!("Telegram API returned HTTP {}", resp.status()));
+            }
+            Ok("Telegram".into())
+        }
+        MessagingProvider::Webhook => {
+            let url = cfg.webhook_url.trim();
+            if url.is_empty() {
+                return Err(anyhow!(
+                    "Configure your Webhook URL in Settings → Tools & MCP."
+                ));
+            }
+            let resp = http
+                .post(url)
+                .json(&json!({
+                    "source": "null-agent",
+                    "title": title,
+                    "message": message
+                }))
+                .timeout(Duration::from_secs(15))
+                .send()
+                .await?;
+            if !resp.status().is_success() {
+                return Err(anyhow!("Webhook returned HTTP {}", resp.status()));
+            }
+            Ok("Webhook".into())
+        }
+    }
+}
+
+// ---------- Schedules Skill Tools (`list_schedules`, `create_schedule`, `toggle_schedule`) ----------
+
+fn tool_list_schedules(ctx: &ToolContext) -> Result<(String, String)> {
+    let guard = ctx.state.data.lock().expect("state mutex poisoned");
+    let bot_id = ctx.bot_id;
+    let items: Vec<String> = guard
+        .bootstrap
+        .routines
+        .iter()
+        .filter(|r| bot_id.is_none_or(|bid| r.bot == bid))
+        .map(|r| {
+            let status = if r.on { "on" } else { "paused" };
+            format!(
+                "- #{id} [{status}] {name} | cron `{cron}` ({when}) | next: {next}\n  Task: {about}",
+                id = r.id,
+                name = r.name,
+                cron = r.cron,
+                when = r.when,
+                next = r.next,
+                about = r.about
+            )
+        })
+        .collect();
+    if items.is_empty() {
+        Ok(("0 schedules".into(), "No schedules configured yet.".into()))
+    } else {
+        Ok((format!("{} schedules", items.len()), items.join("\n")))
+    }
+}
+
+fn tool_create_schedule(ctx: &ToolContext, args: &Value) -> Result<(String, String)> {
+    let bot_id = ctx
+        .bot_id
+        .ok_or_else(|| anyhow!("Schedules can only be created inside a bot session."))?;
+    let name = args
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("Missing 'name' argument"))?
+        .trim()
+        .to_string();
+    let cron = args
+        .get("cron")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("Missing 'cron' argument"))?
+        .trim()
+        .to_string();
+    let instructions = args
+        .get("instructions")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("Missing 'instructions' argument"))?
+        .trim()
+        .to_string();
+    if name.is_empty() || instructions.is_empty() {
+        return Err(anyhow!("Schedule name and instructions cannot be empty."));
+    }
+    if !scheduler::is_valid_cron(&cron) {
+        return Err(anyhow!(
+            "Invalid 5-field cron expression `{cron}`. Expected: minute hour day month weekday."
+        ));
+    }
+    let when = args
+        .get("when")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("Cron {cron}"));
+
+    let id = ctx.state.next_id();
+    let next = scheduler::describe_next_run(&cron, chrono::Local::now());
+    let routines = {
+        let mut guard = ctx.state.data.lock().expect("state mutex poisoned");
+        guard.bootstrap.routines.push(RoutineDto {
+            id,
+            bot: bot_id,
+            name: name.clone(),
+            cron: cron.clone(),
+            when,
+            about: instructions,
+            next: next.clone(),
+            on: true,
+            ran_in: None,
+            last_run: None,
+            last_error: None,
+        });
+        guard.bootstrap.routines.clone()
+    };
+    ctx.state.save();
+    ctx.state.emit(BackendEvent::RoutinesUpdated { routines });
+    Ok((
+        format!("id {id}"),
+        format!("Created schedule #{id} '{name}' (`{cron}`). Next run: {next}."),
+    ))
+}
+
+fn tool_toggle_schedule(ctx: &ToolContext, args: &Value) -> Result<(String, String)> {
+    let schedule_id = args
+        .get("schedule_id")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| anyhow!("Missing 'schedule_id' argument"))? as u32;
+    let enabled = args
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| anyhow!("Missing 'enabled' boolean argument"))?;
+
+    let (name, routines) = {
+        let mut guard = ctx.state.data.lock().expect("state mutex poisoned");
+        let routine = guard
+            .bootstrap
+            .routines
+            .iter_mut()
+            .find(|r| r.id == schedule_id && ctx.bot_id.is_none_or(|bid| r.bot == bid))
+            .ok_or_else(|| anyhow!("Schedule #{schedule_id} not found for this bot."))?;
+        routine.on = enabled;
+        let n = routine.name.clone();
+        (n, guard.bootstrap.routines.clone())
+    };
+    ctx.state.save();
+    ctx.state.emit(BackendEvent::RoutinesUpdated { routines });
+    let state_word = if enabled { "enabled" } else { "paused" };
+    Ok((
+        state_word.into(),
+        format!("Schedule #{schedule_id} '{name}' is now {state_word}."),
+    ))
 }
 
 fn tool_update_plan(ctx: &ToolContext, args: &Value) -> Result<(String, String)> {
@@ -1654,5 +2537,40 @@ mod tests {
         assert!(header.contains("0..2 of 4"));
         assert_eq!(lines.len(), 2);
         assert!(lines[1].contains("proxy_read_timeout"));
+    }
+
+    #[test]
+    fn html_parser_extracts_title_forms_links_and_strips_scripts() {
+        let html = r#"<html><head><title>Nulliance &amp; Docs</title><style>body{color:red}</style></head>
+            <body><script>var secret = 1;</script>
+            <h1>Welcome</h1>
+            <a href="/guide">Read guide</a>
+            <form action="/submit" method="post">
+              <input type="text" name="email" placeholder="you@nulliance.com" />
+              <textarea name="notes"></textarea>
+            </form></body></html>"#;
+        let parsed = parse_html_page("https://nulliance.com/start", html);
+        assert!(parsed.contains("Title: Nulliance & Docs"));
+        assert!(parsed.contains("POST https://nulliance.com/submit"));
+        assert!(parsed.contains("email (text placeholder=\"you@nulliance.com\")"));
+        assert!(parsed.contains("notes (textarea)"));
+        assert!(parsed.contains("[Read guide](https://nulliance.com/guide)"));
+        assert!(parsed.contains("Welcome"));
+        assert!(!parsed.contains("var secret"));
+        assert!(!parsed.contains("color:red"));
+    }
+
+    #[test]
+    fn subagent_without_inherited_permissions_always_requires_approval() {
+        let state = AppState::load();
+        {
+            let mut guard = state.data.lock().unwrap();
+            guard.bootstrap.settings.permissions.edit_freely = true;
+            guard.bootstrap.settings.permissions.run_freely = true;
+            guard.bootstrap.settings.permissions.web_freely = true;
+            guard.bootstrap.settings.permissions.external_freely = true;
+        }
+        assert_eq!(session_permissions(&state, None, true), (true, true, true, true));
+        assert_eq!(session_permissions(&state, None, false), (false, false, false, false));
     }
 }

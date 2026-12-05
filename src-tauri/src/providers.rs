@@ -91,10 +91,10 @@ pub fn resolve_route(settings: &AppSettings, model_id: &str) -> Result<ResolvedR
         }
     }
 
-    // Heuristic routing by canonical model prefix
+    // Heuristic routing by canonical model prefix (`gpt-oss-*` are local open-weights models)
     let target_id = if lower.starts_with("claude") {
         Some("anthropic")
-    } else if lower.starts_with("gpt-")
+    } else if (lower.starts_with("gpt-") && !lower.starts_with("gpt-oss"))
         || lower.starts_with("o1")
         || lower.starts_with("o3")
         || lower.starts_with("o4")
@@ -1400,5 +1400,13 @@ mod tests {
         );
         assert_eq!(body["prompt_cache_key"], "null-agent-s42");
         assert_eq!(body["messages"][1]["reasoning_content"], "need to inspect main.rs");
+    }
+
+    #[test]
+    fn gpt_oss_routes_to_local_server_not_openai() {
+        let settings = AppSettings::default();
+        let route = resolve_route(&settings, "gpt-oss-120b").expect("local route");
+        assert!(route.is_local);
+        assert!(route.base_url.contains("localhost:11434"));
     }
 }

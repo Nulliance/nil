@@ -37,6 +37,8 @@ pub struct PersistedState {
     pub next_id: u32,
     /// Keyed by `"{session_id}:{entry_id}"` or `"{session_id}:{file}"` for reverting diffs.
     pub file_snapshots: HashMap<String, FileSnapshot>,
+    /// Unix timestamp (seconds) of the last scheduler tick, used for `catch_up_missed`.
+    pub last_scheduler_tick_unix: Option<i64>,
 }
 
 impl Default for PersistedState {
@@ -102,6 +104,7 @@ impl Default for PersistedState {
             },
             next_id: 2000,
             file_snapshots: HashMap::new(),
+            last_scheduler_tick_unix: None,
         }
     }
 }
@@ -250,6 +253,10 @@ impl AppState {
         if let Ok(mut guard) = self.mcp_cache.lock() {
             guard.clear();
         }
+    }
+
+    pub fn log(&self, level: crate::protocol::LogLevel, target: &str, message: &str) {
+        crate::os::log_event(&self.settings(), level, target, message);
     }
 
     pub fn attach_handle(&self, handle: AppHandle) {
@@ -774,6 +781,8 @@ fn load_persisted_state() -> Option<PersistedState> {
         persisted.bootstrap.settings = settings;
     }
 
+    crate::os::decrypt_settings_secrets(&mut persisted.bootstrap.settings);
+
     if persisted.bootstrap.skills.is_empty() {
         persisted.bootstrap.skills = default_skills();
     }
@@ -783,7 +792,8 @@ fn load_persisted_state() -> Option<PersistedState> {
 fn save_persisted_state(state: &PersistedState) -> std::io::Result<()> {
     let dir = data_dir_for(&state.bootstrap.settings);
     fs::create_dir_all(&dir)?;
-    let settings_bytes = serde_json::to_vec_pretty(&state.bootstrap.settings)
+    let encrypted_settings = crate::os::encrypt_settings_secrets(&state.bootstrap.settings);
+    let settings_bytes = serde_json::to_vec_pretty(&encrypted_settings)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     let settings_file = dir.join("settings.json");
     atomic_write(&settings_file, &settings_bytes)?;
@@ -798,9 +808,13 @@ fn save_persisted_state(state: &PersistedState) -> std::io::Result<()> {
         crate::os::restrict_secret_file(&default_settings);
     }
 
-    let state_bytes = serde_json::to_vec_pretty(state)
+    let mut state_for_disk = state.clone();
+    state_for_disk.bootstrap.settings = encrypted_settings;
+    let state_bytes = serde_json::to_vec_pretty(&state_for_disk)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    atomic_write(&dir.join("state.json"), &state_bytes)?;
+    let state_file = dir.join("state.json");
+    atomic_write(&state_file, &state_bytes)?;
+    crate::os::restrict_secret_file(&state_file);
     Ok(())
 }
 

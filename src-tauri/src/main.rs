@@ -73,6 +73,7 @@ fn main() {
             commands::test_provider,
             commands::discover_local_models,
             commands::test_mcp_server,
+            commands::test_messaging,
             commands::pick_folder,
             commands::pick_files,
             commands::open_data_dir,
@@ -119,6 +120,11 @@ fn main() {
         ])
         .setup(move |app| {
             app_state.attach_handle(app.handle().clone());
+            app_state.log(
+                protocol::LogLevel::Info,
+                "app",
+                "Null Agent desktop runtime started",
+            );
             scheduler::spawn_scheduler(app_state.clone());
             os::sync_autostart(app_state.settings().launch_at_login);
 

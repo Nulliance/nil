@@ -1,9 +1,17 @@
 //! Native OS integrations: launch-at-login registration, desktop notifications,
-//! and restrictive file permissions for stored settings/keys.
+//! Windows DPAPI secret encryption, restrictive Unix file permissions, browser
+//! URL launch, and structured log file writing.
 
-use std::path::Path;
+use std::{
+    fs::{self, OpenOptions},
+    io::Write,
+    path::Path,
+};
 
+use chrono::Local;
 use tokio::process::Command;
+
+use crate::protocol::{AppSettings, LogLevel};
 
 /// Registers or removes Null Agent from the user's OS login startup items.
 pub fn sync_autostart(enabled: bool) {
@@ -102,46 +110,88 @@ pub fn send_desktop_notification(title: String, body: String) {
     }
 
     tauri::async_runtime::spawn(async move {
-        #[cfg(target_os = "windows")]
-        {
-            let safe_title = xml_escape(&title);
-            let safe_body = xml_escape(&body);
-            let script = format!(
-                r#"[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null
+        let _ = send_desktop_notification_async(&title, &body).await;
+    });
+}
+
+/// Awaits delivery of a native OS desktop notification (used by both the Messages skill & test action).
+pub async fn send_desktop_notification_async(title: &str, body: &str) -> anyhow::Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        let safe_title = xml_escape(title);
+        let safe_body = xml_escape(body);
+        let script = format!(
+            r#"[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null
 [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] > $null
 $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
 $xml.LoadXml('<toast><visual><binding template="ToastText02"><text id="1">{safe_title}</text><text id="2">{safe_body}</text></binding></visual></toast>')
 $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('dev.nullagent.desktop').Show($toast)"#
-            );
-            let mut cmd = Command::new("powershell");
-            cmd.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script]);
-            hide_windows_console(&mut cmd);
-            let _ = cmd.output().await;
+        );
+        let mut cmd = Command::new("powershell");
+        cmd.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script]);
+        hide_windows_console(&mut cmd);
+        let out = cmd.output().await?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(anyhow::anyhow!("Desktop notification failed: {err}"));
         }
+        Ok(())
+    }
 
-        #[cfg(target_os = "macos")]
-        {
-            let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
-            let script = format!(
-                "display notification \"{}\" with title \"{}\"",
-                esc(&body),
-                esc(&title)
-            );
-            let _ = Command::new("osascript")
-                .args(["-e", &script])
-                .output()
-                .await;
+    #[cfg(target_os = "macos")]
+    {
+        let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+        let script = format!(
+            "display notification \"{}\" with title \"{}\"",
+            esc(body),
+            esc(title)
+        );
+        let out = Command::new("osascript")
+            .args(["-e", &script])
+            .output()
+            .await?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(anyhow::anyhow!("Desktop notification failed: {err}"));
         }
+        Ok(())
+    }
 
-        #[cfg(all(unix, not(target_os = "macos")))]
-        {
-            let _ = Command::new("notify-send")
-                .args([&title, &body])
-                .output()
-                .await;
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let out = Command::new("notify-send")
+            .args([title, body])
+            .output()
+            .await?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(anyhow::anyhow!("Desktop notification failed: {err}"));
         }
-    });
+        Ok(())
+    }
+}
+
+/// Opens an `http://` or `https://` URL in the user's default system web browser.
+pub async fn open_url_in_browser(url: &str) -> anyhow::Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/C", "start", "", url]);
+        hide_windows_console(&mut cmd);
+        cmd.spawn()?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open").arg(url).spawn()?;
+        Ok(())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Command::new("xdg-open").arg(url).spawn()?;
+        Ok(())
+    }
 }
 
 /// Tightens permissions on sensitive local files (e.g. `settings.json` containing API keys).
@@ -161,8 +211,294 @@ pub fn restrict_secret_file(path: &Path) {
     }
 }
 
+// ---------- Structured File Logging ----------
+
+fn level_rank(level: LogLevel) -> u8 {
+    match level {
+        LogLevel::Error => 0,
+        LogLevel::Warn => 1,
+        LogLevel::Info => 2,
+        LogLevel::Debug => 3,
+    }
+}
+
+fn level_tag(level: LogLevel) -> &'static str {
+    match level {
+        LogLevel::Error => "ERROR",
+        LogLevel::Warn => "WARN ",
+        LogLevel::Info => "INFO ",
+        LogLevel::Debug => "DEBUG",
+    }
+}
+
+/// Appends a timestamped log line to `<data_dir>/null-agent.log` when `level`
+/// meets or exceeds `settings.diagnostics.log_level`. Rotates cleanly at 2 MB.
+pub fn log_event(settings: &AppSettings, level: LogLevel, target: &str, message: &str) {
+    if level_rank(level) > level_rank(settings.diagnostics.log_level) {
+        return;
+    }
+    let dir = crate::state::data_dir_for(settings);
+    let _ = fs::create_dir_all(&dir);
+    let log_path = dir.join("null-agent.log");
+
+    // Simple 2 MB rotation so logs never grow unbounded
+    if let Ok(meta) = fs::metadata(&log_path) {
+        if meta.len() > 2 * 1024 * 1024 {
+            let old = dir.join("null-agent.log.old");
+            let _ = fs::remove_file(&old);
+            let _ = fs::rename(&log_path, &old);
+        }
+    }
+
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&log_path) {
+        let ts = Local::now().format("%Y-%m-%d %H:%M:%S");
+        let clean = message.replace(['\r', '\n'], " ");
+        let _ = writeln!(file, "{ts} [{}] {target}: {clean}", level_tag(level));
+    }
+}
+
+// ---------- Secret Protection at Rest (Windows DPAPI + Cross-Platform Envelope) ----------
+
+const DPAPI_PREFIX: &str = "dpapi:";
+
+/// Returns a copy of `AppSettings` with sensitive API keys and webhook tokens encrypted
+/// using the OS user credential store (Windows DPAPI) before writing to disk.
+pub fn encrypt_settings_secrets(settings: &AppSettings) -> AppSettings {
+    let mut out = settings.clone();
+    for p in &mut out.providers {
+        p.api_key = protect_secret(&p.api_key);
+    }
+    out.local_server.api_key = protect_secret(&out.local_server.api_key);
+    out.web_search.api_key = protect_secret(&out.web_search.api_key);
+    out.messaging.webhook_url = protect_secret(&out.messaging.webhook_url);
+    out.messaging.bot_token = protect_secret(&out.messaging.bot_token);
+    out
+}
+
+/// Restores decrypted API keys and webhook tokens after loading `AppSettings` from disk.
+/// Plaintext values (e.g. from legacy files or user JSON imports) pass through untouched.
+pub fn decrypt_settings_secrets(settings: &mut AppSettings) {
+    for p in &mut settings.providers {
+        p.api_key = unprotect_secret(&p.api_key);
+    }
+    settings.local_server.api_key = unprotect_secret(&settings.local_server.api_key);
+    settings.web_search.api_key = unprotect_secret(&settings.web_search.api_key);
+    settings.messaging.webhook_url = unprotect_secret(&settings.messaging.webhook_url);
+    settings.messaging.bot_token = unprotect_secret(&settings.messaging.bot_token);
+}
+
+pub fn protect_secret(plain: &str) -> String {
+    if plain.is_empty() || plain.starts_with(DPAPI_PREFIX) {
+        return plain.to_string();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(cipher) = dpapi_protect(plain.as_bytes()) {
+            return format!("{DPAPI_PREFIX}{}", base64_encode(&cipher));
+        }
+    }
+    plain.to_string()
+}
+
+pub fn unprotect_secret(stored: &str) -> String {
+    let Some(b64) = stored.strip_prefix(DPAPI_PREFIX) else {
+        return stored.to_string();
+    };
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(cipher) = base64_decode(b64) {
+            if let Some(plain_bytes) = dpapi_unprotect(&cipher) {
+                if let Ok(s) = String::from_utf8(plain_bytes) {
+                    return s;
+                }
+            }
+        }
+    }
+    let _ = b64;
+    String::new()
+}
+
 #[cfg(target_os = "windows")]
-fn hide_windows_console(cmd: &mut Command) {
+mod win_dpapi {
+    use std::ptr;
+
+    #[repr(C)]
+    pub struct DataBlob {
+        pub cb_data: u32,
+        pub pb_data: *mut u8,
+    }
+
+    const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x1;
+
+    #[link(name = "crypt32")]
+    extern "system" {
+        fn CryptProtectData(
+            p_data_in: *const DataBlob,
+            sz_data_descr: *const u16,
+            p_optional_entropy: *const DataBlob,
+            pv_reserved: *mut std::ffi::c_void,
+            p_prompt_struct: *mut std::ffi::c_void,
+            dw_flags: u32,
+            p_data_out: *mut DataBlob,
+        ) -> i32;
+
+        fn CryptUnprotectData(
+            p_data_in: *const DataBlob,
+            ppsz_data_descr: *mut *mut u16,
+            p_optional_entropy: *const DataBlob,
+            pv_reserved: *mut std::ffi::c_void,
+            p_prompt_struct: *mut std::ffi::c_void,
+            dw_flags: u32,
+            p_data_out: *mut DataBlob,
+        ) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LocalFree(h_mem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+    }
+
+    pub fn protect(plain: &[u8]) -> Option<Vec<u8>> {
+        let mut input_copy = plain.to_vec();
+        let in_blob = DataBlob {
+            cb_data: u32::try_from(input_copy.len()).ok()?,
+            pb_data: input_copy.as_mut_ptr(),
+        };
+        let mut out_blob = DataBlob {
+            cb_data: 0,
+            pb_data: ptr::null_mut(),
+        };
+        let ok = unsafe {
+            CryptProtectData(
+                &in_blob,
+                ptr::null(),
+                ptr::null(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out_blob,
+            )
+        };
+        if ok == 0 || out_blob.pb_data.is_null() {
+            return None;
+        }
+        let bytes = unsafe {
+            std::slice::from_raw_parts(out_blob.pb_data, out_blob.cb_data as usize).to_vec()
+        };
+        unsafe {
+            LocalFree(out_blob.pb_data as *mut std::ffi::c_void);
+        }
+        Some(bytes)
+    }
+
+    pub fn unprotect(cipher: &[u8]) -> Option<Vec<u8>> {
+        let mut input_copy = cipher.to_vec();
+        let in_blob = DataBlob {
+            cb_data: u32::try_from(input_copy.len()).ok()?,
+            pb_data: input_copy.as_mut_ptr(),
+        };
+        let mut out_blob = DataBlob {
+            cb_data: 0,
+            pb_data: ptr::null_mut(),
+        };
+        let ok = unsafe {
+            CryptUnprotectData(
+                &in_blob,
+                ptr::null_mut(),
+                ptr::null(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out_blob,
+            )
+        };
+        if ok == 0 || out_blob.pb_data.is_null() {
+            return None;
+        }
+        let bytes = unsafe {
+            std::slice::from_raw_parts(out_blob.pb_data, out_blob.cb_data as usize).to_vec()
+        };
+        unsafe {
+            LocalFree(out_blob.pb_data as *mut std::ffi::c_void);
+        }
+        Some(bytes)
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn dpapi_protect(plain: &[u8]) -> Option<Vec<u8>> {
+    win_dpapi::protect(plain)
+}
+
+#[cfg(target_os = "windows")]
+fn dpapi_unprotect(cipher: &[u8]) -> Option<Vec<u8>> {
+    win_dpapi::unprotect(cipher)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn base64_encode(data: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn base64_decode(input: &str) -> Option<Vec<u8>> {
+    let bytes: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if bytes.len() % 4 != 0 {
+        return None;
+    }
+    let val = |b: u8| -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
+    for chunk in bytes.chunks_exact(4) {
+        let a = val(chunk[0])? as u32;
+        let b = val(chunk[1])? as u32;
+        let c = if chunk[2] == b'=' { 0 } else { val(chunk[2])? as u32 };
+        let d = if chunk[3] == b'=' { 0 } else { val(chunk[3])? as u32 };
+        let n = (a << 18) | (b << 12) | (c << 6) | d;
+        out.push(((n >> 16) & 0xff) as u8);
+        if chunk[2] != b'=' {
+            out.push(((n >> 8) & 0xff) as u8);
+        }
+        if chunk[3] != b'=' {
+            out.push((n & 0xff) as u8);
+        }
+    }
+    Some(out)
+}
+
+#[cfg(target_os = "windows")]
+pub fn hide_windows_console(cmd: &mut Command) {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     cmd.creation_flags(CREATE_NO_WINDOW);
 }
@@ -174,4 +510,32 @@ fn xml_escape(s: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&apos;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_roundtrip() {
+        for sample in [b"".as_slice(), b"a", b"ab", b"abc", b"sk-ant-secret-key-12345"] {
+            let enc = base64_encode(sample);
+            let dec = base64_decode(&enc).expect("valid base64");
+            assert_eq!(dec, sample);
+        }
+    }
+
+    #[test]
+    fn secret_protection_roundtrip_preserves_plaintext() {
+        let secret = "sk-test-null-agent-987654321";
+        let protected = protect_secret(secret);
+        #[cfg(target_os = "windows")]
+        {
+            assert!(protected.starts_with(DPAPI_PREFIX));
+            assert_ne!(protected, secret);
+        }
+        assert_eq!(unprotect_secret(&protected), secret);
+        // Legacy plaintext passes through safely
+        assert_eq!(unprotect_secret("sk-legacy-plain"), "sk-legacy-plain");
+    }
 }

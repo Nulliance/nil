@@ -364,6 +364,45 @@ impl Default for WebSearchConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessagingProvider {
+    #[default]
+    Desktop,
+    Slack,
+    Discord,
+    Telegram,
+    Webhook,
+}
+
+pub const MESSAGING_PROVIDERS: [(&str, MessagingProvider); 5] = [
+    ("Desktop", MessagingProvider::Desktop),
+    ("Slack", MessagingProvider::Slack),
+    ("Discord", MessagingProvider::Discord),
+    ("Telegram", MessagingProvider::Telegram),
+    ("Webhook", MessagingProvider::Webhook),
+];
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MessagingConfig {
+    pub provider: MessagingProvider,
+    pub webhook_url: String,
+    pub bot_token: String,
+    pub chat_id: String,
+}
+
+impl Default for MessagingConfig {
+    fn default() -> Self {
+        Self {
+            provider: MessagingProvider::Desktop,
+            webhook_url: String::new(),
+            bot_token: String::new(),
+            chat_id: String::new(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SubagentConfig {
@@ -513,6 +552,7 @@ pub struct AppSettings {
     pub permissions: PermissionDefaults,
     pub mcp_servers: Vec<McpServerConfig>,
     pub web_search: WebSearchConfig,
+    pub messaging: MessagingConfig,
     pub memory: MemoryConfig,
     pub schedules: ScheduleConfig,
     pub subagents: SubagentConfig,
@@ -577,8 +617,8 @@ impl Default for AppSettings {
             response_style: ResponseStyle::Balanced,
             max_context_tokens: 128_000,
             max_output_tokens: 8_192,
-            default_workspace: "~/projects/lantern".into(),
-            allowed_folders: vec!["~/notes".into()],
+            default_workspace: "~/projects".into(),
+            allowed_folders: Vec::new(),
             ignored_patterns: vec![
                 ".git".into(),
                 "node_modules".into(),
@@ -587,17 +627,9 @@ impl Default for AppSettings {
             ],
             shell: ShellKind::System,
             permissions: PermissionDefaults::default(),
-            mcp_servers: vec![McpServerConfig {
-                id: "filesystem".into(),
-                name: "Filesystem MCP".into(),
-                transport: McpTransport::Stdio,
-                command: "npx".into(),
-                args: "-y @modelcontextprotocol/server-filesystem ~/projects".into(),
-                url: String::new(),
-                env: String::new(),
-                enabled: false,
-            }],
+            mcp_servers: Vec::new(),
             web_search: WebSearchConfig::default(),
+            messaging: MessagingConfig::default(),
             memory: MemoryConfig::default(),
             schedules: ScheduleConfig::default(),
             subagents: SubagentConfig::default(),
@@ -647,6 +679,8 @@ pub fn export_settings_json(settings: &AppSettings, include_secrets: bool) -> St
         }
         copy.local_server.api_key.clear();
         copy.web_search.api_key.clear();
+        copy.messaging.webhook_url.clear();
+        copy.messaging.bot_token.clear();
     }
     serde_json::to_string_pretty(&copy).unwrap_or_else(|_| "{}".into())
 }
@@ -667,6 +701,12 @@ pub fn import_settings_json(raw: &str, current: &AppSettings) -> Result<AppSetti
     }
     if parsed.web_search.api_key.is_empty() {
         parsed.web_search.api_key = current.web_search.api_key.clone();
+    }
+    if parsed.messaging.webhook_url.is_empty() {
+        parsed.messaging.webhook_url = current.messaging.webhook_url.clone();
+    }
+    if parsed.messaging.bot_token.is_empty() {
+        parsed.messaging.bot_token = current.messaging.bot_token.clone();
     }
     Ok(parsed)
 }
@@ -777,6 +817,10 @@ pub enum BackendEvent {
         last_run: String,
         last_error: Option<String>,
         next: String,
+    },
+    /// Authoritative schedule list pushed whenever a bot creates or toggles a routine via tool.
+    RoutinesUpdated {
+        routines: Vec<RoutineDto>,
     },
     /// Backend consumed a queued/steered chat message (either injected mid-run or started next turn).
     QueuedConsumed {
@@ -1057,6 +1101,7 @@ pub mod commands {
     pub const TEST_PROVIDER: &str = "test_provider";
     pub const DISCOVER_LOCAL_MODELS: &str = "discover_local_models";
     pub const TEST_MCP_SERVER: &str = "test_mcp_server";
+    pub const TEST_MESSAGING: &str = "test_messaging";
     pub const PICK_FOLDER: &str = "pick_folder";
     pub const PICK_FILES: &str = "pick_files";
     pub const OPEN_DATA_DIR: &str = "open_data_dir";

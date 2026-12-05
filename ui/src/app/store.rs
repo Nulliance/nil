@@ -1230,6 +1230,43 @@ impl Store {
         self.log.set(log);
         self.primary.set(state.primary_bot);
         self.backend_ready.set(true);
+        if self
+            .settings
+            .with_untracked(|s| s.local_server.auto_discover)
+        {
+            self.auto_discover_local_models();
+        }
+    }
+
+    /// Quietly probes the local model server on startup when `auto_discover` is enabled.
+    fn auto_discover_local_models(&self) {
+        if !backend::is_tauri() {
+            return;
+        }
+        let local_cfg = self.settings.with_untracked(|s| s.local_server.clone());
+        if local_cfg.base_url.trim().is_empty() {
+            return;
+        }
+        let store = *self;
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Ok(res) = backend::invoke::<_, ConnectionCheck>(
+                commands::DISCOVER_LOCAL_MODELS,
+                &serde_json::json!({ "config": local_cfg }),
+            )
+            .await
+            {
+                if res.ok {
+                    let count = res.models.len();
+                    store.discovered_local_models.set(res.models);
+                    let msg = if count > 0 {
+                        format!("Connected · {count} models available")
+                    } else {
+                        res.message
+                    };
+                    store.set_check("local", State::Idle, msg);
+                }
+            }
+        });
     }
 
     // ---------- Settings & Models ----------
@@ -1450,6 +1487,38 @@ impl Store {
             set_timeout(
                 move || {
                     store.set_check(&key, State::Idle, "Saved · ready for desktop backend");
+                },
+                Duration::from_millis(450),
+            );
+        }
+    }
+
+    /// Tests the configured messaging channel (Desktop, Slack, Discord, Telegram, or Webhook).
+    pub fn test_messaging(&self) {
+        let cfg = self.settings.with_untracked(|s| s.messaging.clone());
+        let store = *self;
+        self.set_check("messaging", State::Working, "Sending test…");
+        if backend::is_tauri() {
+            wasm_bindgen_futures::spawn_local(async move {
+                match backend::invoke::<_, ConnectionCheck>(
+                    commands::TEST_MESSAGING,
+                    &serde_json::json!({ "config": cfg }),
+                )
+                .await
+                {
+                    Ok(res) if res.ok => store.set_check("messaging", State::Idle, res.message),
+                    Ok(res) => store.set_check("messaging", State::Fault, res.message),
+                    Err(err) => store.set_check("messaging", State::Fault, err),
+                }
+            });
+        } else {
+            set_timeout(
+                move || {
+                    store.set_check(
+                        "messaging",
+                        State::Idle,
+                        "Saved · ready for desktop backend",
+                    );
                 },
                 Duration::from_millis(450),
             );
@@ -3057,6 +3126,32 @@ impl Store {
                         r.next = next;
                     }
                 });
+            }
+            BackendEvent::RoutinesUpdated { routines } => {
+                let owner = self.owner.get_value();
+                let mapped: Vec<Routine> = owner.with(|| {
+                    routines
+                        .into_iter()
+                        .map(|r| {
+                            let on = RwSignal::new(r.on);
+                            self.watch_routine(r.id, on);
+                            Routine {
+                                id: r.id,
+                                bot: r.bot,
+                                name: r.name,
+                                when: r.when,
+                                cron: r.cron,
+                                about: r.about,
+                                next: r.next,
+                                on,
+                                ran_in: r.ran_in,
+                                last_run: r.last_run,
+                                last_error: r.last_error,
+                            }
+                        })
+                        .collect()
+                });
+                self.routines.set(mapped);
             }
             BackendEvent::QueuedConsumed {
                 session_id,

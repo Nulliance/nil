@@ -1,17 +1,24 @@
-//! Zero-dependency 5-field cron parser and background schedule runner.
+//! Zero-dependency 5-field cron parser and background schedule runner,
+//! including quiet-hours enforcement, skill gating, and missed-run catch-up.
 
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashSet, sync::Arc, time::Duration};
 
-use chrono::{DateTime, Datelike, Local, Timelike};
+use chrono::{DateTime, Datelike, Local, TimeZone, Timelike};
 
 use crate::{
     agent,
+    protocol::{LogLevel, RoutineDto},
     state::{AppState, BackgroundJob, BackgroundJobKind},
+    tools::EnabledSkills,
 };
 
-/// Spawns the background scheduler loop that checks enabled routines every 30s.
+/// Spawns the background scheduler loop that catches up missed runs on launch
+/// (when `schedules.catch_up_missed` is enabled) and checks enabled routines every 30s.
 pub fn spawn_scheduler(state: Arc<AppState>) {
     tauri::async_runtime::spawn(async move {
+        // Optional startup catch-up for schedules missed while the app was closed
+        run_missed_catch_up(&state, Local::now());
+
         let mut last_minute_key = String::new();
         loop {
             tokio::time::sleep(Duration::from_secs(30)).await;
@@ -26,7 +33,88 @@ pub fn spawn_scheduler(state: Arc<AppState>) {
     });
 }
 
+fn run_missed_catch_up(state: &Arc<AppState>, now: DateTime<Local>) {
+    let settings = state.settings();
+    let last_tick = {
+        let mut guard = state.data.lock().expect("state mutex poisoned");
+        let prev = guard.last_scheduler_tick_unix;
+        guard.last_scheduler_tick_unix = Some(now.timestamp());
+        prev
+    };
+    state.save();
+
+    if !settings.schedules.catch_up_missed || !settings.schedules.run_in_background {
+        return;
+    }
+    if settings.schedules.quiet_hours
+        && in_quiet_hours(now, &settings.schedules.quiet_start, &settings.schedules.quiet_end)
+    {
+        return;
+    }
+    let Some(prev_ts) = last_tick else {
+        return;
+    };
+    let Some(prev_dt) = Local.timestamp_opt(prev_ts, 0).single() else {
+        return;
+    };
+    if now <= prev_dt + chrono::Duration::minutes(1) {
+        return;
+    }
+
+    let routines = {
+        let guard = state.data.lock().expect("state mutex poisoned");
+        guard.bootstrap.routines.clone()
+    };
+    let missed = find_missed_routines(&routines, prev_dt, now);
+    if missed.is_empty() {
+        return;
+    }
+
+    state.log(
+        LogLevel::Info,
+        "scheduler",
+        &format!("Catching up {} missed schedule(s)", missed.len()),
+    );
+
+    for r in missed
+        .into_iter()
+        .take(settings.schedules.max_concurrent.max(1) as usize)
+    {
+        if !EnabledSkills::for_session(state, Some(r.bot)).schedules {
+            continue;
+        }
+        let session_id = {
+            let guard = state.data.lock().expect("state mutex poisoned");
+            guard
+                .bootstrap
+                .bots
+                .iter()
+                .find(|b| b.id == r.bot)
+                .map(|b| b.session)
+        };
+        if let Some(session_id) = session_id {
+            let job = BackgroundJob {
+                id: state.next_id(),
+                label: format!("Catch-up · {}", r.name),
+                kind: BackgroundJobKind::Routine {
+                    routine_id: r.id,
+                    bot_id: r.bot,
+                    name: r.name,
+                    about: r.about,
+                    cron: r.cron,
+                },
+            };
+            agent::dispatch_background_job(state.clone(), session_id, job);
+        }
+    }
+}
+
 fn tick_schedules(state: &Arc<AppState>, now: DateTime<Local>) {
+    {
+        let mut guard = state.data.lock().expect("state mutex poisoned");
+        guard.last_scheduler_tick_unix = Some(now.timestamp());
+    }
+
     let settings = state.settings();
     if !settings.schedules.run_in_background {
         return;
@@ -60,6 +148,10 @@ fn tick_schedules(state: &Arc<AppState>, now: DateTime<Local>) {
         .into_iter()
         .take(settings.schedules.max_concurrent.max(1) as usize)
     {
+        // Respect both global and per-bot "Schedules" skill toggle
+        if !EnabledSkills::for_session(state, Some(bot_id)).schedules {
+            continue;
+        }
         let session_id = {
             let guard = state.data.lock().expect("state mutex poisoned");
             guard
@@ -72,6 +164,11 @@ fn tick_schedules(state: &Arc<AppState>, now: DateTime<Local>) {
         let Some(session_id) = session_id else {
             continue;
         };
+        state.log(
+            LogLevel::Info,
+            "scheduler",
+            &format!("Triggering schedule '{name}' (routine #{routine_id}) on session {session_id}"),
+        );
         // Never interrupt an active direct user conversation: queue politely behind it!
         let job = BackgroundJob {
             id: state.next_id(),
@@ -110,6 +207,67 @@ pub fn trigger_routine(
         },
     };
     agent::dispatch_background_job(state, session_id, job);
+}
+
+/// Finds enabled routines that would have fired at least once between `since` (exclusive)
+/// and `now` (inclusive), scanning at most the last 24 hours.
+pub fn find_missed_routines(
+    routines: &[RoutineDto],
+    since: DateTime<Local>,
+    now: DateTime<Local>,
+) -> Vec<RoutineDto> {
+    let earliest = (now - chrono::Duration::hours(24)).max(since);
+    let mut cursor = earliest + chrono::Duration::minutes(1);
+    let mut seen: HashSet<u32> = HashSet::new();
+    let mut missed = Vec::new();
+    while cursor <= now {
+        for r in routines {
+            if r.on && !seen.contains(&r.id) && cron_matches(&r.cron, cursor) {
+                seen.insert(r.id);
+                missed.push(r.clone());
+            }
+        }
+        if seen.len() == routines.len() {
+            break;
+        }
+        cursor += chrono::Duration::minutes(1);
+    }
+    missed
+}
+
+/// Validates that `expr` is a syntactically valid 5-field cron expression.
+pub fn is_valid_cron(expr: &str) -> bool {
+    let parts: Vec<&str> = expr.split_whitespace().collect();
+    if parts.len() != 5 {
+        return false;
+    }
+    let bounds = [(0, 59), (0, 23), (1, 31), (1, 12), (0, 7)];
+    parts.iter().zip(bounds).all(|(spec, (min, max))| {
+        !spec.is_empty()
+            && spec.split(',').all(|part| {
+                let part = part.trim();
+                let (range_part, step_ok) = match part.split_once('/') {
+                    Some((lhs, rhs)) => (lhs, rhs.parse::<u32>().is_ok_and(|s| s > 0)),
+                    None => (part, true),
+                };
+                if !step_ok {
+                    return false;
+                }
+                if range_part == "*" {
+                    return true;
+                }
+                if let Some((a, b)) = range_part.split_once('-') {
+                    matches!(
+                        (a.parse::<u32>(), b.parse::<u32>()),
+                        (Ok(s), Ok(e)) if s >= min && e <= max && s <= e
+                    )
+                } else {
+                    range_part
+                        .parse::<u32>()
+                        .is_ok_and(|v| v >= min && v <= max)
+                }
+            })
+    })
 }
 
 /// Evaluates a standard 5-field cron expression: `minute hour day-of-month month day-of-week`.
@@ -203,7 +361,6 @@ fn in_quiet_hours(now: DateTime<Local>, start: &str, end: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
 
     #[test]
     fn cron_parser_handles_wildcards_steps_ranges_and_lists() {
@@ -213,5 +370,58 @@ mod tests {
         assert!(cron_matches("0,30 8,9 * * 1", dt));
         assert!(!cron_matches("0 9 * * 1-5", dt));
         assert!(!cron_matches("30 9 * * 0,6", dt));
+        assert!(is_valid_cron("30 9 * * 1-5"));
+        assert!(!is_valid_cron("99 9 * * *"));
+        assert!(!is_valid_cron("invalid"));
+    }
+
+    #[test]
+    fn catch_up_detects_missed_routines_once() {
+        let since = Local.with_ymd_and_hms(2026, 12, 7, 8, 50, 0).unwrap();
+        let now = Local.with_ymd_and_hms(2026, 12, 7, 9, 20, 0).unwrap();
+        let routines = vec![
+            RoutineDto {
+                id: 1,
+                bot: 1,
+                name: "Morning check".into(),
+                cron: "0 9 * * 1-5".into(),
+                when: "Weekdays 9:00".into(),
+                about: "Check status".into(),
+                next: String::new(),
+                on: true,
+                ran_in: None,
+                last_run: None,
+                last_error: None,
+            },
+            RoutineDto {
+                id: 2,
+                bot: 1,
+                name: "Paused check".into(),
+                cron: "5 9 * * *".into(),
+                when: "Daily 9:05".into(),
+                about: "Paused".into(),
+                next: String::new(),
+                on: false,
+                ran_in: None,
+                last_run: None,
+                last_error: None,
+            },
+            RoutineDto {
+                id: 3,
+                bot: 1,
+                name: "Afternoon check".into(),
+                cron: "0 16 * * *".into(),
+                when: "Daily 16:00".into(),
+                about: "Later".into(),
+                next: String::new(),
+                on: true,
+                ran_in: None,
+                last_run: None,
+                last_error: None,
+            },
+        ];
+        let missed = find_missed_routines(&routines, since, now);
+        assert_eq!(missed.len(), 1);
+        assert_eq!(missed[0].id, 1);
     }
 }

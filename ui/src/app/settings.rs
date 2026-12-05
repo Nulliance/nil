@@ -14,9 +14,9 @@ use super::{
 use crate::{
     backend::{
         self, commands, AppSettings, CustomModelConfig, MakerBrand, McpServerConfig, McpTransport,
-        ProviderConfig, ProviderKind, WebSearchProvider, BUSY_SEND_MODES, LOCAL_PROTOCOLS,
-        LOG_LEVELS, MAKER_BRANDS, MCP_TRANSPORTS, REASONING_EFFORTS, RESPONSE_STYLES, SHELL_KINDS,
-        WEB_SEARCH_PROVIDERS,
+        MessagingProvider, ProviderConfig, ProviderKind, WebSearchProvider, BUSY_SEND_MODES,
+        LOCAL_PROTOCOLS, LOG_LEVELS, MAKER_BRANDS, MCP_TRANSPORTS, MESSAGING_PROVIDERS,
+        REASONING_EFFORTS, RESPONSE_STYLES, SHELL_KINDS, WEB_SEARCH_PROVIDERS,
     },
     components::{
         choices, Button, Chip, Glyph, Panel, Size, State, Status, Switch, TextField, Tone,
@@ -399,7 +399,7 @@ fn ProvidersSection(store: Store) -> impl IntoView {
         if let Some(check) = local_check.get() {
             check.message
         } else if store.server_unreached() {
-            "No answer last night".to_string()
+            "Local server unreachable".to_string()
         } else if store.backend_connected.get() {
             "Not checked yet".to_string()
         } else {
@@ -1248,6 +1248,35 @@ fn ToolsSection(store: Store, frame: Frame) -> impl IntoView {
         |s| s.web_search.base_url.clone(),
         |s, v| s.web_search.base_url = v,
     );
+    let msg_provider = bind_copy(
+        store.settings,
+        |s| s.messaging.provider,
+        |s, v| s.messaging.provider = v,
+    );
+    let msg_webhook = bind_string(
+        store.settings,
+        |s| s.messaging.webhook_url.clone(),
+        |s, v| s.messaging.webhook_url = v,
+    );
+    let msg_bot_token = bind_string(
+        store.settings,
+        |s| s.messaging.bot_token.clone(),
+        |s, v| s.messaging.bot_token = v,
+    );
+    let msg_chat_id = bind_string(
+        store.settings,
+        |s| s.messaging.chat_id.clone(),
+        |s, v| s.messaging.chat_id = v,
+    );
+    let msg_check = Memo::new(move |_| store.check_status("messaging"));
+    let msg_state = Signal::derive(move || msg_check.get().map_or(State::Idle, |c| c.state));
+    let msg_label = Signal::derive(move || {
+        msg_check
+            .get()
+            .map(|c| c.message)
+            .unwrap_or_else(|| "Ready".to_string())
+    });
+    let test_msg = Callback::new(move |()| store.test_messaging());
 
     let adding_mcp = RwSignal::new(false);
     let mcp_name = RwSignal::new(String::new());
@@ -1432,6 +1461,84 @@ fn ToolsSection(store: Store, frame: Frame) -> impl IntoView {
                                 label="SearXNG instance URL"
                                 value=search_url
                                 placeholder="http://localhost:8080"
+                                mono=true
+                                clearable=true
+                            />
+                        }
+                        .into_any(),
+                    }}
+                </div>
+            </Panel>
+
+            <Panel
+                title="Messaging & updates"
+                subtitle="Delivery target used by the Messages skill"
+                working=Signal::derive(move || msg_state.get() == State::Working)
+                fault=Signal::derive(move || msg_state.get() == State::Fault)
+                footer=move || view! {
+                    <Status state=msg_state label=msg_label />
+                    <Button label="Send test" size=Size::Small on_press=test_msg />
+                }
+            >
+                <div class="form">
+                    <div class="choice-row" role="group" aria-label="Messaging channel">
+                        {choices(&MESSAGING_PROVIDERS, msg_provider)}
+                    </div>
+                    {move || match msg_provider.get() {
+                        MessagingProvider::Desktop => view! {
+                            <p>"Sends native OS desktop notifications without requiring external keys."</p>
+                        }
+                        .into_any(),
+                        MessagingProvider::Slack => view! {
+                            <TextField
+                                label="Slack Incoming Webhook URL"
+                                value=msg_webhook
+                                placeholder="https://hooks.slack.com/services/…"
+                                icon=Glyph::Key
+                                secret=true
+                                mono=true
+                                clearable=true
+                            />
+                        }
+                        .into_any(),
+                        MessagingProvider::Discord => view! {
+                            <TextField
+                                label="Discord Webhook URL"
+                                value=msg_webhook
+                                placeholder="https://discord.com/api/webhooks/…"
+                                icon=Glyph::Key
+                                secret=true
+                                mono=true
+                                clearable=true
+                            />
+                        }
+                        .into_any(),
+                        MessagingProvider::Telegram => view! {
+                            <TextField
+                                label="Telegram Bot Token"
+                                value=msg_bot_token
+                                placeholder="123456:ABC-DEF…"
+                                icon=Glyph::Key
+                                secret=true
+                                mono=true
+                                clearable=true
+                            />
+                            <TextField
+                                label="Chat ID"
+                                value=msg_chat_id
+                                placeholder="Your numeric user or group chat ID"
+                                mono=true
+                                clearable=true
+                            />
+                        }
+                        .into_any(),
+                        MessagingProvider::Webhook => view! {
+                            <TextField
+                                label="Webhook URL"
+                                value=msg_webhook
+                                placeholder="https://example.com/hooks/null-agent"
+                                icon=Glyph::Key
+                                secret=true
                                 mono=true
                                 clearable=true
                             />
@@ -1970,7 +2077,7 @@ fn SystemSection(store: Store, frame: Frame) -> impl IntoView {
                     <TextField
                         label="Data directory"
                         value=data_dir
-                        hint="Where conversations, SQLite database, memory and logs live."
+                        hint="Where conversations, settings, memory and logs live."
                         mono=true
                         read_only=true
                     />

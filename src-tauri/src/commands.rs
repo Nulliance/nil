@@ -10,11 +10,12 @@ use crate::{
     agent, mcp,
     protocol::{
         AppSettings, BackendEvent, BootstrapState, BotDto, BusySendMode, ConnectionCheck,
-        EntryDto, EntryKindDto, FactDto, LocalServerConfig, McpServerConfig, ProviderConfig,
-        ReactionDto, RoutineDto, SessionDto,
+        EntryDto, EntryKindDto, FactDto, LocalServerConfig, LogLevel, McpServerConfig,
+        MessagingConfig, ProviderConfig, ReactionDto, RoutineDto, SessionDto,
     },
     providers, scheduler,
     state::{data_dir_for, expand_tilde, AppState, PermissionDecision, QueuedItem},
+    tools,
 };
 
 type Shared = Arc<AppState>;
@@ -45,6 +46,7 @@ pub fn save_settings(state: State<'_, Shared>, settings: AppSettings) -> Result<
     }
     state.invalidate_mcp_cache();
     state.save();
+    state.log(LogLevel::Info, "settings", "Saved settings to disk");
     crate::os::sync_autostart(autostart);
     Ok(())
 }
@@ -72,6 +74,35 @@ pub async fn test_mcp_server(
 ) -> Result<ConnectionCheck, String> {
     state.invalidate_mcp_cache();
     Ok(mcp::test_mcp_server(&state.http, &server).await)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn test_messaging(
+    state: State<'_, Shared>,
+    config: MessagingConfig,
+) -> Result<ConnectionCheck, String> {
+    let started = std::time::Instant::now();
+    match tools::deliver_message_update(
+        &state.http,
+        &config,
+        "Null Agent",
+        "Test message from Null Agent Settings.",
+    )
+    .await
+    {
+        Ok(channel) => Ok(ConnectionCheck {
+            ok: true,
+            message: format!("Sent test via {channel}"),
+            models: Vec::new(),
+            latency_ms: Some(started.elapsed().as_millis() as u64),
+        }),
+        Err(err) => Ok(ConnectionCheck {
+            ok: false,
+            message: err.to_string(),
+            models: Vec::new(),
+            latency_ms: Some(started.elapsed().as_millis() as u64),
+        }),
+    }
 }
 
 #[tauri::command(rename_all = "snake_case")]

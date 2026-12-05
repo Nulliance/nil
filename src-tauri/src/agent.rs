@@ -382,9 +382,12 @@ async fn run_single_turn(
         (settings, workspace_str, model_id, msgs, needs_title, is_persistent)
     };
 
-    // Auto-title new chats cleanly from the first user prompt
+    // Auto-title new chats cleanly from the first user prompt (instant heuristic, plus
+    // optional upgrade via `settings.utility_model` in the background if configured).
     if needs_title {
-        if let Some(ChatMessage::User(first_prompt)) = messages.iter().find(|m| matches!(m, ChatMessage::User(_))) {
+        if let Some(ChatMessage::User(first_prompt)) =
+            messages.iter().find(|m| matches!(m, ChatMessage::User(_)))
+        {
             let title = derive_title(first_prompt);
             {
                 let mut guard = state.data.lock().expect("state mutex poisoned");
@@ -404,6 +407,67 @@ async fn run_single_turn(
                 workspace: None,
                 usage: None,
             });
+
+            if !settings.utility_model.trim().is_empty() {
+                let state_title = state.clone();
+                let settings_title = settings.clone();
+                let util_model = settings.utility_model.clone();
+                let prompt_sample = tools::truncate_str(first_prompt, 400);
+                tauri::async_runtime::spawn(async move {
+                    let req_msgs = vec![
+                        ChatMessage::System(
+                            "Generate a concise 3-6 word title for this chat. Output ONLY the plain title with no quotes or trailing punctuation."
+                                .into(),
+                        ),
+                        ChatMessage::User(prompt_sample),
+                    ];
+                    let (_tx, mut rx) = watch::channel(false);
+                    if let Ok(resp) = providers::complete_streaming(
+                        &state_title.http,
+                        &settings_title,
+                        &util_model,
+                        &req_msgs,
+                        &[],
+                        None,
+                        &mut rx,
+                        |_| {},
+                    )
+                    .await
+                    {
+                        let refined = resp
+                            .text
+                            .lines()
+                            .next()
+                            .unwrap_or("")
+                            .trim()
+                            .trim_matches('"')
+                            .trim_matches('\'')
+                            .trim_end_matches('.')
+                            .to_string();
+                        if !refined.is_empty() && refined.len() <= 64 {
+                            {
+                                let mut guard =
+                                    state_title.data.lock().expect("state mutex poisoned");
+                                if let Some(s) = guard
+                                    .bootstrap
+                                    .sessions
+                                    .iter_mut()
+                                    .find(|s| s.id == session_id)
+                                {
+                                    s.title = refined.clone();
+                                }
+                            }
+                            state_title.save();
+                            state_title.emit(BackendEvent::SessionUpdated {
+                                session_id,
+                                title: Some(refined),
+                                workspace: None,
+                                usage: None,
+                            });
+                        }
+                    }
+                });
+            }
         }
     }
 
@@ -445,6 +509,7 @@ async fn run_single_turn(
         bot_id,
         workspace,
         allow_subagents: true,
+        inherit_permissions: true,
         mcp_tools,
     };
 
@@ -745,6 +810,7 @@ pub async fn run_subagent(
         bot_id,
         workspace,
         allow_subagents: false,
+        inherit_permissions: settings.subagents.inherit_permissions,
         mcp_tools: Vec::new(),
     };
 
@@ -993,11 +1059,22 @@ pub async fn compact_session(state: Arc<AppState>, session_id: u32) -> Result<()
         )
     };
 
+    let should_extract_memories = if is_persistent {
+        settings.memory.auto_remember_bots
+    } else {
+        settings.memory.global_memory_enabled && settings.memory.auto_remember_chats
+    };
+
     let instruction = if is_persistent {
         "Create a concise continuity checkpoint of our recent conversation in bullet points \
          (key decisions, ongoing projects, exact file paths, and open commitments). \
          If you noticed any durable user preferences or long-term facts worth keeping permanently, \
          add up to 3 lines at the end prefixed with `MEMORY: `. Omit small talk."
+    } else if should_extract_memories {
+        "Create a concise handoff summary of our conversation so far in bullet points. \
+         Preserve key decisions, exact file paths, symbol names, completed changes, and open tasks. \
+         If you noticed any durable user preferences or project facts worth remembering across chats, \
+         add up to 3 lines at the end prefixed with `MEMORY: `. Omit small talk and redundant logs."
     } else {
         "Create a concise handoff summary of our conversation so far in bullet points. \
          Preserve key decisions, exact file paths, symbol names, completed changes, and open tasks. \
@@ -1023,28 +1100,42 @@ pub async fn compact_session(state: Arc<AppState>, session_id: u32) -> Result<()
         _ => format!("Earlier turns summarized ({fallback_len} chars condensed)."),
     };
 
-    let (summary_text, extracted_facts) = if is_persistent {
+    let (summary_text, extracted_facts) = if should_extract_memories {
         split_summary_and_memories(&raw_summary)
     } else {
         (raw_summary, Vec::new())
     };
 
-    // Roll durable facts into bot memory and a 1-line summary into the bot's Work log
-    if is_persistent {
-        if settings.memory.auto_remember_bots {
-            for fact_text in extracted_facts.into_iter().take(3) {
-                let fact = state.add_fact(bot_id, fact_text.clone(), "Compaction".into());
-                state.emit(BackendEvent::FactRemembered {
-                    session_id,
-                    bot_id,
-                    text: fact.text,
-                    source: fact.source,
-                });
-            }
+    // Roll durable facts into bot memory (or global memory for normal chats) and log compaction
+    if should_extract_memories {
+        let target_bot = if is_persistent { bot_id } else { None };
+        let source = if is_persistent {
+            "Compaction".to_string()
+        } else {
+            "Chat".to_string()
+        };
+        for fact_text in extracted_facts.into_iter().take(3) {
+            let fact = state.add_fact(target_bot, fact_text.clone(), source.clone());
+            state.emit(BackendEvent::FactRemembered {
+                session_id,
+                bot_id: target_bot,
+                text: fact.text,
+                source: fact.source,
+            });
         }
+    }
+    if is_persistent {
         let log_preview = tools::truncate_str(&summary_text.replace('\n', " "), 110);
         state.record_work_log(bot_id, format!("Compacted context · {log_preview}"));
     }
+    state.log(
+        crate::protocol::LogLevel::Info,
+        "compaction",
+        &format!(
+            "Compacted session {session_id} (persistent={is_persistent}, {} chars)",
+            summary_text.len()
+        ),
+    );
 
     let note_id = state.next_id();
     let mut updated_usage = None;
