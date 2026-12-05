@@ -2283,10 +2283,12 @@ impl Store {
             if let Some(usage) = &mut s.usage {
                 usage.input_tokens = (usage.input_tokens / 3).max(400);
             }
-            store.push(
-                s,
-                Kind::Note("Compacted conversation · earlier context summarized".into()),
-            );
+            let msg = if s.is_chat() {
+                "Earlier turns compacted".to_string()
+            } else {
+                "Earlier context compacted · full history searchable".to_string()
+            };
+            store.push(s, Kind::Note(msg));
         });
         self.toast("Conversation compacted", false);
     }

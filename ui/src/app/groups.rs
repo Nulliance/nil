@@ -90,6 +90,7 @@ pub fn GroupView(store: Store, frame: Frame, id: u32) -> impl IntoView {
     let toggle = Callback::new(move |()| details.update(|open| *open = !*open));
     let stop = Callback::new(move |()| store.stop(id));
     let subagents = Memo::new(move |_| store.read(id, |s| s.subagents.clone()));
+    let compact_now = Callback::new(move |()| store.compact_session(id));
 
     view! {
         <Header title=title subtitle=names mark=Some(Mark::Group(looks))>
@@ -128,6 +129,15 @@ pub fn GroupView(store: Store, frame: Frame, id: u32) -> impl IntoView {
                     </Panel>
                     <Panel title="Bots" subtitle="Two to six of them">
                         <Members store=store chosen=group.members least=*GROUP_SIZE.start() />
+                    </Panel>
+                    <Panel
+                        title="Active context"
+                        subtitle="Compacting keeps full scrollback searchable"
+                        footer=move || view! {
+                            <Button label="Compact context" size=Size::Small on_press=compact_now />
+                        }
+                    >
+                        <p class="card__note">"Inserts a checkpoint so bots only carry recent turns forward."</p>
                     </Panel>
                     <Show when=move || !subagents.with(Vec::is_empty)>
                         <Group name="Subagents">

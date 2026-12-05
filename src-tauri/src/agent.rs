@@ -137,7 +137,7 @@ async fn run_single_turn(
     model_override: Option<String>,
     cancel: &mut watch::Receiver<bool>,
 ) -> Result<()> {
-    let (settings, workspace_str, model_id, mut messages, needs_title) = {
+    let (settings, workspace_str, model_id, mut messages, needs_title, is_persistent) = {
         let guard = state.data.lock().expect("state mutex poisoned");
         let settings = guard.bootstrap.settings.clone();
         let session = guard
@@ -146,6 +146,7 @@ async fn run_single_turn(
             .iter()
             .find(|s| s.id == session_id)
             .ok_or_else(|| anyhow!("Session {session_id} not found"))?;
+        let is_persistent = session.bot.is_some() || session.group_name.is_some();
         let bot = bot_id
             .or(session.bot)
             .and_then(|bid| guard.bootstrap.bots.iter().find(|b| b.id == bid).cloned());
@@ -160,60 +161,17 @@ async fn run_single_turn(
             .filter(|m| !m.trim().is_empty())
             .unwrap_or_else(|| settings.default_model.clone());
 
-        let (static_prompt, memory_prompt) = build_system_prompts(
+        let msgs = assemble_turn_messages(
             &settings,
             bot.as_ref(),
             &workspace_str,
+            &session.entries,
             &guard.bootstrap.facts,
             &guard.bootstrap.log,
         );
-        let mut msgs = vec![ChatMessage::System(static_prompt)];
-        if let Some(mem) = memory_prompt {
-            msgs.push(ChatMessage::System(mem));
-        }
-        // Only replay entries after the latest compaction checkpoint so compacted turns stay compact
-        let start_idx = session
-            .entries
-            .iter()
-            .rposition(|e| matches!(&e.body, EntryKindDto::Note { text } if text.starts_with("Compacted summary:")))
-            .unwrap_or(0);
-        for entry in &session.entries[start_idx..] {
-            match &entry.body {
-                EntryKindDto::Said { text, files } => {
-                    let mut body = text.clone();
-                    if !files.is_empty() {
-                        if !body.is_empty() {
-                            body.push_str("\n\n");
-                        }
-                        body.push_str(&format!("[Attached files: {}]", files.join(", ")));
-                    }
-                    if !body.trim().is_empty() {
-                        msgs.push(ChatMessage::User(body));
-                    }
-                }
-                EntryKindDto::Reply { text } => {
-                    if !text.trim().is_empty() {
-                        msgs.push(ChatMessage::Assistant {
-                            text: text.clone(),
-                            // Cleared across completed turns to avoid chain-of-thought bloat
-                            reasoning: None,
-                            tool_calls: Vec::new(),
-                        });
-                    }
-                }
-                EntryKindDto::Note { text } if text.starts_with("Compacted summary:") => {
-                    msgs.push(ChatMessage::User(format!(
-                        "[Previous conversation summary]\n{}",
-                        text.trim_start_matches("Compacted summary:").trim()
-                    )));
-                }
-                _ => {}
-            }
-        }
-        let needs_title = session.bot.is_none()
-            && session.group_name.is_none()
+        let needs_title = !is_persistent
             && (session.title == "New chat" || session.title.trim().is_empty());
-        (settings, workspace_str, model_id, msgs, needs_title)
+        (settings, workspace_str, model_id, msgs, needs_title, is_persistent)
     };
 
     // Auto-title new chats cleanly from the first user prompt
@@ -241,16 +199,32 @@ async fn run_single_turn(
         }
     }
 
-    // Auto-compact cleanly when context approaches 80% of window limit
+    // Auto-compact cleanly when context approaches 80% of window limit, then re-assemble
+    // from the new checkpoint so this turn immediately uses the compacted window.
     let auto_compact_threshold = ((settings.max_context_tokens as u64 * 80) / 100) as u32;
-    if providers::estimate_messages_tokens(&messages) >= auto_compact_threshold {
-        let _ = compact_session(state.clone(), session_id).await;
+    if providers::estimate_messages_tokens(&messages) >= auto_compact_threshold
+        && compact_session(state.clone(), session_id).await.is_ok()
+    {
+        let guard = state.data.lock().expect("state mutex poisoned");
+        if let Some(session) = guard.bootstrap.sessions.iter().find(|s| s.id == session_id) {
+            let bot = bot_id
+                .or(session.bot)
+                .and_then(|bid| guard.bootstrap.bots.iter().find(|b| b.id == bid).cloned());
+            messages = assemble_turn_messages(
+                &settings,
+                bot.as_ref(),
+                &workspace_str,
+                &session.entries,
+                &guard.bootstrap.facts,
+                &guard.bootstrap.log,
+            );
+        }
     }
 
     let workspace = expand_tilde(&workspace_str);
     let skills_on = EnabledSkills::for_session(&state, bot_id);
     let mcp_tools = mcp::discover_enabled_tools_cached(&state, &settings.mcp_servers).await;
-    let mut tool_defs = tools::builtin_tool_definitions(&settings, &skills_on, true);
+    let mut tool_defs = tools::builtin_tool_definitions(&settings, &skills_on, true, is_persistent);
     for remote in &mcp_tools {
         tool_defs.push(remote.definition.clone());
     }
@@ -553,8 +527,8 @@ pub async fn run_subagent(
     let (mut sub_cancel, mut inbox) = state.register_subagent(sub_id.clone());
 
     let skills_on = EnabledSkills::for_session(&state, bot_id);
-    // Subagents do not recursively spawn sub-subagents
-    let tool_defs = tools::builtin_tool_definitions(&settings, &skills_on, false);
+    // Subagents do not recursively spawn sub-subagents or need bot archive recall
+    let tool_defs = tools::builtin_tool_definitions(&settings, &skills_on, false, false);
     let tool_ctx = ToolContext {
         state: state.clone(),
         session_id,
@@ -722,10 +696,13 @@ pub async fn run_subagent(
 // ---------- Cache-Friendly Conversation Compaction ----------
 
 /// Compacts older turns using OpenCode's "summarize by appending" strategy:
-/// appends the compaction instruction directly onto the existing cached prefix
-/// so provider KV caches serve the history instead of re-prefilling from scratch.
+/// - **Normal chats**: condenses older turns into a task-focused handoff summary.
+/// - **Persistent bots & groups**: **non-destructive checkpoint compaction** — keeps
+///   100% of visible scrollback intact so the user never loses history and the bot can
+///   pull archived turns on demand via `search_history` / `read_history`, while rolling
+///   durable facts into Memory and a concise note into the bot's Work log.
 pub async fn compact_session(state: Arc<AppState>, session_id: u32) -> Result<()> {
-    let (settings, model_id, mut append_messages, fallback_len, keep_tail) = {
+    let (settings, model_id, mut append_messages, fallback_len, is_persistent, bot_id, split_at) = {
         let guard = state.data.lock().expect("state mutex poisoned");
         let settings = guard.bootstrap.settings.clone();
         let session = guard
@@ -734,9 +711,16 @@ pub async fn compact_session(state: Arc<AppState>, session_id: u32) -> Result<()
             .iter()
             .find(|s| s.id == session_id)
             .ok_or_else(|| anyhow!("Session {session_id} not found"))?;
-        if session.entries.len() <= 4 {
+        let is_persistent = session.bot.is_some() || session.group_name.is_some();
+        let prev_checkpoint = session
+            .entries
+            .iter()
+            .rposition(|e| matches!(&e.body, EntryKindDto::Note { text } if text.starts_with("Compacted summary:")))
+            .unwrap_or(0);
+        let active_len = session.entries.len().saturating_sub(prev_checkpoint);
+        if active_len <= 4 {
             state.emit(BackendEvent::Notice {
-                message: "Conversation is already short — nothing to compact.".into(),
+                message: "Active context is already compact — nothing to compact.".into(),
                 fault: false,
             });
             return Ok(());
@@ -758,7 +742,7 @@ pub async fn compact_session(state: Arc<AppState>, session_id: u32) -> Result<()
 
         let split_at = session.entries.len().saturating_sub(4);
         let mut char_len = 0usize;
-        for e in &session.entries[..split_at] {
+        for e in &session.entries[prev_checkpoint..split_at] {
             match &e.body {
                 EntryKindDto::Said { text, .. } if !text.trim().is_empty() => {
                     char_len += text.len();
@@ -771,6 +755,12 @@ pub async fn compact_session(state: Arc<AppState>, session_id: u32) -> Result<()
                         reasoning: None,
                         tool_calls: Vec::new(),
                     });
+                }
+                EntryKindDto::Note { text } if text.starts_with("Compacted summary:") => {
+                    msgs.push(ChatMessage::User(format!(
+                        "[Previous conversation summary]\n{}",
+                        text.trim_start_matches("Compacted summary:").trim()
+                    )));
                 }
                 _ => {}
             }
@@ -786,20 +776,27 @@ pub async fn compact_session(state: Arc<AppState>, session_id: u32) -> Result<()
             model_id,
             msgs,
             char_len,
-            session.entries[split_at..].to_vec(),
+            is_persistent,
+            session.bot,
+            split_at,
         )
     };
 
-    append_messages.push(ChatMessage::User(
+    let instruction = if is_persistent {
+        "Create a concise continuity checkpoint of our recent conversation in bullet points \
+         (key decisions, ongoing projects, exact file paths, and open commitments). \
+         If you noticed any durable user preferences or long-term facts worth keeping permanently, \
+         add up to 3 lines at the end prefixed with `MEMORY: `. Omit small talk."
+    } else {
         "Create a concise handoff summary of our conversation so far in bullet points. \
          Preserve key decisions, exact file paths, symbol names, completed changes, and open tasks. \
          Omit small talk and redundant logs."
-            .into(),
-    ));
+    };
+    append_messages.push(ChatMessage::User(instruction.into()));
 
     let (_tx, mut rx) = watch::channel(false);
     let cache_key = format!("null-agent-s{session_id}");
-    let summary_text = match providers::complete_streaming(
+    let raw_summary = match providers::complete_streaming(
         &state.http,
         &settings,
         &model_id,
@@ -815,6 +812,29 @@ pub async fn compact_session(state: Arc<AppState>, session_id: u32) -> Result<()
         _ => format!("Earlier turns summarized ({fallback_len} chars condensed)."),
     };
 
+    let (summary_text, extracted_facts) = if is_persistent {
+        split_summary_and_memories(&raw_summary)
+    } else {
+        (raw_summary, Vec::new())
+    };
+
+    // Roll durable facts into bot memory and a 1-line summary into the bot's Work log
+    if is_persistent {
+        if settings.memory.auto_remember_bots {
+            for fact_text in extracted_facts.into_iter().take(3) {
+                let fact = state.add_fact(bot_id, fact_text.clone(), "Compaction".into());
+                state.emit(BackendEvent::FactRemembered {
+                    session_id,
+                    bot_id,
+                    text: fact.text,
+                    source: fact.source,
+                });
+            }
+        }
+        let log_preview = tools::truncate_str(&summary_text.replace('\n', " "), 110);
+        state.record_work_log(bot_id, format!("Compacted context · {log_preview}"));
+    }
+
     let note_id = state.next_id();
     let mut updated_usage = None;
     {
@@ -825,20 +845,13 @@ pub async fn compact_session(state: Arc<AppState>, session_id: u32) -> Result<()
             .iter_mut()
             .find(|s| s.id == session_id)
         {
-            let mut next_entries = vec![EntryDto {
-                id: note_id,
-                body: EntryKindDto::Note {
-                    text: format!("Compacted summary: {summary_text}"),
-                },
-                at: Some("Compacted".into()),
-                read: true,
-                from: None,
-                reactions: Vec::new(),
-                reply_to: None,
-                edited: false,
-            }];
-            next_entries.extend(keep_tail);
-            session.entries = next_entries;
+            apply_compaction_checkpoint(
+                &mut session.entries,
+                note_id,
+                summary_text.clone(),
+                split_at,
+                is_persistent,
+            );
             if let Some(u) = &mut session.usage {
                 u.input_tokens = ((summary_text.len() / 4) as u32).max(250);
                 updated_usage = Some(u.clone());
@@ -854,10 +867,122 @@ pub async fn compact_session(state: Arc<AppState>, session_id: u32) -> Result<()
         usage: updated_usage,
     });
     state.emit(BackendEvent::Notice {
-        message: "Conversation compacted.".into(),
+        message: if is_persistent {
+            "Context compacted · earlier history stays searchable."
+        } else {
+            "Conversation compacted."
+        }
+        .into(),
         fault: false,
     });
     Ok(())
+}
+
+/// Inserts a non-destructive checkpoint for persistent bots/groups (preserving all
+/// visible scrollback and on-demand history recall), or folds older turns for chats.
+pub fn apply_compaction_checkpoint(
+    entries: &mut Vec<EntryDto>,
+    note_id: u32,
+    summary_text: String,
+    split_at: usize,
+    non_destructive: bool,
+) {
+    let checkpoint = EntryDto {
+        id: note_id,
+        body: EntryKindDto::Note {
+            text: format!("Compacted summary: {summary_text}"),
+        },
+        at: Some("Compacted".into()),
+        read: true,
+        from: None,
+        reactions: Vec::new(),
+        reply_to: None,
+        edited: false,
+    };
+    let pos = split_at.min(entries.len());
+    if non_destructive {
+        entries.insert(pos, checkpoint);
+    } else {
+        let keep_tail = entries.split_off(pos);
+        entries.clear();
+        entries.push(checkpoint);
+        entries.extend(keep_tail);
+    }
+}
+
+fn split_summary_and_memories(raw: &str) -> (String, Vec<String>) {
+    let mut summary_lines = Vec::new();
+    let mut facts = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if let Some(fact) = trimmed
+            .strip_prefix("MEMORY:")
+            .or_else(|| trimmed.strip_prefix("- MEMORY:"))
+        {
+            let clean = fact.trim();
+            if !clean.is_empty() {
+                facts.push(clean.to_string());
+            }
+        } else {
+            summary_lines.push(line);
+        }
+    }
+    (summary_lines.join("\n").trim().to_string(), facts)
+}
+
+fn assemble_turn_messages(
+    settings: &AppSettings,
+    bot: Option<&BotDto>,
+    workspace_str: &str,
+    entries: &[EntryDto],
+    facts: &[crate::protocol::FactDto],
+    log: &[crate::protocol::WorkDto],
+) -> Vec<ChatMessage> {
+    let (static_prompt, memory_prompt) =
+        build_system_prompts(settings, bot, workspace_str, facts, log);
+    let mut msgs = vec![ChatMessage::System(static_prompt)];
+    if let Some(mem) = memory_prompt {
+        msgs.push(ChatMessage::System(mem));
+    }
+    // Start active LLM replay from the latest compaction checkpoint so earlier history costs 0 tokens
+    let start_idx = entries
+        .iter()
+        .rposition(|e| matches!(&e.body, EntryKindDto::Note { text } if text.starts_with("Compacted summary:")))
+        .unwrap_or(0);
+    for entry in &entries[start_idx..] {
+        match &entry.body {
+            EntryKindDto::Said { text, files } => {
+                let mut body = text.clone();
+                if !files.is_empty() {
+                    if !body.is_empty() {
+                        body.push_str("\n\n");
+                    }
+                    body.push_str(&format!("[Attached files: {}]", files.join(", ")));
+                }
+                if !body.trim().is_empty() {
+                    msgs.push(ChatMessage::User(body));
+                }
+            }
+            EntryKindDto::Reply { text } => {
+                if !text.trim().is_empty() {
+                    msgs.push(ChatMessage::Assistant {
+                        text: text.clone(),
+                        // Cleared across completed turns to avoid chain-of-thought bloat
+                        reasoning: None,
+                        tool_calls: Vec::new(),
+                    });
+                }
+            }
+            EntryKindDto::Note { text } if text.starts_with("Compacted summary:") => {
+                msgs.push(ChatMessage::User(format!(
+                    "[Previous conversation summary]\n{}",
+                    text.trim_start_matches("Compacted summary:").trim()
+                )));
+            }
+            _ => {}
+        }
+    }
+    msgs
 }
 
 // ---------- Model-Free Stale Tool Output Pruning (OpenCode + DeepSeek Harness) ----------
@@ -925,7 +1050,7 @@ fn build_system_prompts(
 
     if let Some(b) = bot {
         static_parts.push(format!(
-            "You are {}, a persistent AI teammate in Null Agent.\nJob: {}",
+            "You are {}, a persistent AI teammate in Null Agent.\nJob: {}\nOlder messages before compaction checkpoints stay searchable via search_history and read_history only when needed.",
             b.name, b.job
         ));
         if !b.instructions.trim().is_empty() {
@@ -1044,5 +1169,60 @@ mod tests {
             }
             _ => panic!("expected tool"),
         }
+    }
+
+    #[test]
+    fn non_destructive_bot_checkpoint_preserves_scrollback_and_advances_replay() {
+        let mk = |id: u32, text: &str| EntryDto {
+            id,
+            body: EntryKindDto::Said {
+                text: text.into(),
+                files: vec![],
+            },
+            at: None,
+            read: true,
+            from: None,
+            reactions: vec![],
+            reply_to: None,
+            edited: false,
+        };
+        let mut entries = vec![
+            mk(1, "old message 1"),
+            mk(2, "old message 2"),
+            mk(3, "recent message 3"),
+            mk(4, "recent message 4"),
+        ];
+        apply_compaction_checkpoint(&mut entries, 99, "- Kept decision X".into(), 2, true);
+        // Full scrollback is preserved (4 original + 1 checkpoint = 5)
+        assert_eq!(entries.len(), 5);
+        let settings = AppSettings::default();
+        let active = assemble_turn_messages(&settings, None, "/repo", &entries, &[], &[]);
+        // Active LLM context starts at the checkpoint and does NOT include old messages 1 & 2
+        let joined: String = active
+            .iter()
+            .filter_map(|m| match m {
+                ChatMessage::User(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(joined.contains("Kept decision X"));
+        assert!(joined.contains("recent message 3"));
+        assert!(!joined.contains("old message 1"));
+    }
+
+    #[test]
+    fn extracts_memory_lines_from_bot_compaction() {
+        let raw = "- Decided on SQLite\n- Fixed auth retry\nMEMORY: User prefers snake_case config keys\n- MEMORY: Default deploy target is fly.io";
+        let (summary, facts) = split_summary_and_memories(raw);
+        assert!(summary.contains("Decided on SQLite"));
+        assert!(!summary.contains("MEMORY:"));
+        assert_eq!(
+            facts,
+            vec![
+                "User prefers snake_case config keys",
+                "Default deploy target is fly.io"
+            ]
+        );
     }
 }

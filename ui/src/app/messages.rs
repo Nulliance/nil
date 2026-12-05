@@ -13,8 +13,8 @@ use super::{
 };
 use crate::components::{
     glide, phase_of, presence, Bubble, Button, Change, Changing, Composer, Glyph, Note, Panel,
-    Phase, Reaction, Size, Speaker, State, Status, Steps, StreamingBubble, Submission, Thinking,
-    Tone, Typing,
+    Phase, Reaction, Size, SlashCommand, Speaker, State, Status, Steps, StreamingBubble,
+    Submission, Thinking, Tone, Typing,
 };
 
 /// An entry, with what its neighbours say about how to draw it.
@@ -186,6 +186,21 @@ pub fn Conversation(
     let stop = Callback::new(move |()| store.stop(session));
     let regenerate = Callback::new(move |entry: u32| store.regenerate(session, entry));
     let close = Callback::new(move |()| writing.menu.set(None));
+    let bot_commands = Signal::stored(vec![
+        SlashCommand {
+            name: "compact",
+            description: "Checkpoint context (keeps full scrollback searchable)",
+        },
+        SlashCommand {
+            name: "stop",
+            description: "Stop the active response",
+        },
+    ]);
+    let on_command = Callback::new(move |cmd: &'static str| match cmd {
+        "compact" => store.compact_session(session),
+        "stop" => store.stop(session),
+        _ => {}
+    });
 
     // What the thread holds, in order, the sign of writing or of trouble last
     let all = Memo::new(move |_| store.read(session, |s| lines(&s.entries)));
@@ -375,6 +390,8 @@ pub fn Conversation(
                         })
                         draft=writing.draft
                         context=context
+                        commands=bot_commands
+                        on_command=on_command
                         send_on_enter=store.send_on_enter()
                         on_dismiss=dismiss
                         mentions=mentions
@@ -734,7 +751,14 @@ fn card(
             view! { <Note text=text /> }.into_any()
         }
         Kind::Routine(name) => view! { <Note text=format!("Schedule · {name}") /> }.into_any(),
-        Kind::Note(text) => view! { <Note text=text /> }.into_any(),
+        Kind::Note(text) => {
+            let shown = if text.starts_with("Compacted summary:") {
+                "Earlier context compacted · full history searchable".to_string()
+            } else {
+                text
+            };
+            view! { <Note text=shown /> }.into_any()
+        }
         Kind::Remembered(fact) => view! { <Remembered store=store fact=fact /> }.into_any(),
     }
 }

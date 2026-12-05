@@ -37,6 +37,7 @@ pub fn builtin_tool_definitions(
     settings: &AppSettings,
     skills_on: &EnabledSkills,
     allow_subagents: bool,
+    is_persistent: bool,
 ) -> Vec<ToolDefinition> {
     let mut tools = Vec::new();
 
@@ -179,6 +180,32 @@ pub fn builtin_tool_definitions(
         }),
     });
 
+    if is_persistent {
+        tools.push(ToolDefinition {
+            name: "search_history".into(),
+            description: "Search older compacted conversation history in this bot session by keyword. Use only when you need past details no longer in active context.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Case-insensitive keyword or phrase to search for" },
+                    "limit": { "type": "integer", "description": "Max matches to return (default 10, max 25)" }
+                },
+                "required": ["query"]
+            }),
+        });
+        tools.push(ToolDefinition {
+            name: "read_history".into(),
+            description: "Read a bounded slice of older messages from this bot conversation by message index (from search_history) or just before the latest compaction checkpoint.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "start_index": { "type": "integer", "description": "0-based message index to start reading from (omit to read messages just before the latest checkpoint)" },
+                    "limit": { "type": "integer", "description": "Number of messages to read (default 12, max 30)" }
+                }
+            }),
+        });
+    }
+
     if allow_subagents && settings.subagents.enabled {
         tools.push(ToolDefinition {
             name: "spawn_subagent".into(),
@@ -268,6 +295,8 @@ pub async fn execute_tool(
         "fetch_url" => tool_fetch_url(ctx, &args, cancel).await,
         "update_plan" => tool_update_plan(ctx, &args),
         "remember_fact" => tool_remember_fact(ctx, &args),
+        "search_history" => tool_search_history(ctx, &args),
+        "read_history" => tool_read_history(ctx, &args),
         "spawn_subagent" => tool_spawn_subagent(ctx, &args, cancel).await,
         other => tool_mcp(ctx, other, args).await,
     };
@@ -344,6 +373,11 @@ fn step_title(name: &str, args: &Value) -> String {
         ),
         "update_plan" => "Update plan".into(),
         "remember_fact" => "Save to memory".into(),
+        "search_history" => format!(
+            "Recall history · {}",
+            args.get("query").and_then(Value::as_str).unwrap_or("")
+        ),
+        "read_history" => "Read earlier messages".into(),
         "spawn_subagent" => format!(
             "Subagent · {}",
             args.get("role").and_then(Value::as_str).unwrap_or("Worker")
@@ -1161,6 +1195,162 @@ fn tool_remember_fact(ctx: &ToolContext, args: &Value) -> Result<(String, String
     Ok((format!("id {}", fact.id), format!("Remembered: {}", fact.text)))
 }
 
+fn tool_search_history(ctx: &ToolContext, args: &Value) -> Result<(String, String)> {
+    let query = args
+        .get("query")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("Missing 'query' argument"))?
+        .trim();
+    if query.is_empty() {
+        return Err(anyhow!("Search query cannot be empty."));
+    }
+    let limit = args
+        .get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(10)
+        .clamp(1, 25) as usize;
+
+    let guard = ctx.state.data.lock().expect("state mutex poisoned");
+    let session = guard
+        .bootstrap
+        .sessions
+        .iter()
+        .find(|s| s.id == ctx.session_id)
+        .ok_or_else(|| anyhow!("Session not found"))?;
+    let hits = search_session_entries(&session.entries, &guard.bootstrap.bots, query, limit);
+    if hits.is_empty() {
+        Ok((
+            "0 matches".into(),
+            format!("No earlier messages matched “{query}”."),
+        ))
+    } else {
+        Ok((format!("{} matches", hits.len()), hits.join("\n")))
+    }
+}
+
+fn tool_read_history(ctx: &ToolContext, args: &Value) -> Result<(String, String)> {
+    let start_index = args.get("start_index").and_then(Value::as_u64).map(|v| v as usize);
+    let limit = args
+        .get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(12)
+        .clamp(1, 30) as usize;
+
+    let guard = ctx.state.data.lock().expect("state mutex poisoned");
+    let session = guard
+        .bootstrap
+        .sessions
+        .iter()
+        .find(|s| s.id == ctx.session_id)
+        .ok_or_else(|| anyhow!("Session not found"))?;
+    let (header, lines) =
+        read_session_entries_slice(&session.entries, &guard.bootstrap.bots, start_index, limit);
+    if lines.is_empty() {
+        Ok(("empty".into(), "No earlier messages in that range.".into()))
+    } else {
+        Ok((
+            format!("{} messages", lines.len()),
+            format!("{header}\n{}", lines.join("\n")),
+        ))
+    }
+}
+
+fn format_history_entry(
+    idx: usize,
+    entry: &EntryDto,
+    bots: &[crate::protocol::BotDto],
+) -> Option<(String, String)> {
+    let bot_label = |id: Option<u32>| -> String {
+        id.and_then(|bid| bots.iter().find(|b| b.id == bid).map(|b| b.name.clone()))
+            .unwrap_or_else(|| "Assistant".into())
+    };
+    let when = entry.at.as_deref().unwrap_or("-");
+    match &entry.body {
+        EntryKindDto::Said { text, files } => {
+            let mut body = text.clone();
+            if !files.is_empty() {
+                if !body.is_empty() {
+                    body.push(' ');
+                }
+                body.push_str(&format!("[files: {}]", files.join(", ")));
+            }
+            Some((format!("[#{idx} | {when} | You]"), body))
+        }
+        EntryKindDto::Reply { text } => {
+            Some((format!("[#{idx} | {when} | {}]", bot_label(entry.from)), text.clone()))
+        }
+        EntryKindDto::Change { file, reverted, .. } => {
+            let status = if *reverted { "reverted" } else { "changed" };
+            Some((format!("[#{idx} | {when} | File]"), format!("{status} {file}")))
+        }
+        EntryKindDto::Routine { name } => {
+            Some((format!("[#{idx} | {when} | Schedule]"), name.clone()))
+        }
+        EntryKindDto::Note { text } if !text.starts_with("Compacted summary:") => {
+            Some((format!("[#{idx} | {when} | Note]"), text.clone()))
+        }
+        _ => None,
+    }
+}
+
+pub fn search_session_entries(
+    entries: &[EntryDto],
+    bots: &[crate::protocol::BotDto],
+    query: &str,
+    limit: usize,
+) -> Vec<String> {
+    let needle = query.to_ascii_lowercase();
+    let mut hits = Vec::new();
+    // Search newest-to-oldest so the most relevant recent archived context appears first
+    for (idx, entry) in entries.iter().enumerate().rev() {
+        let Some((prefix, body)) = format_history_entry(idx, entry, bots) else {
+            continue;
+        };
+        if body.to_ascii_lowercase().contains(&needle) {
+            let one_line = body.replace('\n', " ");
+            hits.push(format!("{prefix} {}", truncate_str(&one_line, 200)));
+            if hits.len() >= limit {
+                break;
+            }
+        }
+    }
+    hits
+}
+
+pub fn read_session_entries_slice(
+    entries: &[EntryDto],
+    bots: &[crate::protocol::BotDto],
+    start_index: Option<usize>,
+    limit: usize,
+) -> (String, Vec<String>) {
+    let total = entries.len();
+    let (start, end) = match start_index {
+        Some(idx) => {
+            let s = idx.min(total);
+            (s, (s + limit).min(total))
+        }
+        None => {
+            // Default: read strictly BEFORE the latest compaction checkpoint so we never
+            // redundantly return active turns that are already in the model's context.
+            let checkpoint = entries
+                .iter()
+                .rposition(|e| matches!(&e.body, EntryKindDto::Note { text } if text.starts_with("Compacted summary:")))
+                .unwrap_or(total);
+            (checkpoint.saturating_sub(limit), checkpoint)
+        }
+    };
+    let mut out = Vec::new();
+    for (idx, entry) in entries.iter().enumerate().take(end).skip(start) {
+        if let Some((prefix, body)) = format_history_entry(idx, entry, bots) {
+            out.push(format!("{prefix} {}", truncate_str(&body, 600)));
+        }
+    }
+    (
+        format!("[Conversation history: entries {start}..{end} of {total}]"),
+        out,
+    )
+}
+
 async fn tool_spawn_subagent(
     ctx: &ToolContext,
     args: &Value,
@@ -1322,5 +1512,36 @@ mod tests {
         assert!(retained.contains("FINAL_ERROR: test_auth failed at line 42"));
         assert!(retained.contains("omitted"));
         assert!(retained.len() < big.len() / 5);
+    }
+
+    #[test]
+    fn bot_history_search_and_slice_recall_pre_compaction_messages() {
+        let mk = |id: u32, body: EntryKindDto| EntryDto {
+            id,
+            body,
+            at: Some("Yesterday".into()),
+            read: true,
+            from: None,
+            reactions: vec![],
+            reply_to: None,
+            edited: false,
+        };
+        let entries = vec![
+            mk(1, EntryKindDto::Said { text: "Set timeout to 45s in nginx.conf".into(), files: vec![] }),
+            mk(2, EntryKindDto::Reply { text: "Updated proxy_read_timeout to 45s.".into() }),
+            mk(3, EntryKindDto::Note { text: "Compacted summary: earlier config work".into() }),
+            mk(4, EntryKindDto::Said { text: "What did we set nginx timeout to?".into(), files: vec![] }),
+        ];
+
+        let hits = search_session_entries(&entries, &[], "nginx.conf", 10);
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].contains("[#0 | Yesterday | You]"));
+        assert!(hits[0].contains("45s"));
+
+        // Default read_history reads right before the checkpoint (entries 0..2)
+        let (header, lines) = read_session_entries_slice(&entries, &[], None, 10);
+        assert!(header.contains("0..2 of 4"));
+        assert_eq!(lines.len(), 2);
+        assert!(lines[1].contains("proxy_read_timeout"));
     }
 }

@@ -179,6 +179,22 @@ fn Details(store: Store, frame: Frame, bot: Bot) -> impl IntoView {
     let plan = Signal::derive(move || store.read(session, |s| s.plan.clone()));
     let subagents = Memo::new(move |_| store.read(session, |s| s.subagents.clone()));
     let state = Signal::derive(move || store.bot_state(id));
+    let context_info = Memo::new(move |_| {
+        let max_ctx = store.settings.with(|s| s.max_context_tokens).max(1);
+        store.read(session, |s| {
+            s.usage.as_ref().map(|u| {
+                let used = u.input_tokens.saturating_add(u.output_tokens);
+                let pct = ((used as u64 * 100) / max_ctx as u64).min(100) as u32;
+                let cache_pct = if u.input_tokens > 0 && u.cached_tokens > 0 {
+                    Some(((u.cached_tokens as u64 * 100) / u.input_tokens as u64).min(100) as u32)
+                } else {
+                    None
+                };
+                (used, max_ctx, pct, cache_pct)
+            })
+        })
+    });
+    let compact_now = Callback::new(move |()| store.compact_session(session));
     let nameless = Signal::derive({
         let name = bot.name;
         move || {
@@ -287,6 +303,47 @@ fn Details(store: Store, frame: Frame, bot: Bot) -> impl IntoView {
                 </Show>
             </Panel>
             <WorkLog store=store bot=id />
+            <Panel
+                title="Active context"
+                subtitle="Compacting keeps full scrollback intact; the bot can search earlier messages on demand"
+                footer=move || view! {
+                    <Button label="Compact context" size=Size::Small on_press=compact_now />
+                }
+            >
+                {move || match context_info.get() {
+                    Some((used, max_ctx, pct, cache_pct)) => {
+                        let width = format!("{pct}%");
+                        let readout = match cache_pct {
+                            Some(cp) => format!(
+                                "{:.1}k / {}k ({pct}% · {cp}% cached)",
+                                used as f64 / 1000.0,
+                                max_ctx / 1000
+                            ),
+                            None => format!(
+                                "{:.1}k / {}k ({pct}%)",
+                                used as f64 / 1000.0,
+                                max_ctx / 1000
+                            ),
+                        };
+                        view! {
+                            <div class="context-meter">
+                                <div class="context-meter__head">
+                                    <span>"Window"</span>
+                                    <span>{readout}</span>
+                                </div>
+                                <div class="context-meter__track" role="progressbar" aria-valuenow=pct.to_string() aria-valuemin="0" aria-valuemax="100">
+                                    <span class="context-meter__fill" style:width=width></span>
+                                </div>
+                            </div>
+                        }
+                        .into_any()
+                    }
+                    None => view! {
+                        <p class="card__note">"Context usage updates after the next reply."</p>
+                    }
+                    .into_any(),
+                }}
+            </Panel>
             <Panel
                 title="Schedules"
                 subtitle="What it starts on its own"

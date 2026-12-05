@@ -708,7 +708,14 @@ fn line(
             view! { <Note text=text /> }.into_any()
         }
         Kind::Routine(name) => view! { <Note text=format!("Schedule · {name}") /> }.into_any(),
-        Kind::Note(text) => view! { <Note text=text /> }.into_any(),
+        Kind::Note(text) => {
+            let shown = if text.starts_with("Compacted summary:") {
+                "Earlier turns compacted".to_string()
+            } else {
+                text
+            };
+            view! { <Note text=shown /> }.into_any()
+        }
         Kind::Remembered(fact) => view! { <Remembered store=store fact=fact /> }.into_any(),
     }
 }
