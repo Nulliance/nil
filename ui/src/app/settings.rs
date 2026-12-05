@@ -19,7 +19,8 @@ use crate::{
         REASONING_EFFORTS, RESPONSE_STYLES, SHELL_KINDS, WEB_SEARCH_PROVIDERS,
     },
     components::{
-        choices, Button, Chip, Glyph, Panel, Size, State, Status, Switch, TextField, Tone,
+        choices, icon_choices, Button, Chip, Glyph, Panel, Size, State, Status, Switch, TextField,
+        Tone,
     },
     theme::{Appearance, SKINS, THEMES},
 };
@@ -37,15 +38,15 @@ pub enum SettingsTab {
     System,
 }
 
-const TABS: [(&str, SettingsTab); 8] = [
-    ("General", SettingsTab::General),
-    ("Providers", SettingsTab::Providers),
-    ("Models", SettingsTab::Models),
-    ("Workspace", SettingsTab::Workspace),
-    ("Permissions", SettingsTab::Permissions),
-    ("Tools & MCP", SettingsTab::Tools),
-    ("Automation", SettingsTab::Automation),
-    ("Data & System", SettingsTab::System),
+const TABS: [(&str, Glyph, SettingsTab); 8] = [
+    ("General", Glyph::Settings, SettingsTab::General),
+    ("Providers", Glyph::Key, SettingsTab::Providers),
+    ("Models", Glyph::Machine, SettingsTab::Models),
+    ("Workspace", Glyph::Folder, SettingsTab::Workspace),
+    ("Permissions", Glyph::Shield, SettingsTab::Permissions),
+    ("Tools & MCP", Glyph::Plug, SettingsTab::Tools),
+    ("Automation", Glyph::Clock, SettingsTab::Automation),
+    ("Data & System", Glyph::Terminal, SettingsTab::System),
 ];
 
 /// Bidirectional helper: creates a field signal kept in sync with `store.settings`.
@@ -169,7 +170,7 @@ pub fn Settings(store: Store, frame: Frame, appearance: Appearance) -> impl Into
                 subtitle=subtitle
             />
             <div class="choice-row" role="tablist" aria-label="Settings sections">
-                {choices(&TABS, tab)}
+                {icon_choices(&TABS, tab)}
             </div>
             {move || match tab.get() {
                 SettingsTab::General => {

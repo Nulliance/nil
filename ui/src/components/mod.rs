@@ -28,7 +28,7 @@ pub use avatar::{Avatar, Faces, Look, LookEditor, Mark};
 pub use bubble::{Bubble, Note, Quote, Reaction, Speaker, StreamingBubble, Typing};
 pub use button::{Button, Size, Tone};
 pub use chip::Chip;
-pub use choices::choices;
+pub use choices::{choices, icon_choices};
 pub use composer::{Composer, SlashCommand, Submission};
 pub use emoji::EmojiPicker;
 pub use glide::glide;

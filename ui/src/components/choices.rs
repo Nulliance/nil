@@ -1,6 +1,6 @@
 use leptos::prelude::*;
 
-use super::{Button, Size, Tone};
+use super::{Button, Glyph, Size, Tone};
 
 /// A row of small buttons where the chosen one shows raised and the rest quiet.
 /// The caller supplies the container.
@@ -20,6 +20,27 @@ where
             });
             let choose = Callback::new(move |()| chosen.set(option));
             view! { <Button label=label tone=tone size=Size::Small on_press=choose /> }
+        })
+        .collect_view()
+}
+
+/// Same as `choices`, with a leading icon on each option.
+pub fn icon_choices<T>(options: &[(&'static str, Glyph, T)], chosen: RwSignal<T>) -> impl IntoView
+where
+    T: Copy + PartialEq + Send + Sync + 'static,
+{
+    options
+        .iter()
+        .map(|&(label, glyph, option)| {
+            let tone = Signal::derive(move || {
+                if chosen.get() == option {
+                    Tone::Secondary
+                } else {
+                    Tone::Quiet
+                }
+            });
+            let choose = Callback::new(move |()| chosen.set(option));
+            view! { <Button label=label icon=glyph tone=tone size=Size::Small on_press=choose /> }
         })
         .collect_view()
 }
