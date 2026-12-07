@@ -841,8 +841,10 @@ impl Store {
         })
     }
 
+    /// A new id. The interface's ids are odd and the backend's even, so that
+    /// the two, counting at the same time, never hand out the same one.
     fn next_id(&self) -> u32 {
-        self.ids.update_value(|id| *id += 1);
+        self.ids.update_value(|id| *id = next_odd(*id));
         self.ids.get_value()
     }
 
@@ -972,6 +974,10 @@ impl Store {
 
     /// Replaces local preview data with live state loaded from the Rust backend.
     pub fn hydrate(&self, state: BootstrapState) {
+        // New ids start above every one already in use, so that nothing new
+        // takes the place of something kept, as a new chat once took an old one's
+        let highest = highest_id(&state);
+        self.ids.update_value(|id| *id = (*id).max(highest));
         let owner = self.owner.get_value();
         self.apply_settings(state.settings);
         let skills: Vec<Skill> = owner.with(|| {
@@ -3889,6 +3895,36 @@ fn plan_for_task(text: &str, has_files: bool) -> Option<Vec<String>> {
     Some(steps.iter().map(|s| (*s).to_string()).collect())
 }
 
+/// The first odd id after `after`.
+fn next_odd(after: u32) -> u32 {
+    let next = after.saturating_add(1);
+    if next % 2 == 1 {
+        next
+    } else {
+        next.saturating_add(1)
+    }
+}
+
+/// The highest id the backend has used or kept.
+fn highest_id(state: &BootstrapState) -> u32 {
+    let sessions = state.sessions.iter().flat_map(|s| {
+        std::iter::once(s.id)
+            .chain(s.entries.iter().map(|e| e.id))
+            .chain(s.bot)
+            .chain(s.group_members.iter().copied())
+    });
+    let bots = state.bots.iter().flat_map(|b| [b.id, b.session]);
+    let routines = state.routines.iter().map(|r| r.id);
+    let facts = state.facts.iter().map(|f| f.id);
+    sessions
+        .chain(bots)
+        .chain(routines)
+        .chain(facts)
+        .chain(std::iter::once(state.next_id))
+        .max()
+        .unwrap_or_default()
+}
+
 /// Whether an entry is something done on the way to a reply: steps, or a
 /// thought.
 fn is_activity(entry: &Entry) -> bool {
@@ -3951,6 +3987,29 @@ mod tests {
             .iter()
             .map(|run| run.iter().map(|e| e.id).collect())
             .collect()
+    }
+
+    #[test]
+    fn new_ids_start_above_everything_kept_and_never_meet_the_backends() {
+        let state: super::BootstrapState = serde_json::from_value(serde_json::json!({
+            "next_id": 2400,
+            "sessions": [{
+                "id": 1001, "bot": null, "group_name": null, "group_members": [],
+                "title": "hey", "workspace": "~", "when": "", "files": [],
+                "entries": [{
+                    "id": 2611, "body": { "kind": "said", "text": "hey", "files": [] },
+                    "at": null, "read": true, "from": null, "reply_to": null, "edited": false
+                }],
+                "plan": [], "fault": null, "usage": null
+            }]
+        }))
+        .expect("a kept chat reads back");
+        let highest = super::highest_id(&state);
+        assert_eq!(highest, 2611);
+        // The interface counts on odd ids, the backend on even ones
+        let next = super::next_odd(highest);
+        assert!(next > highest && next % 2 == 1);
+        assert_eq!(super::next_odd(2612), 2613);
     }
 
     #[test]

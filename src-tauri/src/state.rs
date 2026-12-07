@@ -110,6 +110,7 @@ impl Default for PersistedState {
                 log: Vec::new(),
                 skills,
                 primary_bot: Some(1),
+                next_id: 0,
             },
             next_id: 2000,
             file_snapshots: HashMap::new(),
@@ -418,9 +419,11 @@ impl AppState {
         }
     }
 
+    /// A new id. The backend's ids are even and the interface's odd, so that
+    /// the two, counting at the same time, never hand out the same one.
     pub fn next_id(&self) -> u32 {
         let mut guard = self.data.lock().expect("state mutex poisoned");
-        guard.next_id = guard.next_id.saturating_add(1);
+        guard.next_id = next_even(guard.next_id);
         guard.next_id
     }
 
@@ -1122,5 +1125,27 @@ mod tests {
             &u("https://example.com/mcp"),
             &u("http://example.com/mcp")
         ));
+    }
+}
+
+/// The first even id after `after`.
+fn next_even(after: u32) -> u32 {
+    let next = after.saturating_add(1);
+    if next % 2 == 0 {
+        next
+    } else {
+        next.saturating_add(1)
+    }
+}
+
+#[cfg(test)]
+mod id_tests {
+    use super::next_even;
+
+    #[test]
+    fn backend_ids_are_always_even_and_always_new() {
+        assert_eq!(next_even(2000), 2002);
+        assert_eq!(next_even(2001), 2002);
+        assert_eq!(next_even(2002), 2004);
     }
 }

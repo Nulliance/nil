@@ -972,6 +972,10 @@ pub struct BootstrapState {
     pub log: Vec<WorkDto>,
     pub skills: Vec<SkillDto>,
     pub primary_bot: Option<u32>,
+    /// The backend's id counter when this was read. The interface starts its
+    /// own above it, and above every id here, so that the two never hand out
+    /// an id already in use.
+    pub next_id: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

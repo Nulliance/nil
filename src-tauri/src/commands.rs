@@ -24,12 +24,11 @@ type Shared = Arc<AppState>;
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn bootstrap(state: State<'_, Shared>) -> BootstrapState {
-    state
-        .data
-        .lock()
-        .expect("state mutex poisoned")
-        .bootstrap
-        .clone()
+    let guard = state.data.lock().expect("state mutex poisoned");
+    BootstrapState {
+        next_id: guard.next_id,
+        ..guard.bootstrap.clone()
+    }
 }
 
 #[tauri::command(rename_all = "snake_case")]
