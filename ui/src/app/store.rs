@@ -2943,7 +2943,12 @@ impl Store {
     fn run_chat_plan(&self, id: u32, run: u32, titles: Vec<String>, reply: String) {
         let store = *self;
         let step_count = titles.len();
-        let steered_note = StoredValue::new(None::<String>);
+        // Kept by the store, not by whatever asked for the run, which may be
+        // gone before the run ends, as a new chat page is once the chat opens
+        let steered_note = store
+            .owner
+            .get_value()
+            .with(|| StoredValue::new(None::<String>));
         set_timeout(
             move || {
                 let plan = store.owner.get_value().with(|| LivePlan::new(titles));

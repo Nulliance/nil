@@ -479,17 +479,17 @@ pub fn ChatView(store: Store, frame: Frame, id: u32) -> impl IntoView {
                         </Show>
                     </div>
                 </div>
-                <Show when=move || !pinned_bottom.get()>
-                    <div class="jump-latest">
-                        <Button
-                            label="Jump to latest"
-                            tone=Tone::Secondary
-                            size=Size::Small
-                            on_press=jump_latest
-                        />
-                    </div>
-                </Show>
                 <div class="dock">
+                    <Show when=move || !pinned_bottom.get()>
+                        <div class="jump-latest">
+                            <Button
+                                label="Jump to latest"
+                                tone=Tone::Secondary
+                                size=Size::Small
+                                on_press=jump_latest
+                            />
+                        </div>
+                    </Show>
                     <div class="composer-stack">
                         <Show when=move || !queued.with(Vec::is_empty)>
                             <ul class="queue-tray rimmed" aria-label="Queued messages">

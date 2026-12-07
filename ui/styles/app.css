@@ -457,6 +457,7 @@
 }
 
 .dock {
+  position: relative;
   width: min(var(--width-read) + 2 * var(--space-3), 100%);
   margin: 0 auto;
   padding: 0 var(--space-3) var(--space-3);
@@ -1212,10 +1213,26 @@
   color: rgb(var(--key));
 }
 
+/* Floats over the end of the thread, just above the composer, taking no room */
 .jump-latest {
-  display: flex;
-  justify-content: center;
-  padding: var(--space-1) var(--space-3) 0;
+  position: absolute;
+  bottom: calc(100% + var(--space-2));
+  left: 50%;
+  z-index: 1;
+  transform: translateX(-50%);
+  animation: jump-in var(--glide) var(--ease);
+}
+
+/* Lifted a little higher than a button at rest, as it floats over the text */
+.jump-latest .button {
+  --cast: var(--lift-2);
+}
+
+@keyframes jump-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, var(--space-1));
+  }
 }
 
 .toasts {
