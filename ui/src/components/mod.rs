@@ -46,6 +46,6 @@ pub use status::{Lamp, State, Status};
 pub use switch::Switch;
 pub use text_field::TextField;
 pub use thread::{
-    Change, Reply, Said, Step, Steps, StreamingReply, StreamingText, TextStream, Thinking,
-    ThinkingStream,
+    Act, Activity, Change, Reply, Said, Step, Steps, StreamingReply, StreamingText, TextStream,
+    Thinking, ThinkingStream,
 };

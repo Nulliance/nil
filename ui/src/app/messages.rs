@@ -8,13 +8,13 @@ use super::{
     cards::ProviderNotice,
     memory::Remembered,
     message_menu::{anchor, reveal, MessageMenu, Picked},
-    store::{Answer, Entry, Kind, Pinned, Store},
+    store::{acts, folded, Answer, Entry, Kind, Pinned, Store},
     Frame,
 };
 use crate::components::{
-    glide, phase_of, presence, Bubble, Button, Change, Changing, Composer, Glyph, Note, Panel,
-    Phase, Reaction, Size, SlashCommand, Speaker, State, Status, Steps, StreamingBubble,
-    Submission, Thinking, Tone, Typing,
+    glide, phase_of, presence, Activity, Bubble, Button, Change, Changing, Composer, Glyph, Note,
+    Panel, Phase, Reaction, Size, SlashCommand, Speaker, State, Status, Steps, StreamingBubble,
+    Submission, Tone, Typing,
 };
 
 /// An entry, with what its neighbours say about how to draw it.
@@ -26,13 +26,32 @@ struct Line {
     last: bool,
     /// The newest thing you said, which says whether it was read.
     receipt: bool,
+    /// The activity this entry shows: itself, and what follows it with nothing
+    /// said between. Empty for anything else.
+    run: Vec<Entry>,
+    /// Shown by an earlier entry's run, so not drawn on its own.
+    folded: bool,
+}
+
+/// Which entries a run holds, and how far each has changed.
+fn run_key(run: &[Entry]) -> Vec<(u32, u32)> {
+    run.iter().map(|e| (e.id, e.revision)).collect()
 }
 
 /// Two readings of an entry are the same if nothing has changed it or its place.
 impl PartialEq for Line {
     fn eq(&self, other: &Self) -> bool {
-        let of = |l: &Line| (l.entry.id, l.entry.revision, l.first, l.last, l.receipt);
-        of(self) == of(other)
+        let of = |l: &Line| {
+            (
+                l.entry.id,
+                l.entry.revision,
+                l.first,
+                l.last,
+                l.receipt,
+                l.folded,
+            )
+        };
+        of(self) == of(other) && run_key(&self.run) == run_key(&other.run)
     }
 }
 
@@ -49,6 +68,14 @@ fn lines(entries: &[Entry]) -> Vec<Line> {
     let newest_said = entries
         .iter()
         .rposition(|e| matches!(e.kind, Kind::Said { .. }));
+    let mut runs = std::collections::HashMap::new();
+    let mut inside = std::collections::HashSet::new();
+    for run in folded(entries) {
+        if matches!(run[0].kind, Kind::Steps(_) | Kind::Thinking(_)) {
+            inside.extend(run.iter().skip(1).map(|e| e.id));
+            runs.insert(run[0].id, run);
+        }
+    }
     entries
         .iter()
         .enumerate()
@@ -66,6 +93,8 @@ fn lines(entries: &[Entry]) -> Vec<Line> {
                 first,
                 last,
                 receipt: Some(index) == newest_said,
+                run: runs.remove(&entry.id).unwrap_or_default(),
+                folded: inside.contains(&entry.id),
             }
         })
         .collect()
@@ -205,7 +234,13 @@ pub fn Conversation(
     // What the thread holds, in order, the sign of writing or of trouble last
     let all = Memo::new(move |_| store.read(session, |s| lines(&s.entries)));
     let items = Memo::new(move |_| {
-        let mut items: Vec<Item> = all.with(|lines| lines.iter().map(|l| item(&l.entry)).collect());
+        let mut items: Vec<Item> = all.with(|lines| {
+            lines
+                .iter()
+                .filter(|l| !l.folded)
+                .map(|l| item(&l.entry))
+                .collect()
+        });
         let has_live_stream = all.with(|lines| {
             lines.iter().any(|l| match l.entry.kind {
                 Kind::Streaming(s) => s.is_streaming_untracked(),
@@ -223,9 +258,15 @@ pub fn Conversation(
     let place = move |wanted: Item| {
         let phase = phase_of(shown, wanted);
         let held = match wanted {
-            Item::Entry { .. } => {
-                draw(store, session, grouped, writing, all, wanted, on_inspect_subagent)
-            }
+            Item::Entry { .. } => draw(
+                store,
+                session,
+                grouped,
+                writing,
+                all,
+                wanted,
+                on_inspect_subagent,
+            ),
             Item::Typing(bot) => {
                 let name = Signal::derive(move || store.bot_name(bot));
                 let look = grouped.then(|| Signal::derive(move || store.look(bot)));
@@ -541,15 +582,33 @@ fn draw(
             });
             view! { <StreamingBubble stream=stream speaker=speaker /> }.into_any()
         }
-        Kind::Thinking(block) => {
-            let block = *block;
-            view! { <div class="message-card"><Thinking block=block /></div> }.into_any()
+        Kind::Thinking(_) | Kind::Steps(_) => {
+            // Drawn again only when its run changes, which is when it grows
+            let run = Memo::new(move |_| line.with(|l| run_key(&l.run)));
+            view! {
+                <div class="message-card">
+                    {move || {
+                        run.track();
+                        let run = line.with_untracked(|l| l.run.clone());
+                        view! { <Activity acts=acts(&run) entry=run.first().map(|e| e.id) /> }
+                    }}
+                </div>
+            }
+            .into_any()
         }
         kind => {
             // A card stays put while what it shows changes, so that it can grow
             let carded = matches!(kind, Kind::Steps(_) | Kind::Change { .. })
                 || matches!(kind, Kind::Ask(request) if request.answer.is_none());
-            let shown = move || card(store, session, grouped, line.get().entry, on_inspect_subagent);
+            let shown = move || {
+                card(
+                    store,
+                    session,
+                    grouped,
+                    line.get().entry,
+                    on_inspect_subagent,
+                )
+            };
             if carded {
                 view! { <div class="message-card">{shown}</div> }.into_any()
             } else {

@@ -8,15 +8,15 @@ use super::{
     layout::{Edge, ResizeHandle},
     memory::Remembered,
     message_menu::{reveal, MessageMenu, Pickable, Picked},
-    store::{Answer, Entry, Kind, Store, Subagent},
+    store::{acts, folded, Answer, Entry, Kind, Store, Subagent},
     Frame, View,
 };
 use crate::{
     backend::BusySendMode,
     components::{
-        choices, Button, Change, Chip, Composer, Glyph, Menu, Note, Panel, Plan, Quote, Reply,
-        Said, Size, SlashCommand, State, Status, Steps, StreamingReply, Submission, TextField,
-        Thinking, Tone,
+        choices, Activity, Button, Change, Chip, Composer, Glyph, Menu, Note, Panel, Plan, Quote,
+        Reply, Said, Size, SlashCommand, State, Status, Steps, StreamingReply, Submission,
+        TextField, Thinking, Tone,
     },
 };
 
@@ -460,11 +460,11 @@ pub fn ChatView(store: Store, frame: Frame, id: u32) -> impl IntoView {
                 <div class="thread" node_ref=scroll on:scroll=on_scroll>
                     <div class="thread__column" aria-live="polite">
                         <For
-                            each=move || store.read(id, |s| s.entries.clone())
-                            key=|entry| (entry.id, entry.revision)
-                            let:entry
+                            each=move || store.read(id, |s| folded(&s.entries))
+                            key=|run| run_key(run)
+                            let:run
                         >
-                            {line(store, showing, id, menu, entry)}
+                            {shown(store, showing, id, menu, run)}
                         </For>
                         <Show when=move || state.get() == State::Fault>
                             <Panel
@@ -633,6 +633,26 @@ pub fn ChatView(store: Store, frame: Frame, id: u32) -> impl IntoView {
         }}
     }
     .into_any()
+}
+
+/// Which entries a run holds, and how far each has changed, so that it is
+/// drawn again when any of them changes.
+fn run_key(run: &[Entry]) -> Vec<(u32, u32)> {
+    run.iter().map(|e| (e.id, e.revision)).collect()
+}
+
+/// One entry of the conversation, or a run of activity folded into one.
+fn shown(
+    store: Store,
+    showing: Showing,
+    session: u32,
+    menu: RwSignal<Option<Picked>>,
+    mut run: Vec<Entry>,
+) -> AnyView {
+    if run.len() == 1 {
+        return line(store, showing, session, menu, run.remove(0));
+    }
+    view! { <Activity acts=acts(&run) entry=Some(run[0].id) /> }.into_any()
 }
 
 /// One entry of the conversation. Work is only pointed to from here.

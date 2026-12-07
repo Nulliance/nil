@@ -20,7 +20,7 @@ use crate::{
         EntryKindDto, NamedModel, ReasoningEffort, UsageStats, OPENCODE_GO_ID,
     },
     components::{
-        LivePlan, Look, Model, ModelChoice, PlanStep, Progress, State, Step, Submission,
+        Act, LivePlan, Look, Model, ModelChoice, PlanStep, Progress, State, Step, Submission,
         TextStream, ThinkingStream,
     },
 };
@@ -3049,10 +3049,15 @@ impl Store {
                 text,
                 bot_id,
                 usage,
+                interim,
             } => {
                 self.edit(session_id, |s| {
-                    s.busy = false;
-                    s.typing = None;
+                    // Text written before using tools is finished, but the run
+                    // goes on, so the chat stays working and can still be stopped
+                    if !interim {
+                        s.busy = false;
+                        s.typing = None;
+                    }
                     if usage.is_some() {
                         s.usage = usage;
                     }
@@ -3498,6 +3503,21 @@ impl Store {
     }
 
     /// Answers a permission request.
+    /// Lets a bot go on doing, without asking, the kinds of thing a request
+    /// asked about.
+    fn allow_always(&self, bot: Option<u32>, request: &Request) {
+        let access = untrack(|| self.access(bot));
+        if request.edits {
+            access.edit_freely.set(true);
+        }
+        if request.runs {
+            access.run_freely.set(true);
+        }
+        if request.web {
+            access.web_freely.set(true);
+        }
+    }
+
     pub fn answer(&self, id: u32, entry_id: u32, answer: Answer) {
         let mut found = None;
         self.edit(id, |t| {
@@ -3522,7 +3542,7 @@ impl Store {
                 Answer::Declined => "decline",
             };
             wasm_bindgen_futures::spawn_local(async move {
-                let _ = backend::invoke::<_, serde_json::Value>(
+                let waiting = backend::invoke::<_, bool>(
                     commands::ANSWER_PERMISSION,
                     &serde_json::json!({
                         "session_id": id,
@@ -3530,8 +3550,19 @@ impl Store {
                         "answer": choice,
                     }),
                 )
-                .await;
+                .await
+                .unwrap_or(false);
+                // The run that asked goes on, whatever the answer was, so it
+                // can be stopped again. A request left from an ended run has
+                // nothing waiting on it.
+                if waiting {
+                    store.edit(id, |t| t.busy = true);
+                }
             });
+            if answer == Answer::Always {
+                self.allow_always(bot, &request);
+            }
+            return;
         }
 
         if answer == Answer::Declined {
@@ -3553,16 +3584,7 @@ impl Store {
             return;
         }
         if answer == Answer::Always {
-            let access = untrack(|| self.access(bot));
-            if request.edits {
-                access.edit_freely.set(true);
-            }
-            if request.runs {
-                access.run_freely.set(true);
-            }
-            if request.web {
-                access.web_freely.set(true);
-            }
+            self.allow_always(bot, &request);
         }
 
         let actions = request.then;
@@ -3867,12 +3889,101 @@ fn plan_for_task(text: &str, has_files: bool) -> Option<Vec<String>> {
     Some(steps.iter().map(|s| (*s).to_string()).collect())
 }
 
+/// Whether an entry is something done on the way to a reply: steps, or a
+/// thought.
+fn is_activity(entry: &Entry) -> bool {
+    matches!(entry.kind, Kind::Steps(_) | Kind::Thinking(_))
+}
+
+/// The entries of a thread as it shows them. A run of activity, steps and
+/// thoughts by one speaker with nothing else between them, is shown as one;
+/// everything else stands alone. A new stretch of the day starts a new run.
+pub fn folded(entries: &[Entry]) -> Vec<Vec<Entry>> {
+    let mut shown: Vec<Vec<Entry>> = Vec::new();
+    for entry in entries {
+        let joins = is_activity(entry)
+            && entry.at.is_none()
+            && shown.last().and_then(|run| run.last()).is_some_and(|last| {
+                is_activity(last)
+                    && (last.from == entry.from || last.from.is_none() || entry.from.is_none())
+            });
+        match shown.last_mut() {
+            Some(run) if joins => run.push(entry.clone()),
+            _ => shown.push(vec![entry.clone()]),
+        }
+    }
+    shown
+}
+
+/// What a run of activity did, in order.
+pub fn acts(run: &[Entry]) -> Vec<Act> {
+    run.iter()
+        .flat_map(|entry| match &entry.kind {
+            Kind::Steps(steps) => steps.iter().cloned().map(Act::Step).collect(),
+            Kind::Thinking(block) => vec![Act::Thought(*block)],
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        insert_queued, plan_for_task, pop_next_queued, reprioritize_queued, BusySendMode,
-        QueuedMessage,
+        folded, insert_queued, plan_for_task, pop_next_queued, reprioritize_queued, BusySendMode,
+        Entry, Kind, QueuedMessage,
     };
+    use crate::components::State;
+
+    fn steps(id: u32, titles: &[&str]) -> Entry {
+        Entry::new(
+            id,
+            Kind::Steps(
+                titles
+                    .iter()
+                    .map(|title| super::step(title, "", State::Idle, ""))
+                    .collect(),
+            ),
+        )
+    }
+
+    fn ids(shown: &[Vec<Entry>]) -> Vec<Vec<u32>> {
+        shown
+            .iter()
+            .map(|run| run.iter().map(|e| e.id).collect())
+            .collect()
+    }
+
+    #[test]
+    fn activity_with_nothing_said_between_is_shown_as_one() {
+        let entries = vec![
+            Entry::new(1, Kind::Reply("I'll look that up.".into())),
+            steps(2, &["Search web · a", "Search web · b"]),
+            steps(3, &["Fetch https://example.com"]),
+            steps(4, &["Read notes.md"]),
+            Entry::new(5, Kind::Reply("Let me pull a couple more angles.".into())),
+            steps(6, &["Search web · c"]),
+            Entry::new(7, Kind::Note("Steered".into())),
+            steps(8, &["Fetch https://example.org"]),
+        ];
+        assert_eq!(
+            ids(&folded(&entries)),
+            vec![vec![1], vec![2, 3, 4], vec![5], vec![6], vec![7], vec![8]]
+        );
+    }
+
+    #[test]
+    fn activity_by_different_bots_stays_apart() {
+        let mut first = steps(1, &["Search web · a"]);
+        first.from = Some(10);
+        let mut second = steps(2, &["Search web · b"]);
+        second.from = Some(11);
+        let mut third = steps(3, &["Read notes.md"]);
+        third.from = Some(11);
+        assert_eq!(
+            ids(&folded(&[first, second, third])),
+            vec![vec![1], vec![2, 3]]
+        );
+    }
 
     fn q(id: u32, text: &str, mode: BusySendMode) -> QueuedMessage {
         QueuedMessage {

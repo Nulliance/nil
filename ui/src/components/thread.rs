@@ -181,26 +181,32 @@ impl ThinkingStream {
     }
 }
 
-/// Collapsible reasoning trace: live while thinking, tucked away cleanly once finished.
-#[component]
-pub fn Thinking(block: ThinkingStream) -> impl IntoView {
-    let open = RwSignal::new(false);
-    let state = Signal::derive(move || {
+/// Whether a thought is still going.
+fn thought_state(block: ThinkingStream) -> Signal<State> {
+    Signal::derive(move || {
         if block.is_active() {
             State::Working
         } else {
             State::Idle
         }
-    });
-    let title = Signal::derive(move || {
-        if block.is_active() {
-            "Thinking…".to_string()
-        } else if let Some(ms) = block.elapsed() {
-            format!("Thought for {:.1}s", ms as f64 / 1000.0)
-        } else {
-            "Reasoning".to_string()
-        }
-    });
+    })
+}
+
+/// "Thinking…" while it goes, then how long it took.
+fn thought_title(block: ThinkingStream) -> String {
+    if block.is_active() {
+        "Thinking…".to_string()
+    } else if let Some(ms) = block.elapsed() {
+        format!("Thought for {:.1}s", ms as f64 / 1000.0)
+    } else {
+        "Reasoning".to_string()
+    }
+}
+
+/// Collapsible reasoning trace: live while thinking, tucked away cleanly once finished.
+#[component]
+pub fn Thinking(block: ThinkingStream) -> impl IntoView {
+    let open = RwSignal::new(false);
     let has_text = Signal::derive(move || !block.content().trim().is_empty());
 
     view! {
@@ -216,8 +222,8 @@ pub fn Thinking(block: ThinkingStream) -> impl IntoView {
                 aria-expanded=move || open.get().to_string()
                 on:click=move |_| open.update(|v| *v = !*v)
             >
-                <Lamp state=state />
-                <span class="step__title">{move || title.get()}</span>
+                <Lamp state=thought_state(block) />
+                <span class="step__title">{move || thought_title(block)}</span>
                 <span class="step__detail">
                     {move || if open.get() { "Hide" } else { "Show" }}
                 </span>
@@ -231,6 +237,39 @@ pub fn Thinking(block: ThinkingStream) -> impl IntoView {
                 </div>
             </Show>
         </div>
+    }
+}
+
+/// A thought as one line among the steps of a group.
+#[component]
+fn ThoughtLine(block: ThinkingStream) -> impl IntoView {
+    let open = RwSignal::new(false);
+    let has_text = Signal::derive(move || !block.content().trim().is_empty());
+
+    view! {
+        <li class="step" class:is-open=move || open.get()>
+            <button
+                type="button"
+                class="step__line"
+                disabled=move || !has_text.get()
+                aria-expanded=move || has_text.get().then(|| open.get().to_string())
+                on:click=move |_| open.update(|v| *v = !*v)
+            >
+                <Lamp state=thought_state(block) />
+                <span class="step__title">{move || thought_title(block)}</span>
+                <span class="step__detail">
+                    {move || if open.get() { "Hide" } else { "Show" }}
+                </span>
+                <span class="step__more">
+                    {move || has_text.get().then(|| view! { <Icon glyph=Glyph::Chevron /> })}
+                </span>
+            </button>
+            <Show when=move || open.get() && has_text.get()>
+                <div class="thinking__body">
+                    <p>{move || block.content()}</p>
+                </div>
+            </Show>
+        </li>
     }
 }
 
@@ -633,9 +672,14 @@ fn steps_summary(steps: &[Step]) -> String {
         .join(" · ")
 }
 
-/// The agent's activity, in order. More than one step is folded into a single
-/// line, like a finished thought: it names what is running now, or once done,
-/// what was done. Opening it lists every step.
+/// One thing done on the way to a reply: a step, or a thought.
+#[derive(Clone)]
+pub enum Act {
+    Step(Step),
+    Thought(ThinkingStream),
+}
+
+/// The agent's steps, in order. More than one is folded into a single line.
 #[component]
 pub fn Steps(
     steps: Vec<Step>,
@@ -644,13 +688,44 @@ pub fn Steps(
     #[prop(optional_no_strip)]
     entry: Option<u32>,
 ) -> impl IntoView {
-    if steps.len() <= 1 {
-        return view! {
-            <ol class="steps rimmed spotted" aria-label="Activity" on:pointermove=follow_pointer>
-                {steps.into_iter().map(|step| view! { <StepLine step=step /> }).collect_view()}
-            </ol>
-        }
-        .into_any();
+    view! { <Activity acts=steps.into_iter().map(Act::Step).collect() entry=entry /> }
+}
+
+/// What the group says it holds: "3 steps", or "2 thoughts" where it is only
+/// thinking.
+fn acts_count(steps: usize, thoughts: usize) -> String {
+    let (n, one, many) = if steps > 0 {
+        (steps, "step", "steps")
+    } else {
+        (thoughts, "thought", "thoughts")
+    };
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// The agent's activity, steps and thoughts, in order. More than one thing is
+/// folded into a single line, like a finished thought: it names what is going
+/// on now, or once done, what was done. Opening it lists everything.
+#[component]
+pub fn Activity(
+    acts: Vec<Act>,
+    /// The first entry this activity belongs to, so the group stays open or
+    /// closed when it is drawn again.
+    #[prop(optional_no_strip)]
+    entry: Option<u32>,
+) -> impl IntoView {
+    if acts.len() <= 1 {
+        return match acts.into_iter().next() {
+            Some(Act::Thought(block)) => view! { <Thinking block=block /> }.into_any(),
+            step => view! {
+                <ol class="steps rimmed spotted" aria-label="Activity" on:pointermove=follow_pointer>
+                    {step.map(|step| match step {
+                        Act::Step(step) => view! { <StepLine step=step /> }.into_any(),
+                        Act::Thought(block) => view! { <ThoughtLine block=block /> }.into_any(),
+                    })}
+                </ol>
+            }
+            .into_any(),
+        };
     }
 
     let was_open = entry.is_some_and(|id| OPEN_STEPS.with(|open| open.borrow().contains(&id)));
@@ -670,16 +745,55 @@ pub fn Steps(
         }
     };
 
-    let running = steps.iter().rev().find(|s| s.state == State::Working);
-    let state = if running.is_some() {
-        State::Working
-    } else if steps.iter().any(|s| s.state == State::Fault) {
-        State::Fault
+    let steps: Vec<Step> = acts
+        .iter()
+        .filter_map(|act| match act {
+            Act::Step(step) => Some(step.clone()),
+            Act::Thought(_) => None,
+        })
+        .collect();
+    let thoughts: Vec<ThinkingStream> = acts
+        .iter()
+        .filter_map(|act| match act {
+            Act::Thought(block) => Some(*block),
+            Act::Step(_) => None,
+        })
+        .collect();
+    let running = steps
+        .iter()
+        .rev()
+        .find(|s| s.state == State::Working)
+        .map(|s| s.title.clone());
+    let fault = steps.iter().any(|s| s.state == State::Fault);
+    let summary = if steps.is_empty() {
+        "Thought".to_string()
     } else {
-        State::Idle
+        steps_summary(&steps)
     };
-    let title = running.map_or_else(|| steps_summary(&steps), |s| s.title.clone());
-    let detail = format!("{} steps", steps.len());
+    let detail = acts_count(steps.len(), thoughts.len());
+
+    // A thought going on now is named first, then a step running, then all of it
+    let thinking = {
+        let thoughts = thoughts.clone();
+        Signal::derive(move || thoughts.iter().any(|block| block.is_active()))
+    };
+    let live = running.is_some();
+    let state = Signal::derive(move || {
+        if thinking.get() || live {
+            State::Working
+        } else if fault {
+            State::Fault
+        } else {
+            State::Idle
+        }
+    });
+    let title = move || {
+        if thinking.get() {
+            "Thinking…".to_string()
+        } else {
+            running.clone().unwrap_or_else(|| summary.clone())
+        }
+    };
 
     view! {
         <div
@@ -702,7 +816,14 @@ pub fn Steps(
             </button>
             <Show when=move || open.get()>
                 <ol class="steps__list" aria-label="Activity">
-                    {steps.clone().into_iter().map(|step| view! { <StepLine step=step /> }).collect_view()}
+                    {acts
+                        .clone()
+                        .into_iter()
+                        .map(|act| match act {
+                            Act::Step(step) => view! { <StepLine step=step /> }.into_any(),
+                            Act::Thought(block) => view! { <ThoughtLine block=block /> }.into_any(),
+                        })
+                        .collect_view()}
                 </ol>
             </Show>
         </div>

@@ -816,6 +816,10 @@ pub enum BackendEvent {
         text: String,
         bot_id: Option<u32>,
         usage: Option<UsageStats>,
+        /// Text written before the model went on to use tools. The run carries
+        /// on, so the chat is still working.
+        #[serde(default)]
+        interim: bool,
     },
     PlanUpdated {
         session_id: u32,

@@ -682,6 +682,7 @@ async fn run_single_turn(
                 text: response.text,
                 bot_id,
                 usage: None,
+                interim: true,
             });
             reply_entry_id = state.next_id();
         }
@@ -855,6 +856,7 @@ async fn run_single_turn(
         text: final_reply_text,
         bot_id,
         usage: Some(final_usage),
+        interim: false,
     });
     Ok(())
 }

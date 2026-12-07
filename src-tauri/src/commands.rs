@@ -379,6 +379,7 @@ pub fn send_message(
             text: reply_text,
             bot_id: lead,
             usage: None,
+            interim: false,
         });
         return Ok(());
     }
@@ -597,14 +598,18 @@ pub fn answer_permission(
     #[allow(unused_variables)] session_id: u32,
     request_id: String,
     answer: String,
-) -> Result<(), String> {
-    let decision = match answer.as_str() {
-        "allowed" => PermissionDecision::Allowed,
-        "always" => PermissionDecision::Always,
+) -> Result<bool, String> {
+    // Whether a run was still waiting on it, rather than one that has ended
+    Ok(state.resolve_permission(&request_id, permission_decision(&answer)))
+}
+
+/// Reads an answer as the interface sends it. Anything unknown declines.
+fn permission_decision(answer: &str) -> PermissionDecision {
+    match answer {
+        "allow_once" | "allowed" => PermissionDecision::Allowed,
+        "always_allow" | "always" => PermissionDecision::Always,
         _ => PermissionDecision::Declined,
-    };
-    state.resolve_permission(&request_id, decision);
-    Ok(())
+    }
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -1214,5 +1219,18 @@ if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $d.FileNames 
             .map(|l| l.trim().to_string())
             .filter(|l| !l.is_empty())
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{permission_decision, PermissionDecision};
+
+    #[test]
+    fn permission_answers_from_the_interface_are_understood() {
+        assert_eq!(permission_decision("allow_once"), PermissionDecision::Allowed);
+        assert_eq!(permission_decision("always_allow"), PermissionDecision::Always);
+        assert_eq!(permission_decision("decline"), PermissionDecision::Declined);
+        assert_eq!(permission_decision("whatever"), PermissionDecision::Declined);
     }
 }
