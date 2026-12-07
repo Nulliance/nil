@@ -125,7 +125,9 @@ pub fn builtin_tool_definitions(
     if skills_on.web_search {
         tools.push(ToolDefinition {
             name: "web_search".into(),
-            description: "Search the web for current information and return titles, URLs, and snippets.".into(),
+            description:
+                "Search the web for current information and return titles, URLs, and snippets."
+                    .into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -162,14 +164,15 @@ pub fn builtin_tool_definitions(
         });
         tools.push(ToolDefinition {
             name: "submit_form".into(),
-            description: "Submit an HTML or JSON form to an HTTP/HTTPS endpoint and return the response status, title, and page text.".into(),
+            description: "Submit an HTML or JSON form using the persistent browser session (cookies are kept between calls) and return the response status, title, and page text. Pass `form_page` (on the same site as `url`) to include the hidden fields, such as a CSRF token, of the form on that page that posts to `url`.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "url": { "type": "string", "description": "Form action URL (http:// or https://)" },
                     "method": { "type": "string", "enum": ["GET", "POST"], "description": "HTTP method (default POST)" },
                     "fields": { "type": "object", "description": "Key-value map of form fields to submit" },
-                    "content_type": { "type": "string", "enum": ["form", "json"], "description": "Body encoding for POST (default form)" }
+                    "content_type": { "type": "string", "enum": ["form", "json"], "description": "Body encoding for POST (default form)" },
+                    "form_page": { "type": "string", "description": "Optional URL of the page containing the form, on the same site as `url`; the hidden inputs of the form that posts to `url` are merged in and the page is sent as the Referer" }
                 },
                 "required": ["url", "fields"]
             }),
@@ -224,18 +227,20 @@ pub fn builtin_tool_definitions(
         }),
     });
 
-    tools.push(ToolDefinition {
-        name: "remember_fact".into(),
-        description: "Save a durable user preference or project fact to memory.".into(),
-        parameters: json!({
-            "type": "object",
-            "properties": {
-                "text": { "type": "string", "description": "Short factual statement to remember" },
-                "global": { "type": "boolean", "description": "True to save in global memory for all chats & bots" }
-            },
-            "required": ["text"]
-        }),
-    });
+    if settings.memory.global_memory_enabled || is_persistent {
+        tools.push(ToolDefinition {
+            name: "remember_fact".into(),
+            description: "Save a durable user preference or project fact to memory.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "text": { "type": "string", "description": "Short factual statement to remember" },
+                    "global": { "type": "boolean", "description": "True to save in global memory for all chats & bots" }
+                },
+                "required": ["text"]
+            }),
+        });
+    }
 
     if is_persistent {
         tools.push(ToolDefinition {
@@ -425,13 +430,8 @@ pub async fn execute_tool(
             let spill_dir = crate::state::data_dir_for(&ctx.state.settings()).join("spill");
             let spill_id = ctx.state.next_id();
             let ui_preview = retain_head_tail(&output, 4_000, 2_000, 1_500, None);
-            let model_output = retain_head_tail(
-                &output,
-                8_192,
-                4_096,
-                3_072,
-                Some((&spill_dir, spill_id)),
-            );
+            let model_output =
+                retain_head_tail(&output, 8_192, 4_096, 3_072, Some((&spill_dir, spill_id)));
             ctx.state.emit(BackendEvent::StepUpdated {
                 session_id: ctx.session_id,
                 title,
@@ -481,7 +481,10 @@ fn step_title(name: &str, args: &Value) -> String {
             args.get("query").and_then(Value::as_str).unwrap_or("")
         ),
         "run_command" => {
-            let cmd = args.get("command").and_then(Value::as_str).unwrap_or("command");
+            let cmd = args
+                .get("command")
+                .and_then(Value::as_str)
+                .unwrap_or("command");
             format!("Run {}", truncate_str(cmd, 44))
         }
         "web_search" => format!(
@@ -494,7 +497,10 @@ fn step_title(name: &str, args: &Value) -> String {
         ),
         "browse_page" => format!(
             "Browse {}",
-            truncate_str(args.get("url").and_then(Value::as_str).unwrap_or("page"), 48)
+            truncate_str(
+                args.get("url").and_then(Value::as_str).unwrap_or("page"),
+                48
+            )
         ),
         "submit_form" => format!(
             "Submit form · {}",
@@ -506,12 +512,20 @@ fn step_title(name: &str, args: &Value) -> String {
         ),
         "send_message_update" => format!(
             "Send update · {}",
-            truncate_str(args.get("title").and_then(Value::as_str).unwrap_or("message"), 36)
+            truncate_str(
+                args.get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("message"),
+                36
+            )
         ),
         "list_schedules" => "List schedules".into(),
         "create_schedule" => format!(
             "Schedule · {}",
-            truncate_str(args.get("name").and_then(Value::as_str).unwrap_or("new"), 40)
+            truncate_str(
+                args.get("name").and_then(Value::as_str).unwrap_or("new"),
+                40
+            )
         ),
         "toggle_schedule" => "Update schedule".into(),
         "update_plan" => "Update plan".into(),
@@ -523,7 +537,9 @@ fn step_title(name: &str, args: &Value) -> String {
         "read_history" => "Read earlier messages".into(),
         "handoff_to_bot" => format!(
             "Hand off to {}",
-            args.get("bot_name").and_then(Value::as_str).unwrap_or("bot")
+            args.get("bot_name")
+                .and_then(Value::as_str)
+                .unwrap_or("bot")
         ),
         "spawn_subagent" => format!(
             "Subagent · {}",
@@ -559,7 +575,9 @@ fn resolve_workspace_path(
                     .map(|f| normalize_path(&expand_tilde(f))),
             )
             .collect();
-        let inside = allowed_roots.iter().any(|root| normalized.starts_with(root));
+        let inside = allowed_roots
+            .iter()
+            .any(|root| normalized.starts_with(root));
         if !inside {
             return Err(anyhow!(
                 "Path '{}' is outside the workspace and allowed folders.",
@@ -712,8 +730,8 @@ fn tool_read_file(ctx: &ToolContext, args: &Value) -> Result<(String, String)> {
         .and_then(Value::as_str)
         .ok_or_else(|| anyhow!("Missing 'path' argument"))?;
     let (path, display) = resolve_workspace_path(ctx, raw_path, true)?;
-    let content = fs::read_to_string(&path)
-        .map_err(|e| anyhow!("Could not read {display}: {e}"))?;
+    let content =
+        fs::read_to_string(&path).map_err(|e| anyhow!("Could not read {display}: {e}"))?;
     let lines: Vec<&str> = content.lines().collect();
     let total = lines.len();
     let start = args
@@ -1045,7 +1063,8 @@ async fn tool_run_command(
         child.current_dir(&cwd);
     }
 
-    let timeout = Duration::from_secs(settings.permissions.command_timeout_secs.clamp(5, 600) as u64);
+    let timeout =
+        Duration::from_secs(settings.permissions.command_timeout_secs.clamp(5, 600) as u64);
     let output = tokio::select! {
         res = tokio::time::timeout(timeout, child.output()) => {
             res.map_err(|_| anyhow!("Command timed out after {}s", timeout.as_secs()))?
@@ -1143,7 +1162,9 @@ async fn tool_web_search(
                 if !resp.status().is_success() {
                     let status = resp.status();
                     let body = resp.text().await.unwrap_or_default();
-                    return Err(anyhow!("Parallel Search API returned HTTP {status}: {body}"));
+                    return Err(anyhow!(
+                        "Parallel Search API returned HTTP {status}: {body}"
+                    ));
                 }
                 let v: Value = resp.json().await?;
                 let items = format_parallel_results(&v);
@@ -1188,7 +1209,9 @@ async fn tool_web_search(
             if !resp.status().is_success() {
                 let status = resp.status();
                 let body = resp.text().await.unwrap_or_default();
-                return Err(anyhow!("TinyFish Search API returned HTTP {status}: {body}"));
+                return Err(anyhow!(
+                    "TinyFish Search API returned HTTP {status}: {body}"
+                ));
             }
             let v: Value = resp.json().await?;
             let items = format_tinyfish_results(&v);
@@ -1535,12 +1558,9 @@ async fn tool_fetch_url(
                         }
                     }
                 }
-            } else if let Ok(text) = call_parallel_keyless_mcp(
-                &ctx.state.http,
-                "web_fetch",
-                json!({ "urls": [url] }),
-            )
-            .await
+            } else if let Ok(text) =
+                call_parallel_keyless_mcp(&ctx.state.http, "web_fetch", json!({ "urls": [url] }))
+                    .await
             {
                 if !text.trim().is_empty() {
                     return Ok(("Parallel fetch".into(), truncate_str(&text, 10_000)));
@@ -1579,15 +1599,30 @@ async fn tool_fetch_url(
 
     let resp = ctx
         .state
-        .http
+        .browser_for(ctx.session_id)
         .get(url)
-        .timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(20))
         .send()
         .await?;
     let status = resp.status();
-    let body = resp.text().await?;
+    let body = read_response_text(resp, BROWSER_MAX_BYTES).await?;
     let text = strip_html_tags(&body);
     Ok((format!("HTTP {status}"), truncate_str(&text, 10_000)))
+}
+
+/// Upper bound for a fetched page. Prevents a hostile or broken server from
+/// exhausting memory while still leaving room for ordinary HTML documents.
+const BROWSER_MAX_BYTES: usize = 8 * 1024 * 1024;
+
+async fn read_response_text(resp: reqwest::Response, max: usize) -> Result<String> {
+    if resp.content_length().is_some_and(|len| len > max as u64) {
+        return Err(anyhow!("Response is larger than the {max} byte limit."));
+    }
+    let bytes = resp.bytes().await?;
+    if bytes.len() > max {
+        return Err(anyhow!("Response is larger than the {max} byte limit."));
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn extract_parallel_page_text(v: &Value) -> String {
@@ -1647,7 +1682,10 @@ async fn tool_browse_page(
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err(anyhow!("Only http:// and https:// URLs are supported."));
     }
-    let render_js = args.get("render_js").and_then(Value::as_bool).unwrap_or(false);
+    let render_js = args
+        .get("render_js")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
 
     require_permission(
         ctx,
@@ -1666,25 +1704,31 @@ async fn tool_browse_page(
             _ => {
                 let resp = ctx
                     .state
-                    .http
+                    .browser_for(ctx.session_id)
                     .get(url)
                     .timeout(Duration::from_secs(20))
                     .send()
                     .await?;
                 let status = resp.status();
-                (format!("HTTP {status}"), resp.text().await?)
+                (
+                    format!("HTTP {status}"),
+                    read_response_text(resp, BROWSER_MAX_BYTES).await?,
+                )
             }
         }
     } else {
         let resp = ctx
             .state
-            .http
+            .browser_for(ctx.session_id)
             .get(url)
             .timeout(Duration::from_secs(20))
             .send()
             .await?;
         let status = resp.status();
-        (format!("HTTP {status}"), resp.text().await?)
+        (
+            format!("HTTP {status}"),
+            read_response_text(resp, BROWSER_MAX_BYTES).await?,
+        )
     };
 
     let parsed = parse_html_page(url, &html);
@@ -1692,7 +1736,8 @@ async fn tool_browse_page(
 }
 
 async fn render_dom_headless(url: &str, cancel: &mut watch::Receiver<bool>) -> Result<String> {
-    let browser_bin = find_chromium_binary().ok_or_else(|| anyhow!("No Chromium/Edge/Chrome binary found"))?;
+    let browser_bin =
+        find_chromium_binary().ok_or_else(|| anyhow!("No Chromium/Edge/Chrome binary found"))?;
     let mut cmd = Command::new(&browser_bin);
     cmd.args([
         "--headless=new",
@@ -1775,12 +1820,79 @@ async fn tool_submit_form(
         .get("fields")
         .and_then(Value::as_object)
         .ok_or_else(|| anyhow!("Missing 'fields' object"))?;
+    let form_page = args
+        .get("form_page")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|page| !page.is_empty());
+    let target = reqwest::Url::parse(url)?;
+    let is_json = content_type.eq_ignore_ascii_case("json");
 
+    // Fetching the page that holds the form lets us carry its hidden fields
+    // (such as a CSRF token) and send a truthful Referer. Only the hidden inputs
+    // of the form that posts to `url` are used, the page must be on the same
+    // site as `url` so tokens never go to another site, and every merged field
+    // is shown in the permission prompt below. The cookie jar keeps any session
+    // cookies the page sets.
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    if let Some(page) = form_page {
+        let page_url = reqwest::Url::parse(page)
+            .ok()
+            .filter(|u| matches!(u.scheme(), "http" | "https"))
+            .ok_or_else(|| anyhow!("form_page must be an http:// or https:// URL."))?;
+        if page_url.origin() != target.origin() {
+            return Err(anyhow!(
+                "form_page must be on the same site as url ({}). Hidden form fields are never sent to another site.",
+                target.origin().ascii_serialization()
+            ));
+        }
+        if !is_json {
+            require_permission(
+                ctx,
+                format!("Allow fetching {page}?"),
+                None,
+                false,
+                false,
+                true,
+                cancel,
+            )
+            .await?;
+            let resp = ctx
+                .state
+                .browser_for(ctx.session_id)
+                .get(page_url)
+                .timeout(Duration::from_secs(20))
+                .send()
+                .await?;
+            let base = resp.url().clone();
+            let html = read_response_text(resp, BROWSER_MAX_BYTES).await?;
+            pairs = hidden_form_fields(&html, &base, &target);
+        }
+    }
+    for (k, v) in fields {
+        let val = match v {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+        pairs.retain(|(existing, _)| existing != k);
+        pairs.push((k.clone(), val));
+    }
+
+    // The prompt shows exactly what will be sent, hidden fields included.
+    let shown = if is_json {
+        serde_json::to_string(fields).unwrap_or_default()
+    } else {
+        let map: serde_json::Map<String, Value> = pairs
+            .iter()
+            .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+            .collect();
+        serde_json::to_string(&map).unwrap_or_default()
+    };
     let is_external_post = method != "GET";
     require_permission_ext(
         ctx,
         format!("Allow submitting {method} form to {url}?"),
-        Some(serde_json::to_string(fields).unwrap_or_default()),
+        Some(shown),
         false,
         false,
         true,
@@ -1788,17 +1900,6 @@ async fn tool_submit_form(
         cancel,
     )
     .await?;
-
-    let pairs: Vec<(String, String)> = fields
-        .iter()
-        .map(|(k, v)| {
-            let val = match v {
-                Value::String(s) => s.clone(),
-                other => other.to_string(),
-            };
-            (k.clone(), val)
-        })
-        .collect();
 
     let resp = if method == "GET" {
         let mut parsed = reqwest::Url::parse(url)?;
@@ -1808,20 +1909,32 @@ async fn tool_submit_form(
                 qp.append_pair(k, v);
             }
         }
-        ctx.state
-            .http
+        let mut req = ctx
+            .state
+            .browser_for(ctx.session_id)
             .get(parsed)
-            .timeout(Duration::from_secs(20))
-            .send()
-            .await?
+            .timeout(Duration::from_secs(20));
+        if let Some(page) = form_page {
+            req = req.header("Referer", page);
+        }
+        req.send().await?
     } else if content_type.eq_ignore_ascii_case("json") {
-        ctx.state
-            .http
+        let body = fields
+            .iter()
+            .fold(serde_json::Map::new(), |mut map, (k, v)| {
+                map.insert(k.clone(), v.clone());
+                map
+            });
+        let mut req = ctx
+            .state
+            .browser_for(ctx.session_id)
             .post(url)
-            .json(fields)
-            .timeout(Duration::from_secs(20))
-            .send()
-            .await?
+            .json(&Value::Object(body))
+            .timeout(Duration::from_secs(20));
+        if let Some(page) = form_page {
+            req = req.header("Referer", page);
+        }
+        req.send().await?
     } else {
         let mut encoded = reqwest::Url::parse("http://localhost/")?;
         {
@@ -1831,21 +1944,99 @@ async fn tool_submit_form(
             }
         }
         let form_body = encoded.query().unwrap_or("").to_string();
-        ctx.state
-            .http
+        let mut req = ctx
+            .state
+            .browser_for(ctx.session_id)
             .post(url)
             .header("Content-Type", "application/x-www-form-urlencoded")
             .body(form_body)
-            .timeout(Duration::from_secs(20))
-            .send()
-            .await?
+            .timeout(Duration::from_secs(20));
+        if let Some(page) = form_page {
+            req = req.header("Referer", page);
+        }
+        req.send().await?
     };
 
     let status = resp.status();
     let final_url = resp.url().to_string();
-    let body = resp.text().await?;
+    let body = read_response_text(resp, BROWSER_MAX_BYTES).await?;
     let summary = parse_html_page(&final_url, &body);
     Ok((format!("HTTP {status}"), summary))
+}
+
+/// Reads the hidden inputs of the form on the page whose action is `target`, so
+/// a form post can carry its CSRF token and other server-issued state. Forms
+/// posting elsewhere on the page are ignored. A form without an action posts to
+/// the page itself. Provided fields always win over these.
+fn hidden_form_fields(
+    html: &str,
+    base: &reqwest::Url,
+    target: &reqwest::Url,
+) -> Vec<(String, String)> {
+    let same_endpoint = |a: &reqwest::Url, b: &reqwest::Url| {
+        a.origin() == b.origin() && a.path().trim_end_matches('/') == b.path().trim_end_matches('/')
+    };
+    let lower = html.to_ascii_lowercase();
+    let mut cursor = 0usize;
+    while let Some(rel) = lower[cursor..].find("<form") {
+        let start = cursor + rel;
+        let Some(tag_end_rel) = lower[start..].find('>') else {
+            break;
+        };
+        let tag_end = start + tag_end_rel;
+        let form_close = lower[tag_end..]
+            .find("</form>")
+            .map(|r| tag_end + r)
+            .unwrap_or(html.len());
+        cursor = form_close.max(tag_end + 1);
+        let action = extract_attr(&html[start..=tag_end], "action")
+            .map(|a| decode_html_entities(a.trim()))
+            .filter(|a| !a.is_empty());
+        let action_url = match action {
+            Some(a) => match base.join(&a) {
+                Ok(u) => u,
+                Err(_) => continue,
+            },
+            None => base.clone(),
+        };
+        if !same_endpoint(&action_url, target) {
+            continue;
+        }
+        return hidden_inputs(&html[tag_end + 1..form_close]);
+    }
+    Vec::new()
+}
+
+fn hidden_inputs(form_body: &str) -> Vec<(String, String)> {
+    let lower = form_body.to_ascii_lowercase();
+    let mut out = Vec::new();
+    let mut cursor = 0usize;
+    while let Some(rel) = lower[cursor..].find("<input") {
+        let start = cursor + rel;
+        let Some(end_rel) = lower[start..].find('>') else {
+            break;
+        };
+        let end = start + end_rel;
+        let tag = &form_body[start..=end];
+        let kind = extract_attr(tag, "type")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        if kind == "hidden" {
+            if let Some(name) = extract_attr(tag, "name").filter(|name| !name.trim().is_empty()) {
+                let value = extract_attr(tag, "value").unwrap_or_default();
+                out.push((
+                    decode_html_entities(name.trim()),
+                    decode_html_entities(&value),
+                ));
+                if out.len() >= 64 {
+                    break;
+                }
+            }
+        }
+        cursor = end + 1;
+    }
+    out
 }
 
 async fn tool_open_url(
@@ -1872,7 +2063,10 @@ async fn tool_open_url(
     )
     .await?;
     crate::os::open_url_in_browser(url).await?;
-    Ok(("opened".into(), format!("Opened {url} in your default browser.")))
+    Ok((
+        "opened".into(),
+        format!("Opened {url} in your default browser."),
+    ))
 }
 
 /// Extracts page title, readable text, top links, and HTML `<form>` definitions
@@ -1942,8 +2136,7 @@ fn extract_attr(tag_str: &str, attr: &str) -> Option<String> {
     let mut search_from = 0;
     while let Some(pos) = lower[search_from..].find(&needle) {
         let abs = search_from + pos;
-        let prev_ok = abs == 0
-            || !tag_str.as_bytes()[abs - 1].is_ascii_alphanumeric();
+        let prev_ok = abs == 0 || !tag_str.as_bytes()[abs - 1].is_ascii_alphanumeric();
         if !prev_ok {
             search_from = abs + needle.len();
             continue;
@@ -2053,9 +2246,8 @@ fn extract_forms(html: &str, base: Option<&reqwest::Url>, limit: usize) -> Vec<S
                 };
                 let ftag = &body[fs..=fs + fe_rel];
                 if let Some(name) = extract_attr(ftag, "name") {
-                    let kind = extract_attr(ftag, "type").unwrap_or_else(|| {
-                        tag_name.trim_start_matches('<').to_string()
-                    });
+                    let kind = extract_attr(ftag, "type")
+                        .unwrap_or_else(|| tag_name.trim_start_matches('<').to_string());
                     let ph = extract_attr(ftag, "placeholder")
                         .map(|p| format!(" placeholder=\"{p}\""))
                         .unwrap_or_default();
@@ -2395,7 +2587,15 @@ fn tool_remember_fact(ctx: &ToolContext, args: &Value) -> Result<(String, String
     if text.is_empty() {
         return Err(anyhow!("Fact text cannot be empty."));
     }
-    let global = args.get("global").and_then(Value::as_bool).unwrap_or(ctx.bot_id.is_none());
+    let global = args
+        .get("global")
+        .and_then(Value::as_bool)
+        .unwrap_or(ctx.bot_id.is_none());
+    if global && !ctx.state.settings().memory.global_memory_enabled {
+        return Err(anyhow!(
+            "Global memory is switched off in Settings. Save this to the bot's own memory, or turn global memory on first."
+        ));
+    }
     let target_bot = if global { None } else { ctx.bot_id };
     let source = if global { "Chat" } else { "Conversation" }.to_string();
     let fact = ctx.state.add_fact(target_bot, text.clone(), source.clone());
@@ -2405,7 +2605,10 @@ fn tool_remember_fact(ctx: &ToolContext, args: &Value) -> Result<(String, String
         text,
         source,
     });
-    Ok((format!("id {}", fact.id), format!("Remembered: {}", fact.text)))
+    Ok((
+        format!("id {}", fact.id),
+        format!("Remembered: {}", fact.text),
+    ))
 }
 
 fn tool_search_history(ctx: &ToolContext, args: &Value) -> Result<(String, String)> {
@@ -2442,7 +2645,10 @@ fn tool_search_history(ctx: &ToolContext, args: &Value) -> Result<(String, Strin
 }
 
 fn tool_read_history(ctx: &ToolContext, args: &Value) -> Result<(String, String)> {
-    let start_index = args.get("start_index").and_then(Value::as_u64).map(|v| v as usize);
+    let start_index = args
+        .get("start_index")
+        .and_then(Value::as_u64)
+        .map(|v| v as usize);
     let limit = args
         .get("limit")
         .and_then(Value::as_u64)
@@ -2489,12 +2695,16 @@ fn format_history_entry(
             }
             Some((format!("[#{idx} | {when} | You]"), body))
         }
-        EntryKindDto::Reply { text } => {
-            Some((format!("[#{idx} | {when} | {}]", bot_label(entry.from)), text.clone()))
-        }
+        EntryKindDto::Reply { text } => Some((
+            format!("[#{idx} | {when} | {}]", bot_label(entry.from)),
+            text.clone(),
+        )),
         EntryKindDto::Change { file, reverted, .. } => {
             let status = if *reverted { "reverted" } else { "changed" };
-            Some((format!("[#{idx} | {when} | File]"), format!("{status} {file}")))
+            Some((
+                format!("[#{idx} | {when} | File]"),
+                format!("{status} {file}"),
+            ))
         }
         EntryKindDto::Routine { name } => {
             Some((format!("[#{idx} | {when} | Schedule]"), name.clone()))
@@ -2664,7 +2874,9 @@ async fn tool_spawn_subagent(
     cancel: &mut watch::Receiver<bool>,
 ) -> Result<(String, String)> {
     if !ctx.allow_subagents {
-        return Err(anyhow!("Subagents cannot recursively spawn other subagents."));
+        return Err(anyhow!(
+            "Subagents cannot recursively spawn other subagents."
+        ));
     }
     let settings = ctx.state.settings();
     if !settings.subagents.enabled {
@@ -2720,7 +2932,7 @@ async fn tool_mcp(ctx: &ToolContext, name: &str, args: Value) -> Result<(String,
         .into_iter()
         .find(|s| s.id == remote.server_id)
         .ok_or_else(|| anyhow!("MCP server `{}` not found", remote.server_id))?;
-    let out = mcp::call_server_tool(&ctx.state.http, &server, &remote.tool_name, args).await?;
+    let out = mcp::call_server_tool(&ctx.state.mcp_http, &server, &remote.tool_name, args).await?;
     Ok((format!("MCP · {}", server.name), out))
 }
 
@@ -2810,7 +3022,9 @@ mod tests {
     fn head_tail_retention_preserves_beginning_and_errors_at_end() {
         let mut big = String::from("HEADER_START\n");
         for i in 0..400 {
-            big.push_str(&format!("noise line {i}: compiling intermediate module...\n"));
+            big.push_str(&format!(
+                "noise line {i}: compiling intermediate module...\n"
+            ));
         }
         big.push_str("FINAL_ERROR: test_auth failed at line 42\n");
 
@@ -2834,10 +3048,32 @@ mod tests {
             edited: false,
         };
         let entries = vec![
-            mk(1, EntryKindDto::Said { text: "Set timeout to 45s in nginx.conf".into(), files: vec![] }),
-            mk(2, EntryKindDto::Reply { text: "Updated proxy_read_timeout to 45s.".into() }),
-            mk(3, EntryKindDto::Note { text: "Compacted summary: earlier config work".into() }),
-            mk(4, EntryKindDto::Said { text: "What did we set nginx timeout to?".into(), files: vec![] }),
+            mk(
+                1,
+                EntryKindDto::Said {
+                    text: "Set timeout to 45s in nginx.conf".into(),
+                    files: vec![],
+                },
+            ),
+            mk(
+                2,
+                EntryKindDto::Reply {
+                    text: "Updated proxy_read_timeout to 45s.".into(),
+                },
+            ),
+            mk(
+                3,
+                EntryKindDto::Note {
+                    text: "Compacted summary: earlier config work".into(),
+                },
+            ),
+            mk(
+                4,
+                EntryKindDto::Said {
+                    text: "What did we set nginx timeout to?".into(),
+                    files: vec![],
+                },
+            ),
         ];
 
         let hits = search_session_entries(&entries, &[], "nginx.conf", 10);
@@ -2883,8 +3119,14 @@ mod tests {
             guard.bootstrap.settings.permissions.web_freely = true;
             guard.bootstrap.settings.permissions.external_freely = true;
         }
-        assert_eq!(session_permissions(&state, None, true), (true, true, true, true));
-        assert_eq!(session_permissions(&state, None, false), (false, false, false, false));
+        assert_eq!(
+            session_permissions(&state, None, true),
+            (true, true, true, true)
+        );
+        assert_eq!(
+            session_permissions(&state, None, false),
+            (false, false, false, false)
+        );
     }
 
     #[test]
@@ -2917,5 +3159,49 @@ mod tests {
         let sse = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"hello\"}]}}\n\n";
         let parsed = parse_mcp_http_payload(sse).expect("sse payload");
         assert_eq!(parsed["result"]["content"][0]["text"], "hello");
+    }
+
+    #[test]
+    fn hidden_form_fields_are_merged_for_csrf_flows() {
+        let html = r#"
+            <form method="post" action="/save">
+              <input type="hidden" name="csrf_token" value="abc&amp;123" />
+              <input type="text" name="email" value="ignored@example.com" />
+              <input TYPE='HIDDEN' NAME='return_to' value='/home'>
+            </form>
+        "#;
+        let base = reqwest::Url::parse("https://example.com/profile").unwrap();
+        let target = reqwest::Url::parse("https://example.com/save").unwrap();
+        let fields = hidden_form_fields(html, &base, &target);
+        assert_eq!(fields.len(), 2);
+        assert_eq!(fields[0], ("csrf_token".into(), "abc&123".into()));
+        assert_eq!(fields[1], ("return_to".into(), "/home".into()));
+    }
+
+    #[test]
+    fn hidden_form_fields_ignore_other_forms_on_the_page() {
+        let html = r#"
+            <form method="post" action="/logout">
+              <input type="hidden" name="_method" value="delete">
+            </form>
+            <form method="post" action="https://example.com/save/">
+              <input type="hidden" name="csrf" value="t1">
+            </form>
+            <form method="post">
+              <input type="hidden" name="self" value="1">
+            </form>
+        "#;
+        let base = reqwest::Url::parse("https://example.com/profile").unwrap();
+        let save = reqwest::Url::parse("https://example.com/save").unwrap();
+        assert_eq!(
+            hidden_form_fields(html, &base, &save),
+            vec![("csrf".to_string(), "t1".to_string())]
+        );
+        assert_eq!(
+            hidden_form_fields(html, &base, &base),
+            vec![("self".to_string(), "1".to_string())]
+        );
+        let elsewhere = reqwest::Url::parse("https://example.com/other").unwrap();
+        assert!(hidden_form_fields(html, &base, &elsewhere).is_empty());
     }
 }

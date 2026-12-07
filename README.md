@@ -191,8 +191,8 @@ themselves.
 Then in **Settings → Models & generation**:
 
 - **Default model** and **Utility model** (a cheaper model for small chores:
-  chat titles, memory extraction and daily summaries). Star favourites to keep
-  them at the top of the picker.
+  chat titles and extracting durable facts when a conversation is compacted).
+  Star favourites to keep them at the top of the picker.
 - **Reasoning**: Off, Low, Medium (default) or High.
 - **Response style**: Focused, Balanced (default) or Creative.
 - **Context and output limits**: 256K and 32K tokens by default. Lower them

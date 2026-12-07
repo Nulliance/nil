@@ -5,7 +5,10 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
 
@@ -50,8 +53,10 @@ impl Default for PersistedState {
         let primary_bot = BotDto {
             id: 1,
             name: "Atlas".into(),
-            job: "General software engineering, codebase research, and workspace automation.".into(),
-            instructions: "Be concise, verify changes with real tools, and report exact file paths.".into(),
+            job: "General software engineering, codebase research, and workspace automation."
+                .into(),
+            instructions:
+                "Be concise, verify changes with real tools, and report exact file paths.".into(),
             workspace: String::new(),
             color: Some("#68acff".into()),
             session: 11,
@@ -228,7 +233,19 @@ pub struct AppState {
     pub subagents: Mutex<HashMap<String, SubagentHandle>>,
     /// Cached MCP tool schemas keyed by server ID so we don't respawn stdio servers every turn.
     pub mcp_cache: Mutex<HashMap<String, (Instant, Vec<McpRemoteTool>)>>,
+    /// Scheduled routines currently executing (or reserved to execute), so the
+    /// configured concurrency limit is a real global bound rather than a per-tick one.
+    scheduled_running: AtomicUsize,
     pub http: reqwest::Client,
+    /// Cookie-aware clients for the browser tools, one per session (so one per bot),
+    /// each with its own cookie jar. A login made by one bot is never visible to
+    /// another bot or chat. Provider and search traffic keeps using `http`, so
+    /// site cookies never leak into model or search requests.
+    browsers: Mutex<HashMap<u32, reqwest::Client>>,
+    /// MCP client that only follows same-origin redirects (plus an http -> https
+    /// upgrade on the same host), so a server cannot bounce a session header or
+    /// tool request to a different origin.
+    pub mcp_http: reqwest::Client,
     emitter: Mutex<Option<AppHandle>>,
 }
 
@@ -240,6 +257,26 @@ impl AppState {
             .connect_timeout(Duration::from_secs(15))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
+        let mcp_http = reqwest::Client::builder()
+            .user_agent("NilAgent/0.1")
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() >= 5 {
+                    return attempt.error("too many MCP redirects");
+                }
+                let allowed = attempt
+                    .previous()
+                    .first()
+                    .is_some_and(|origin| mcp_redirect_allowed(origin, attempt.url()));
+                if allowed {
+                    attempt.follow()
+                } else {
+                    attempt.stop()
+                }
+            }))
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
         Arc::new(Self {
             data: Mutex::new(state),
             runs: Mutex::new(HashMap::new()),
@@ -248,15 +285,84 @@ impl AppState {
             permissions: Mutex::new(HashMap::new()),
             subagents: Mutex::new(HashMap::new()),
             mcp_cache: Mutex::new(HashMap::new()),
+            scheduled_running: AtomicUsize::new(0),
             http,
+            browsers: Mutex::new(HashMap::new()),
+            mcp_http,
             emitter: Mutex::new(None),
         })
+    }
+
+    /// The browser client for `session_id`, created on first use. Each session has
+    /// its own cookie jar; redirects (including cross-origin ones, as in a real
+    /// browser) are followed up to 8 hops.
+    pub fn browser_for(&self, session_id: u32) -> reqwest::Client {
+        let mut browsers = self.browsers.lock().expect("browsers mutex poisoned");
+        browsers
+            .entry(session_id)
+            .or_insert_with(new_browser_client)
+            .clone()
+    }
+
+    /// Drops everything kept in memory for a session that is being deleted: its
+    /// queued background jobs, queued messages and browser cookies.
+    pub fn forget_session(&self, session_id: u32) {
+        if let Ok(mut queues) = self.bg_queues.lock() {
+            queues.remove(&session_id);
+        }
+        if let Ok(mut queues) = self.queues.lock() {
+            queues.remove(&session_id);
+        }
+        if let Ok(mut browsers) = self.browsers.lock() {
+            browsers.remove(&session_id);
+        }
     }
 
     pub fn invalidate_mcp_cache(&self) {
         if let Ok(mut guard) = self.mcp_cache.lock() {
             guard.clear();
         }
+    }
+
+    /// Reserves one global scheduled-run slot. Returns false when the configured
+    /// limit is already in use, so callers can defer the routine instead of
+    /// silently exceeding it.
+    pub fn try_acquire_scheduled(&self, max: usize) -> bool {
+        let max = max.max(1);
+        let mut current = self.scheduled_running.load(Ordering::Acquire);
+        loop {
+            if current >= max {
+                return false;
+            }
+            match self.scheduled_running.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return true,
+                Err(actual) => current = actual,
+            }
+        }
+    }
+
+    pub fn release_scheduled(&self) {
+        let _ = self
+            .scheduled_running
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                Some(n.saturating_sub(1))
+            });
+    }
+
+    /// Takes ownership of a slot reserved with `try_acquire_scheduled`. The slot is
+    /// released when the guard drops, including when a turn task panics.
+    pub fn adopt_scheduled_slot(self: &Arc<Self>) -> ScheduledSlot {
+        ScheduledSlot(self.clone())
+    }
+
+    #[allow(dead_code)]
+    pub fn scheduled_running(&self) -> usize {
+        self.scheduled_running.load(Ordering::Acquire)
     }
 
     pub fn log(&self, level: crate::protocol::LogLevel, target: &str, message: &str) {
@@ -284,9 +390,7 @@ impl AppState {
             let s = self.settings();
             if s.notifications_enabled {
                 match &event {
-                    BackendEvent::PermissionRequested { question, .. }
-                        if s.notify_permissions =>
-                    {
+                    BackendEvent::PermissionRequested { question, .. } if s.notify_permissions => {
                         crate::os::send_desktop_notification(
                             "Nil Agent · Permission needed".into(),
                             question.clone(),
@@ -365,7 +469,10 @@ impl AppState {
 
     pub fn finish_run(&self, session_id: u32, generation: u64) {
         let mut runs = self.runs.lock().expect("runs mutex poisoned");
-        if runs.get(&session_id).is_some_and(|r| r.generation == generation) {
+        if runs
+            .get(&session_id)
+            .is_some_and(|r| r.generation == generation)
+        {
             runs.remove(&session_id);
         }
     }
@@ -406,6 +513,7 @@ impl AppState {
         });
     }
 
+    #[allow(dead_code)]
     pub fn pop_next_background(&self, session_id: u32) -> Option<BackgroundJob> {
         let (popped, snapshot) = {
             let mut queues = self.bg_queues.lock().expect("bg_queues mutex poisoned");
@@ -616,7 +724,13 @@ impl AppState {
         fact
     }
 
-    pub fn push_subagent_message(&self, session_id: u32, subagent_id: &str, from_user: bool, text: String) {
+    pub fn push_subagent_message(
+        &self,
+        session_id: u32,
+        subagent_id: &str,
+        from_user: bool,
+        text: String,
+    ) {
         {
             let mut guard = self.data.lock().expect("state mutex poisoned");
             if let Some(session) = guard
@@ -725,9 +839,50 @@ pub fn insert_queued_priority(queue: &mut Vec<QueuedItem>, item: QueuedItem) {
 
 // ---------- Disk Persistence ----------
 
+/// A reserved scheduled-run slot, released on drop.
+pub struct ScheduledSlot(Arc<AppState>);
+
+impl Drop for ScheduledSlot {
+    fn drop(&mut self) {
+        self.0.release_scheduled();
+    }
+}
+
+fn new_browser_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .user_agent(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+             (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 NilAgent/0.1",
+        )
+        .cookie_store(true)
+        .redirect(reqwest::redirect::Policy::limited(8))
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(30))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+}
+
+/// MCP redirects may stay on the same origin, or upgrade http to https on the
+/// same host (default ports). Anything else is refused.
+pub(crate) fn mcp_redirect_allowed(from: &reqwest::Url, to: &reqwest::Url) -> bool {
+    if from.host_str() != to.host_str() {
+        return false;
+    }
+    if from.scheme() == to.scheme() {
+        return from.port_or_known_default() == to.port_or_known_default();
+    }
+    from.scheme() == "http"
+        && to.scheme() == "https"
+        && from.port().is_none()
+        && to.port().is_none()
+}
+
 pub fn expand_tilde(raw: &str) -> PathBuf {
     let trimmed = raw.trim();
-    if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
+    if let Some(rest) = trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix("~\\"))
+    {
         if let Some(home) = home_dir() {
             return home.join(rest);
         }
@@ -921,5 +1076,50 @@ mod tests {
         let second = state.pop_next_background(99).expect("second job");
         assert_eq!(second.id, 10);
         assert!(state.pop_next_background(99).is_none());
+    }
+
+    #[test]
+    fn scheduled_slots_are_a_global_bound() {
+        let state = AppState::load();
+        assert!(state.try_acquire_scheduled(2));
+        assert!(state.try_acquire_scheduled(2));
+        assert!(!state.try_acquire_scheduled(2));
+        assert_eq!(state.scheduled_running(), 2);
+        state.release_scheduled();
+        assert!(state.try_acquire_scheduled(2));
+        state.release_scheduled();
+        state.release_scheduled();
+        assert_eq!(state.scheduled_running(), 0);
+
+        assert!(state.try_acquire_scheduled(1));
+        let slot = state.adopt_scheduled_slot();
+        assert!(!state.try_acquire_scheduled(1));
+        drop(slot);
+        assert_eq!(state.scheduled_running(), 0);
+    }
+
+    #[test]
+    fn mcp_redirects_stay_on_the_same_origin() {
+        let u = |s: &str| reqwest::Url::parse(s).unwrap();
+        assert!(mcp_redirect_allowed(
+            &u("http://localhost:8000/mcp"),
+            &u("http://localhost:8000/mcp/")
+        ));
+        assert!(mcp_redirect_allowed(
+            &u("http://example.com/mcp"),
+            &u("https://example.com/mcp")
+        ));
+        assert!(!mcp_redirect_allowed(
+            &u("https://example.com/mcp"),
+            &u("https://evil.com/mcp")
+        ));
+        assert!(!mcp_redirect_allowed(
+            &u("http://localhost:8000/mcp"),
+            &u("http://localhost:9000/mcp")
+        ));
+        assert!(!mcp_redirect_allowed(
+            &u("https://example.com/mcp"),
+            &u("http://example.com/mcp")
+        ));
     }
 }

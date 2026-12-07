@@ -76,10 +76,7 @@ fn run_missed_catch_up(state: &Arc<AppState>, now: DateTime<Local>) {
         &format!("Catching up {} missed schedule(s)", missed.len()),
     );
 
-    for r in missed
-        .into_iter()
-        .take(settings.schedules.max_concurrent.max(1) as usize)
-    {
+    for r in missed {
         if !EnabledSkills::for_session(state, Some(r.bot)).schedules {
             continue;
         }
@@ -144,10 +141,7 @@ fn tick_schedules(state: &Arc<AppState>, now: DateTime<Local>) {
             .collect()
     };
 
-    for (routine_id, bot_id, name, about, cron) in due
-        .into_iter()
-        .take(settings.schedules.max_concurrent.max(1) as usize)
-    {
+    for (routine_id, bot_id, name, about, cron) in due {
         // Respect both global and per-bot "Schedules" skill toggle
         if !EnabledSkills::for_session(state, Some(bot_id)).schedules {
             continue;

@@ -14,8 +14,8 @@ use tokio::sync::watch;
 use crate::{
     mcp,
     protocol::{
-        AppSettings, BackendEvent, BotDto, EntryDto, EntryKindDto, StepDto, SubagentDto,
-        UsageStats,
+        AppSettings, BackendEvent, BotDto, EntryDto, EntryKindDto, ReactionDto, StepDto,
+        SubagentDto, UsageStats,
     },
     providers::{self, ChatMessage, StreamDelta},
     scheduler,
@@ -30,14 +30,44 @@ pub fn dispatch_background_job(state: Arc<AppState>, session_id: u32, job: Backg
     if state.is_session_running(session_id) {
         state.enqueue_background(session_id, job, false);
         true
-    } else {
-        start_background_job(state, session_id, job);
+    } else if start_background_job(state, session_id, job, false) {
         false
+    } else {
+        true
     }
 }
 
 /// Begins executing a concrete background job (routine or handoff) on `session_id`.
-pub fn start_background_job(state: Arc<AppState>, session_id: u32, job: BackgroundJob) {
+///
+/// Returns false when a scheduled routine was deferred because the global
+/// concurrency limit is full. Handoffs are not scheduled runs and are not capped.
+/// `from_queue` says the job was just taken from the front of its session's
+/// queue, so a deferred job goes back to the front and keeps its place; a new
+/// job joins the back, behind routines that were deferred earlier.
+fn start_background_job(
+    state: Arc<AppState>,
+    session_id: u32,
+    job: BackgroundJob,
+    from_queue: bool,
+) -> bool {
+    if matches!(job.kind, BackgroundJobKind::Routine { .. }) {
+        let max = state.settings().schedules.max_concurrent.max(1) as usize;
+        if !state.try_acquire_scheduled(max) {
+            // No routine state is touched until the job actually starts.
+            if !from_queue {
+                state.log(
+                    crate::protocol::LogLevel::Info,
+                    "scheduler",
+                    &format!(
+                        "'{}' is waiting: {max} scheduled run(s) already in progress",
+                        job.label
+                    ),
+                );
+            }
+            state.enqueue_background(session_id, job, from_queue);
+            return false;
+        }
+    }
     match job.kind.clone() {
         BackgroundJobKind::Routine {
             routine_id,
@@ -161,7 +191,61 @@ pub fn start_background_job(state: Arc<AppState>, session_id: u32, job: Backgrou
                 to_bot: target_bot,
                 message,
             });
-            spawn_session_turn(state, session_id, vec![Some(target_bot)], None, Some(job), 0);
+            spawn_session_turn(
+                state,
+                session_id,
+                vec![Some(target_bot)],
+                None,
+                Some(job),
+                0,
+            );
+        }
+    }
+    true
+}
+
+/// Starts any deferred background jobs whose sessions are now idle, while
+/// respecting the global scheduled-run limit. Called after every turn ends, so
+/// queued work cannot stall indefinitely. `skip` leaves one session alone, used
+/// when the user just stopped that session's run. Once the schedule slots are
+/// full, sessions whose next job is a routine are passed over, so handoffs in
+/// other sessions still start.
+pub fn pump_background_queues(state: &Arc<AppState>, skip: Option<u32>) {
+    let mut slots_full = false;
+    loop {
+        let next = {
+            let mut queues = state.bg_queues.lock().expect("bg_queues mutex poisoned");
+            let session = queues
+                .iter()
+                .find(|(session_id, list)| {
+                    Some(**session_id) != skip
+                        && list.first().is_some_and(|job| {
+                            !(slots_full && matches!(job.kind, BackgroundJobKind::Routine { .. }))
+                        })
+                        && !state.is_session_running(**session_id)
+                })
+                .map(|(session_id, _)| *session_id);
+            session.and_then(|session_id| {
+                let list = queues.get_mut(&session_id)?;
+                if list.is_empty() {
+                    return None;
+                }
+                let job = list.remove(0);
+                let snapshot = list.iter().map(BackgroundJob::to_dto).collect::<Vec<_>>();
+                Some((session_id, job, snapshot))
+            })
+        };
+        let Some((session_id, job, snapshot)) = next else {
+            break;
+        };
+        state.emit(BackendEvent::BackgroundQueueUpdated {
+            session_id,
+            tasks: snapshot,
+        });
+        if !start_background_job(state.clone(), session_id, job, true) {
+            // The routine went back to the front of its queue; keep looking for
+            // jobs that do not need a slot.
+            slots_full = true;
         }
     }
 }
@@ -180,6 +264,12 @@ pub fn spawn_session_turn(
     coalesce_ms: u64,
 ) {
     let is_direct = active_bg.is_none();
+    // A routine reaches here only after `start_background_job` reserved a slot.
+    // The guard hands it back when the task ends, even if the task panics.
+    let slot = active_bg
+        .as_ref()
+        .is_some_and(|job| matches!(job.kind, BackgroundJobKind::Routine { .. }))
+        .then(|| state.adopt_scheduled_slot());
     let (generation, mut cancel, displaced) = state.start_run(session_id, active_bg);
     if is_direct {
         if let Some(bg_job) = displaced {
@@ -193,6 +283,7 @@ pub fn spawn_session_turn(
     }
 
     tauri::async_runtime::spawn(async move {
+        let slot = slot;
         // Coalesce rapid consecutive direct bot messages before starting the LLM call
         if coalesce_ms > 0 {
             tokio::select! {
@@ -293,14 +384,13 @@ pub fn spawn_session_turn(
 
         let cancelled = *cancel.borrow();
         state.finish_run(session_id, generation);
+        drop(slot);
 
-        // Once a bot/group finishes answering you, automatically resume any paused or
-        // queued background task (schedule or teammate handoff) waiting behind you!
-        if !cancelled {
-            if let Some(next_bg) = state.pop_next_background(session_id) {
-                start_background_job(state.clone(), session_id, next_bg);
-            }
-        }
+        // Resume queued background work across every session once this turn is
+        // done. `pump_background_queues` enforces the scheduled-run limit. A run
+        // that was cancelled (Stop, halt, delete, or displaced by the user) does
+        // not restart this session's queue: that waits for its next finished turn.
+        pump_background_queues(&state, cancelled.then_some(session_id));
     });
 }
 
@@ -377,9 +467,16 @@ async fn run_single_turn(
             &guard.bootstrap.facts,
             &guard.bootstrap.log,
         );
-        let needs_title = !is_persistent
-            && (session.title == "New chat" || session.title.trim().is_empty());
-        (settings, workspace_str, model_id, msgs, needs_title, is_persistent)
+        let needs_title =
+            !is_persistent && (session.title == "New chat" || session.title.trim().is_empty());
+        (
+            settings,
+            workspace_str,
+            model_id,
+            msgs,
+            needs_title,
+            is_persistent,
+        )
     };
 
     // Auto-title new chats cleanly from the first user prompt (instant heuristic, plus
@@ -706,6 +803,7 @@ async fn run_single_turn(
     }
 
     // Mark prior user messages as read and persist the final reply
+    let mut reaction_target = None;
     {
         let mut guard = state.data.lock().expect("state mutex poisoned");
         if let Some(session) = guard
@@ -714,6 +812,25 @@ async fn run_single_turn(
             .iter_mut()
             .find(|s| s.id == session_id)
         {
+            // A bot may acknowledge the message it is answering with an emoji
+            // reaction. Only when that message is the user's own: if the newest
+            // message is a scheduled-run or handoff prompt, nothing is reacted to,
+            // rather than reaching back to an older user message.
+            reaction_target = session
+                .entries
+                .iter()
+                .rev()
+                .find(|e| matches!(e.body, EntryKindDto::Said { .. }))
+                .and_then(|e| match &e.body {
+                    EntryKindDto::Said { text, .. }
+                        if e.from.is_none()
+                            && !text.trim().is_empty()
+                            && !text.trim_start().starts_with('[') =>
+                    {
+                        Some((e.id, text.clone()))
+                    }
+                    _ => None,
+                });
             for e in &mut session.entries {
                 if matches!(e.body, EntryKindDto::Said { .. }) && !e.read {
                     e.read = true;
@@ -737,7 +854,43 @@ async fn run_single_turn(
     }
     state.save();
 
-    if bot_id.is_some() {
+    if let Some(bot) = bot_id {
+        if let Some((entry_id, user_text)) = reaction_target {
+            if let Some(emoji) = bot_reaction_for(&user_text, &final_reply_text) {
+                let added = {
+                    let mut guard = state.data.lock().expect("state mutex poisoned");
+                    guard
+                        .bootstrap
+                        .sessions
+                        .iter_mut()
+                        .find(|s| s.id == session_id)
+                        .and_then(|s| s.entries.iter_mut().find(|e| e.id == entry_id))
+                        .is_some_and(|entry| {
+                            if entry.reactions.iter().any(|r| r.by == Some(bot)) {
+                                false
+                            } else {
+                                entry.reactions.push(ReactionDto {
+                                    emoji: emoji.to_string(),
+                                    by: Some(bot),
+                                });
+                                true
+                            }
+                        })
+                };
+                if added {
+                    state.save();
+                    state.emit(BackendEvent::MessageUpdated {
+                        session_id,
+                        entry_id,
+                        read: None,
+                        add_reaction: Some(ReactionDto {
+                            emoji: emoji.to_string(),
+                            by: Some(bot),
+                        }),
+                    });
+                }
+            }
+        }
         let preview = tools::truncate_str(&final_reply_text.replace('\n', " "), 80);
         state.record_work_log(bot_id, preview);
     }
@@ -750,6 +903,81 @@ async fn run_single_turn(
         usage: Some(final_usage),
     });
     Ok(())
+}
+
+/// A small, deterministic reaction policy for persistent bots. It is intentionally
+/// conservative: bots acknowledge gratitude, apologies/limitations and completed
+/// work, and never react to scheduled/handoff prompts or their own replies.
+/// Phrases are matched as whole words and skipped when negated ("no thanks",
+/// "not fixed", "isn't finished").
+fn bot_reaction_for(user_text: &str, reply: &str) -> Option<&'static str> {
+    let user = user_text.to_lowercase();
+    let reply = reply.to_lowercase();
+    const GRATITUDE: [&str; 9] = [
+        "thank",
+        "thanks",
+        "thx",
+        "appreciate",
+        "cheers",
+        "nice work",
+        "well done",
+        "great job",
+        "love it",
+    ];
+    const APOLOGY: [&str; 5] = [
+        "i'm sorry",
+        "i am sorry",
+        "i can't",
+        "i cannot",
+        "unable to",
+    ];
+    const DONE: [&str; 5] = ["all done", "completed", "finished", "fixed", "all set"];
+    const QUESTION: [&str; 3] = ["would you like", "should i", "shall i"];
+
+    let any = |text: &str, needles: &[&str]| needles.iter().any(|n| mentions(text, n));
+    if any(&user, &GRATITUDE) {
+        return Some("❤️");
+    }
+    if APOLOGY.iter().any(|n| contains_phrase(&reply, n)) {
+        return Some("🙏");
+    }
+    if any(&reply, &DONE) {
+        return Some("👍");
+    }
+    if any(&reply, &QUESTION) {
+        return Some("🤔");
+    }
+    None
+}
+
+/// True when `needle` occurs in `text` as a whole phrase (a prefix is enough at
+/// the end, so "thank" matches "thanks") and is not directly negated.
+fn mentions(text: &str, needle: &str) -> bool {
+    const NEGATIONS: [&str; 7] = ["no", "not", "never", "isn't", "wasn't", "aren't", "hasn't"];
+    phrase_positions(text, needle).any(|at| {
+        let before = text[..at].trim_end();
+        let prev = before
+            .rsplit(|c: char| c.is_whitespace())
+            .next()
+            .unwrap_or("")
+            .trim_matches(|c: char| !c.is_alphanumeric() && c != '\'');
+        !NEGATIONS.contains(&prev) && !prev.ends_with("n't")
+    })
+}
+
+fn contains_phrase(text: &str, needle: &str) -> bool {
+    phrase_positions(text, needle).next().is_some()
+}
+
+/// Start offsets where `needle` begins at a word boundary.
+fn phrase_positions<'a>(text: &'a str, needle: &'a str) -> impl Iterator<Item = usize> + 'a {
+    text.match_indices(needle).filter_map(move |(at, _)| {
+        let starts_word = text[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric());
+        starts_word.then_some(at)
+    })
 }
 
 // ---------- Subagent Runner ----------
@@ -903,7 +1131,8 @@ pub async fn run_subagent(
                 step: Some(step),
             });
 
-            let out = tools::execute_tool(&tool_ctx, &tc.name, &tc.arguments, &mut sub_cancel).await;
+            let out =
+                tools::execute_tool(&tool_ctx, &tc.name, &tc.arguments, &mut sub_cancel).await;
             let done_step = StepDto {
                 title: tc.name.clone(),
                 detail: "done".into(),
@@ -1101,7 +1330,17 @@ pub async fn compact_session(state: Arc<AppState>, session_id: u32) -> Result<()
     };
 
     let (summary_text, extracted_facts) = if should_extract_memories {
-        split_summary_and_memories(&raw_summary)
+        let (summary, model_facts) = split_summary_and_memories(&raw_summary);
+        // The utility model is the documented home for small memory chores. If it
+        // is configured, use it to turn the checkpoint into durable facts; if the
+        // call fails, keep the facts the main model already marked.
+        let utility_facts = extract_memory_facts_with_utility(&state, &settings, &summary).await;
+        let facts = if utility_facts.is_empty() {
+            model_facts
+        } else {
+            utility_facts
+        };
+        (summary, facts)
     } else {
         (raw_summary, Vec::new())
     };
@@ -1232,6 +1471,72 @@ fn split_summary_and_memories(raw: &str) -> (String, Vec<String>) {
     (summary_lines.join("\n").trim().to_string(), facts)
 }
 
+/// Asks the configured utility model for up to three durable facts from a
+/// checkpoint. Returns an empty list on any failure so callers can fall back to
+/// the main model's `MEMORY:` lines.
+async fn extract_memory_facts_with_utility(
+    state: &Arc<AppState>,
+    settings: &AppSettings,
+    summary: &str,
+) -> Vec<String> {
+    let model = settings.utility_model.trim();
+    if model.is_empty() || summary.trim().is_empty() {
+        return Vec::new();
+    }
+    let messages = vec![
+        ChatMessage::System(
+            "Extract up to 3 durable user preferences or project facts worth keeping across \
+             conversations. Return one plain fact per line with no bullets, numbering, \
+             quotes or commentary. If nothing is worth keeping, return nothing."
+                .into(),
+        ),
+        ChatMessage::User(tools::truncate_str(summary, 12_000)),
+    ];
+    let (_tx, mut rx) = watch::channel(false);
+    match providers::complete_streaming(
+        &state.http,
+        settings,
+        model,
+        &messages,
+        &[],
+        None,
+        &mut rx,
+        |_| {},
+    )
+    .await
+    {
+        Ok(response) => parse_utility_facts(&response.text),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn parse_utility_facts(raw: &str) -> Vec<String> {
+    let mut facts = Vec::new();
+    for line in raw.lines() {
+        let clean = line
+            .trim()
+            .trim_start_matches(|c: char| matches!(c, '-' | '*' | '•' | ' '))
+            .trim_start_matches(|c: char| c.is_ascii_digit() || c == '.' || c == ')')
+            .trim()
+            .trim_matches(|c: char| c == '"' || c == '\'')
+            .trim();
+        if clean.len() < 5 || clean.len() > 240 {
+            continue;
+        }
+        if facts
+            .iter()
+            .any(|existing: &String| existing.eq_ignore_ascii_case(clean))
+        {
+            continue;
+        }
+        facts.push(clean.to_string());
+        if facts.len() == 3 {
+            break;
+        }
+    }
+    facts
+}
+
 fn assemble_turn_messages(
     settings: &AppSettings,
     bot: Option<&BotDto>,
@@ -1338,9 +1643,8 @@ pub fn prune_stale_tool_outputs(messages: &mut [ChatMessage]) -> usize {
     let mut reclaimed = 0usize;
     for (idx, len) in candidates {
         if let Some(ChatMessage::Tool { name, content, .. }) = messages.get_mut(idx) {
-            let placeholder = format!(
-                "[Pruned older tool output from {name} ({len} bytes) — re-run if needed]"
-            );
+            let placeholder =
+                format!("[Pruned older tool output from {name} ({len} bytes) — re-run if needed]");
             reclaimed += len.saturating_sub(placeholder.len());
             *content = placeholder;
         }
@@ -1525,7 +1829,8 @@ mod tests {
         // Full scrollback is preserved (4 original + 1 checkpoint = 5)
         assert_eq!(entries.len(), 5);
         let settings = AppSettings::default();
-        let active = assemble_turn_messages(&settings, None, &[], false, "/repo", &entries, &[], &[]);
+        let active =
+            assemble_turn_messages(&settings, None, &[], false, "/repo", &entries, &[], &[]);
         // Active LLM context starts at the checkpoint and does NOT include old messages 1 & 2
         let joined: String = active
             .iter()
@@ -1625,11 +1930,59 @@ mod tests {
             &[],
             &[],
         );
-        assert!(msgs
-            .iter()
-            .any(|m| matches!(m, ChatMessage::User(s) if s == "[Atlas]: Atlas here: tests look clean.")));
+        assert!(msgs.iter().any(
+            |m| matches!(m, ChatMessage::User(s) if s == "[Atlas]: Atlas here: tests look clean.")
+        ));
         assert!(msgs
             .iter()
             .any(|m| matches!(m, ChatMessage::Assistant { text, .. } if text == "Forge here: build script needs work.")));
+    }
+
+    #[test]
+    fn bot_reactions_acknowledge_gratitude_and_completion() {
+        assert_eq!(
+            bot_reaction_for("Thanks, that worked!", "Done."),
+            Some("❤️")
+        );
+        assert_eq!(
+            bot_reaction_for(
+                "Please fix the build.",
+                "The build is fixed and all tests pass."
+            ),
+            Some("👍")
+        );
+        assert_eq!(
+            bot_reaction_for(
+                "Can you reach the server?",
+                "I am sorry, I cannot reach it."
+            ),
+            Some("🙏")
+        );
+        assert_eq!(
+            bot_reaction_for("Deploy it.", "Would you like me to deploy now?"),
+            Some("🤔")
+        );
+        assert_eq!(bot_reaction_for("List the files.", "src/README.md"), None);
+        // Negations and partial words do not count.
+        assert_eq!(bot_reaction_for("No thanks, leave it.", "Okay."), None);
+        assert_eq!(
+            bot_reaction_for("Fix the build.", "The build is not fixed yet."),
+            None
+        );
+        assert_eq!(bot_reaction_for("Check it.", "It isn't finished."), None);
+        assert_eq!(
+            bot_reaction_for("Check it.", "Unfinished work remains."),
+            None
+        );
+    }
+
+    #[test]
+    fn utility_fact_parser_strips_bullets_and_caps_at_three() {
+        let raw = "1. Prefers British spelling.\n- Uses Rust 2021.\n* Runs tests before finishing.\n4. Extra fact must be dropped.";
+        let facts = parse_utility_facts(raw);
+        assert_eq!(facts.len(), 3);
+        assert_eq!(facts[0], "Prefers British spelling.");
+        assert_eq!(facts[1], "Uses Rust 2021.");
+        assert_eq!(facts[2], "Runs tests before finishing.");
     }
 }

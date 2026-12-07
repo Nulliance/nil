@@ -73,7 +73,7 @@ pub async fn test_mcp_server(
     server: McpServerConfig,
 ) -> Result<ConnectionCheck, String> {
     state.invalidate_mcp_cache();
-    Ok(mcp::test_mcp_server(&state.http, &server).await)
+    Ok(mcp::test_mcp_server(&state.mcp_http, &server).await)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -242,6 +242,7 @@ pub fn set_chat_category(
 #[tauri::command(rename_all = "snake_case")]
 pub fn delete_chat(state: State<'_, Shared>, id: u32) -> Result<(), String> {
     state.cancel_run(id);
+    state.forget_session(id);
     {
         let mut guard = state.data.lock().expect("state mutex poisoned");
         guard
@@ -272,6 +273,7 @@ pub fn clear_chats(state: State<'_, Shared>) -> Result<(), String> {
     };
     for id in chat_ids {
         state.cancel_run(id);
+        state.forget_session(id);
     }
     state.save();
     Ok(())
@@ -834,6 +836,7 @@ pub fn delete_bot(state: State<'_, Shared>, id: u32) -> Result<(), String> {
     };
     if let Some(sid) = session_id {
         state.cancel_run(sid);
+        state.forget_session(sid);
     }
     state.save();
     Ok(())
@@ -906,6 +909,7 @@ pub fn update_group(
 #[tauri::command(rename_all = "snake_case")]
 pub fn delete_group(state: State<'_, Shared>, id: u32) -> Result<(), String> {
     state.cancel_run(id);
+    state.forget_session(id);
     {
         let mut guard = state.data.lock().expect("state mutex poisoned");
         guard.bootstrap.sessions.retain(|s| s.id != id);

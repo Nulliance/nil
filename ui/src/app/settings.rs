@@ -723,7 +723,7 @@ fn ModelsSection(store: Store) -> impl IntoView {
 
             <Panel
                 title="Utility model"
-                subtitle="Used for chat titles, memory extraction and daily summaries"
+                subtitle="Used for chat titles and extracting durable facts at compaction"
             >
                 <div class="form">
                     <TextField
@@ -1961,7 +1961,7 @@ fn AutomationSection(store: Store, frame: Frame) -> impl IntoView {
                         blocked=global_blocked
                     />
                     <Setting label="Remember from bot conversations" on=auto_remember_bots />
-                    <Setting label="Write daily work log summaries" on=auto_work_log />
+                    <Setting label="Write a daily work log" on=auto_work_log />
                     <TextField
                         label="Maximum remembered items"
                         value=max_facts
