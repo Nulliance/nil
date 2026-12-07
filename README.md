@@ -18,8 +18,8 @@ choose.
   on schedules, even when you are not looking.
 - **Groups**: put several bots in one conversation. They see each other's
   replies and can hand work to one another.
-- **Any model**: Anthropic, OpenAI, Google Gemini, any OpenAI-compatible
-  endpoint, or a local server such as Ollama, LM Studio, vLLM or llama.cpp.
+- **Any model**: Anthropic, OpenAI, Google Gemini, an OpenCode Go plan, any
+  OpenAI-compatible endpoint, or a local server such as Ollama, LM Studio, vLLM or llama.cpp.
   Local models are discovered automatically.
 - **Native and small**: one Rust application (a Leptos interface compiled to
   WebAssembly inside a Tauri 2 shell). No Electron, no account, no database, no
@@ -180,6 +180,7 @@ Open **Settings → Providers & API keys**.
 | **Anthropic** | An API key from the Anthropic console. |
 | **OpenAI** | An API key from the OpenAI platform. |
 | **Google** | A Gemini API key from Google AI Studio. |
+| **OpenCode Go** | An OpenCode API key covered by your Go plan (your personal key or a service account key). The base URL is `https://opencode.ai/inference/go`. **Test connection** checks the key and loads Go's chat models into the picker; they also load at startup once a key is saved. Go replies count toward your plan's 5-hour, weekly and monthly limits, and output is capped at 64K tokens per reply so every Go model accepts it. |
 | **Custom endpoint** | Any OpenAI-compatible base URL and key (OpenRouter, a company gateway, and so on). Switched off until you fill it in. |
 | **Local server** | Nothing, if it is on the default port. Ollama is expected at `http://localhost:11434`. Choose **OpenAI-compatible** to use LM Studio, vLLM or llama.cpp instead. |
 
@@ -201,7 +202,9 @@ Then in **Settings → Models & generation**:
 
 Models are routed to the provider that matches their name. For example, a
 `claude-…` model goes to Anthropic, a `gpt-…` model to OpenAI, and open-weight
-names such as `gpt-oss-…` to your local server.
+names such as `gpt-oss-…` to your local server. Models listed under OpenCode Go
+carry an `opencode-go/` prefix (for example `opencode-go/kimi-k3`) and always go
+to Go, even when Anthropic or OpenAI sell a model of the same name.
 
 ## Permissions and safety
 
@@ -496,7 +499,7 @@ Copy the folder to back up or move your installation. Quit the app first.
 |---|---|
 | Interface | [Leptos](https://leptos.dev/) 0.8 (client-side rendering), compiled to WebAssembly and built by [Trunk](https://trunkrs.dev/). Component kit, motion and markdown renderer are in-repo. |
 | Desktop shell | [Tauri](https://tauri.app/) 2, with a single `main` window, a system tray and an embedded copy of the built interface. |
-| Backend | Async Rust on Tokio, with `reqwest` for HTTP. Streaming clients for Anthropic, OpenAI, Google Gemini and OpenAI-compatible or Ollama endpoints. |
+| Backend | Async Rust on Tokio, with `reqwest` for HTTP. Streaming clients for Anthropic, OpenAI, Google Gemini and OpenAI-compatible (including OpenCode Go) or Ollama endpoints. |
 | Agent loop | Tool-calling loop with a step budget, context pruning that protects recent tool output, checkpoint-based compaction, and provider prompt caching (cache breakpoints for Anthropic, cache keys for OpenAI-compatible APIs). |
 | Tools | In-process workspace, shell, web and browser tools, plus an MCP client for stdio and HTTP/SSE servers. |
 | Scheduler | Dependency-free five-field cron parser, checked every 30 seconds, with quiet hours, a background queue and missed-run catch-up. |

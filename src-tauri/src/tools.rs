@@ -398,6 +398,7 @@ pub async fn execute_tool(
         fault: false,
         input: pretty_input.clone(),
         output: String::new(),
+        tool: name.to_string(),
     });
 
     let outcome: Result<(String, String)> = match name {
@@ -440,6 +441,7 @@ pub async fn execute_tool(
                 fault: false,
                 input: pretty_input,
                 output: ui_preview,
+                tool: name.to_string(),
             });
             model_output
         }
@@ -455,6 +457,7 @@ pub async fn execute_tool(
                 fault: true,
                 input: pretty_input,
                 output: msg.clone(),
+                tool: name.to_string(),
             });
             format!("Error: {msg}")
         }

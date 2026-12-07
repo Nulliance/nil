@@ -125,9 +125,7 @@ pub fn Chats(store: Store, frame: Frame) -> impl IntoView {
                     <Composer
                         working=false
                         model=store.model_choice(None)
-                        detail=Signal::derive(move || {
-                            format!("{} · {}", store.permissions_of(None), active_workspace.get())
-                        })
+                        detail=active_workspace
                         send_on_enter=store.send_on_enter()
                         on_send=start
                         on_stop=Callback::new(|()| {})

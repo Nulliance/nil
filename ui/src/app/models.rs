@@ -2,7 +2,7 @@
 //! local models or user-added custom models from Settings.
 
 use crate::{
-    backend::{CustomModelConfig, MakerBrand},
+    backend::{CustomModelConfig, MakerBrand, NamedModel, OPENCODE_GO_ID},
     components::{Brand, Model, Provider},
 };
 
@@ -15,6 +15,7 @@ pub const GEMINI: Brand = brand("gemini-color", false);
 pub const GPT: Brand = brand("openai", true);
 pub const META: Brand = brand("meta-color", false);
 pub const QWEN_MARK: Brand = brand("qwen-color", false);
+pub const OPENCODE: Brand = brand("opencode", true);
 
 pub const QWEN: &str = "qwen4-35b";
 pub const SONNET: &str = "claude-sonnet-5-5";
@@ -25,6 +26,11 @@ pub const LOCAL_PROVIDER: &str = "This machine";
 pub const ANTHROPIC_PROVIDER: &str = "Anthropic";
 pub const OPENAI_PROVIDER: &str = "OpenAI";
 pub const GOOGLE_PROVIDER: &str = "Google";
+pub const OPENCODE_GO_PROVIDER: &str = "OpenCode Go";
+
+/// Picker IDs for Go models carry this prefix so they never collide with the same model
+/// sold directly (Go also serves `claude-haiku-5-5`, `gpt-6-luna`…). The backend strips it.
+pub const OPENCODE_GO_PREFIX: &str = "opencode-go/";
 
 fn provider(name: &str, brand: Option<Brand>) -> Provider {
     Provider {
@@ -39,6 +45,7 @@ fn provider_by_name(name: &str) -> Provider {
         ANTHROPIC_PROVIDER => provider(ANTHROPIC_PROVIDER, Some(CLAUDE)),
         OPENAI_PROVIDER => provider(OPENAI_PROVIDER, Some(GPT)),
         GOOGLE_PROVIDER => provider(GOOGLE_PROVIDER, Some(GEMINI)),
+        OPENCODE_GO_PROVIDER => provider(OPENCODE_GO_PROVIDER, Some(OPENCODE)),
         other => provider(other, None),
     }
 }
@@ -63,8 +70,13 @@ fn builtin(id: &str, name: &str, maker: Brand, prov: &str) -> Model {
     }
 }
 
-/// The current line of each maker, plus any discovered local models and custom models.
-pub fn catalog(discovered_local: &[String], custom: &[CustomModelConfig]) -> Vec<Model> {
+/// The current line of each maker, plus any discovered local models, the models listed by
+/// OpenCode Go, and custom models.
+pub fn catalog(
+    discovered_local: &[String],
+    go_models: &[NamedModel],
+    custom: &[CustomModelConfig],
+) -> Vec<Model> {
     let mut all = vec![
         builtin(QWEN, "Qwen4 35B", QWEN_MARK, LOCAL_PROVIDER),
         builtin("muse-glimmer-30b", "Muse Glimmer 30B", META, LOCAL_PROVIDER),
@@ -101,6 +113,19 @@ pub fn catalog(discovered_local: &[String], custom: &[CustomModelConfig]) -> Vec
                     provider: provider_by_name(LOCAL_PROVIDER),
                 },
             );
+        }
+    }
+
+    for go in go_models {
+        let id = format!("{OPENCODE_GO_PREFIX}{}", go.id);
+        if !all.iter().any(|m| m.id == id) {
+            all.push(Model {
+                id,
+                name: go.name.clone(),
+                // A maker with a logo keeps it; the rest (Kimi, GLM, DeepSeek…) show Go's.
+                maker: infer_brand(&go.id).or(Some(OPENCODE)),
+                provider: provider_by_name(OPENCODE_GO_PROVIDER),
+            });
         }
     }
 
@@ -163,14 +188,19 @@ pub fn is_local_in(models: &[Model], id: &str) -> bool {
         .is_some_and(|model| model.provider.name == LOCAL_PROVIDER)
 }
 
-/// Returns the provider ID ("anthropic", "openai", "google", "custom") for a cloud model, or None if local.
+/// Returns the provider ID ("anthropic", "openai", "google", "opencode-go", "custom") for a cloud model, or None if local.
 pub fn provider_id_for(models: &[Model], id: &str) -> Option<&'static str> {
+    // Go models are known by their prefix even before Go's model list has loaded.
+    if id.starts_with(OPENCODE_GO_PREFIX) {
+        return Some(OPENCODE_GO_ID);
+    }
     let model = models.iter().find(|m| m.id == id)?;
     match model.provider.name.as_str() {
         LOCAL_PROVIDER => None,
         ANTHROPIC_PROVIDER => Some("anthropic"),
         OPENAI_PROVIDER => Some("openai"),
         GOOGLE_PROVIDER => Some("google"),
+        OPENCODE_GO_PROVIDER => Some(OPENCODE_GO_ID),
         _ => Some("custom"),
     }
 }

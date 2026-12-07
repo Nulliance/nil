@@ -46,6 +46,7 @@ pub async fn test_mcp_server(http: &reqwest::Client, server: &McpServerConfig) -
                 message: format!("Connected · {} tools available", names.len()),
                 models: names,
                 latency_ms,
+                named_models: Vec::new(),
             }
         }
         Err(err) => ConnectionCheck {
@@ -53,6 +54,7 @@ pub async fn test_mcp_server(http: &reqwest::Client, server: &McpServerConfig) -
             message: err.to_string(),
             models: Vec::new(),
             latency_ms: None,
+            named_models: Vec::new(),
         },
     }
 }

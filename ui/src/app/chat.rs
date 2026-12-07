@@ -1,7 +1,7 @@
 //! One open chat: the conversation on one side, the work itself on the other.
 //! A request is answered beside the work it is about, and nowhere else.
 
-use leptos::{html, prelude::*};
+use leptos::{html, prelude::*, wasm_bindgen::JsCast};
 
 use super::{
     cards::{state_word, Header, ProviderNotice},
@@ -14,11 +14,14 @@ use super::{
 use crate::{
     backend::BusySendMode,
     components::{
-        choices, Button, Change, Chip, Composer, Glyph, Note, Panel, Plan, Quote, Reply, Said,
-        Size, SlashCommand, State, Status, Steps, StreamingReply, Submission, TextField, Thinking,
-        Tone,
+        choices, Button, Change, Chip, Composer, Glyph, Menu, Note, Panel, Plan, Quote, Reply,
+        Said, Size, SlashCommand, State, Status, Steps, StreamingReply, Submission, TextField,
+        Thinking, Tone,
     },
 };
+
+/// The space between the Details button and the plate that hangs under it.
+const DETAILS_GAP: i32 = 8;
 
 /// Which side shows where there is only room for one.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -99,27 +102,52 @@ pub fn ChatView(store: Store, frame: Frame, id: u32) -> impl IntoView {
     let state_label = Signal::derive(move || state_word(state.get()).to_string());
     let has_work = Memo::new(move |_| store.read(id, |s| s.has_work()));
 
-    // Chat management bar (rename, workspace, export, delete)
-    let managing = RwSignal::new(false);
-    let title_draft = RwSignal::new(untrack(|| store.read(id, |s| s.title.clone())));
-    let ws_draft = RwSignal::new(untrack(|| store.read(id, |s| s.workspace.clone())));
+    // Chat details (rename, workspace, context, export, delete), in a plate
+    // that hangs under the Details button
+    let details_at = RwSignal::new(None::<(i32, i32)>);
+    let details_button = NodeRef::<html::Span>::new();
+    let title_draft = RwSignal::new(String::new());
+    let ws_draft = RwSignal::new(String::new());
     let copied = RwSignal::new(false);
     let sure_delete = RwSignal::new(false);
 
-    let toggle_manage = Callback::new(move |()| {
-        let opening = !managing.get_untracked();
-        if opening {
-            title_draft.set(store.read(id, |s| s.title.clone()));
-            ws_draft.set(store.read(id, |s| s.workspace.clone()));
-            copied.set(false);
-            sure_delete.set(false);
+    let open_details = Callback::new(move |()| {
+        let Some(el) = details_button.get_untracked() else {
+            return;
+        };
+        let place = el.get_bounding_client_rect();
+        title_draft.set(store.read(id, |s| s.title.clone()));
+        ws_draft.set(store.read(id, |s| s.workspace.clone()));
+        copied.set(false);
+        sure_delete.set(false);
+        details_at.set(Some((
+            place.right() as i32,
+            place.bottom() as i32 + DETAILS_GAP,
+        )));
+    });
+    let close_details = Callback::new(move |()| {
+        details_at.set(None);
+        let button = details_button
+            .get_untracked()
+            .and_then(|el| el.query_selector("button").ok().flatten())
+            .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok());
+        if let Some(button) = button {
+            let _ = button.focus();
         }
-        managing.set(opening);
+    });
+    // Whether Save would change anything
+    let edited = Memo::new(move |_| {
+        let (title, ws) = store.read(id, |s| (s.title.clone(), s.workspace.clone()));
+        let draft = title_draft.get();
+        !draft.trim().is_empty() && (draft.trim() != title || ws_draft.get().trim() != ws)
     });
     let save_meta = Callback::new(move |()| {
-        store.rename_chat(id, title_draft.get_untracked());
-        store.set_chat_workspace(id, ws_draft.get_untracked());
-        managing.set(false);
+        if !edited.get_untracked() {
+            return;
+        }
+        store.rename_chat(id, title_draft.get_untracked().trim().to_string());
+        store.set_chat_workspace(id, ws_draft.get_untracked().trim().to_string());
+        close_details.run(());
     });
     let browse_ws = Callback::new(move |()| {
         store.pick_folder_into(Callback::new(move |path| ws_draft.set(path)));
@@ -131,7 +159,7 @@ pub fn ChatView(store: Store, frame: Frame, id: u32) -> impl IntoView {
     });
     let compact_now = Callback::new(move |()| {
         store.compact_session(id);
-        managing.set(false);
+        close_details.run(());
     });
     let delete_chat = Callback::new(move |()| {
         frame.go(View::Chats);
@@ -305,113 +333,118 @@ pub fn ChatView(store: Store, frame: Frame, id: u32) -> impl IntoView {
 
     view! {
         <Header title=title subtitle=subtitle>
-            <Button
-                label="Details"
-                size=Size::Small
-                tone=Signal::derive(move || if managing.get() { Tone::Secondary } else { Tone::Quiet })
-                on_press=toggle_manage
-            />
+            <span class="header__anchor" node_ref=details_button>
+                <Button
+                    label="Details"
+                    size=Size::Small
+                    tone=Signal::derive(move || {
+                        if details_at.with(Option::is_some) { Tone::Secondary } else { Tone::Quiet }
+                    })
+                    on_press=open_details
+                />
+            </span>
             <Status framed=true state=state label=state_label />
         </Header>
 
-        <Show when=move || managing.get()>
-            <div class="chat-manage">
-                <Panel
-                    title="Chat details"
-                    footer=move || view! {
-                        <Button
-                            label="Compact"
-                            tone=Tone::Quiet
-                            size=Size::Small
-                            on_press=compact_now
-                        />
-                        <Button
-                            label=Signal::derive(move || {
-                                if copied.get() { "Copied" } else { "Copy Markdown" }.to_string()
-                            })
-                            tone=Tone::Quiet
-                            size=Size::Small
-                            icon=Glyph::Copy
-                            on_press=copy_md
-                        />
-                        {move || {
-                            if sure_delete.get() {
-                                view! {
-                                    <Button
-                                        label="Keep it"
-                                        tone=Tone::Quiet
-                                        size=Size::Small
-                                        on_press=Callback::new(move |()| sure_delete.set(false))
-                                    />
-                                    <Button label="Delete for good" size=Size::Small on_press=delete_chat />
-                                }
-                                .into_any()
-                            } else {
-                                view! {
-                                    <Button
-                                        label="Delete chat…"
-                                        tone=Tone::Quiet
-                                        size=Size::Small
-                                        icon=Glyph::Trash
-                                        on_press=Callback::new(move |()| sure_delete.set(true))
-                                    />
-                                }
-                                .into_any()
-                            }
-                        }}
-                        <Button
-                            label="Save"
-                            tone=Tone::Primary
-                            size=Size::Small
-                            on_press=save_meta
-                        />
-                    }
-                >
-                    <div class="pair-fields">
-                        <TextField label="Title" value=title_draft />
+        {move || details_at.get().map(|at| view! {
+            <Menu at=at label="Chat details" flush=true align_end=true on_close=close_details>
+                <div class="chat-details">
+                    <h2 class="chat-details__head">"Chat details"</h2>
+                    <div class="chat-details__fields">
+                        <TextField label="Title" value=title_draft autofocus=true on_submit=save_meta />
                         <div class="inline-add">
                             <TextField
                                 label="Workspace"
                                 value=ws_draft
                                 icon=Glyph::Folder
                                 mono=true
+                                on_submit=save_meta
                             />
                             <Show when=move || store.backend_connected.get()>
                                 <Button label="Browse" size=Size::Small on_press=browse_ws />
                             </Show>
                         </div>
                     </div>
-                    {move || {
-                        context_info.get().map(|(_, used, max_ctx, pct, cache_pct)| {
-                            let width = format!("{pct}%");
-                            let readout = match cache_pct {
-                                Some(cp) => format!(
-                                    "{:.1}k / {}k tokens ({pct}% · {cp}% cached)",
-                                    used as f64 / 1000.0,
-                                    max_ctx / 1000
-                                ),
-                                None => format!(
-                                    "{:.1}k / {}k tokens ({pct}%)",
-                                    used as f64 / 1000.0,
-                                    max_ctx / 1000
-                                ),
-                            };
-                            view! {
+                    {move || context_info.get().map(|(_, used, max_ctx, pct, cache_pct)| {
+                        let size = format!(
+                            "{:.1}k of {}k · {pct}%",
+                            used as f64 / 1000.0,
+                            max_ctx / 1000
+                        );
+                        view! {
+                            <div class="chat-details__context">
                                 <div class="context-meter">
                                     <div class="context-meter__head">
-                                        <span>"Context window"</span>
-                                        <span>{readout}</span>
+                                        <span>"Context"</span>
+                                        <span>{size}</span>
                                     </div>
-                                    <div class="context-meter__track" role="progressbar" aria-valuenow=pct.to_string() aria-valuemin="0" aria-valuemax="100">
-                                        <span class="context-meter__fill" style:width=width></span>
+                                    <div
+                                        class="context-meter__track"
+                                        role="progressbar"
+                                        aria-label="Context window used"
+                                        aria-valuenow=pct.to_string()
+                                        aria-valuemin="0"
+                                        aria-valuemax="100"
+                                    >
+                                        <span class="context-meter__fill" style:width=format!("{pct}%")></span>
                                     </div>
+                                    {cache_pct.map(|cp| view! {
+                                        <span class="chat-details__note">{format!("{cp}% of the last request came from the cache")}</span>
+                                    })}
                                 </div>
+                                <Button label="Compact" size=Size::Small on_press=compact_now />
+                            </div>
+                        }
+                    })}
+                    <div class="chat-details__foot">
+                        {move || if sure_delete.get() {
+                            view! {
+                                <span class="chat-details__ask">"Delete this chat for good?"</span>
+                                <span class="chat-details__end">
+                                    <Button
+                                        label="Keep it"
+                                        tone=Tone::Quiet
+                                        size=Size::Small
+                                        on_press=Callback::new(move |()| sure_delete.set(false))
+                                    />
+                                    <Button label="Delete" size=Size::Small icon=Glyph::Trash on_press=delete_chat />
+                                </span>
                             }
-                        })
-                    }}
-                </Panel>
-            </div>
-        </Show>
+                            .into_any()
+                        } else {
+                            view! {
+                                <Button
+                                    label=Signal::derive(move || {
+                                        if copied.get() { "Copied" } else { "Copy Markdown" }.to_string()
+                                    })
+                                    tone=Tone::Quiet
+                                    size=Size::Small
+                                    icon=Glyph::Copy
+                                    on_press=copy_md
+                                />
+                                <Button
+                                    label="Delete…"
+                                    tone=Tone::Quiet
+                                    size=Size::Small
+                                    icon=Glyph::Trash
+                                    on_press=Callback::new(move |()| sure_delete.set(true))
+                                />
+                                <span class="chat-details__end">
+                                    <Button
+                                        label="Save"
+                                        tone=Tone::Primary
+                                        size=Size::Small
+                                        disabled=Signal::derive(move || !edited.get())
+                                        on_press=save_meta
+                                    />
+                                </span>
+                            }
+                            .into_any()
+                        }}
+                    </div>
+                </div>
+            </Menu>
+        })}
 
         <div
             class="chat"
@@ -562,7 +595,6 @@ pub fn ChatView(store: Store, frame: Frame, id: u32) -> impl IntoView {
                         <Composer
                             working=working
                             model=store.model_choice(None)
-                            detail=Signal::derive(move || store.permissions_of(None).to_string())
                             draft=draft
                             context=context
                             commands=slash_commands
@@ -650,7 +682,7 @@ fn line(
         }
         .into_any(),
         Kind::Plan(plan) => view! { <Plan steps=plan.steps state=plan.state /> }.into_any(),
-        Kind::Steps(steps) => view! { <Steps steps=steps /> }.into_any(),
+        Kind::Steps(steps) => view! { <Steps steps=steps entry=Some(id) /> }.into_any(),
         Kind::Change { file, .. } => view! {
             <div class="pointer">
                 <Button
@@ -798,7 +830,13 @@ fn changes(store: Store, id: u32) -> impl IntoView {
                         removed,
                         added,
                         reverted,
-                    } => Some((e.id, file.clone(), removed.clone(), added.clone(), *reverted)),
+                    } => Some((
+                        e.id,
+                        file.clone(),
+                        removed.clone(),
+                        added.clone(),
+                        *reverted,
+                    )),
                     _ => None,
                 })
                 .collect::<Vec<_>>()
@@ -942,7 +980,10 @@ fn outputs(store: Store, id: u32) -> impl IntoView {
                     let copied = RwSignal::new(false);
                     let to_copy = StoredValue::new(output.clone());
                     let copy = Callback::new(move |()| {
-                        let _ = window().navigator().clipboard().write_text(&to_copy.get_value());
+                        let _ = window()
+                            .navigator()
+                            .clipboard()
+                            .write_text(&to_copy.get_value());
                         copied.set(true);
                     });
                     view! {

@@ -493,6 +493,7 @@ pub fn NewBot(store: Store, frame: Frame) -> impl IntoView {
         models: store.all_models(),
         chosen: model,
         favorites: store.favorites,
+        provider_order: store.provider_order,
     };
     // Its look follows its name until one is picked
     let look = RwSignal::new(Look::suggested(""));

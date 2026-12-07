@@ -23,11 +23,18 @@ pub fn Menu(
     /// Holds a panel of its own, which brings its own padding and scrolling.
     #[prop(optional)]
     flush: bool,
+    /// Hangs leftward, with the point as its right edge, as under a button at
+    /// the end of a header.
+    #[prop(optional)]
+    align_end: bool,
     on_close: Callback<()>,
     children: ChildrenFn,
 ) -> impl IntoView {
     let menu = NodeRef::<html::Div>::new();
     let place = RwSignal::new((f64::from(at.0), f64::from(at.1)));
+    // Unseen until it has found its place, so it arrives there rather than
+    // jumping to it
+    let placed = RwSignal::new(false);
 
     // Keeps it inside the window, and gives it the keyboard
     let settle = move |focus: bool| {
@@ -42,12 +49,12 @@ pub fn Menu(
             let width = room(window().inner_width());
             let height = room(window().inner_height());
             let top = f64::from(at.1) - if rising { size.height() } else { 0.0 };
+            let left = f64::from(at.0) - if align_end { size.width() } else { 0.0 };
             place.set((
-                f64::from(at.0)
-                    .min(width - size.width() - MARGIN)
-                    .max(MARGIN),
+                left.min(width - size.width() - MARGIN).max(MARGIN),
                 top.min(height - size.height() - MARGIN).max(MARGIN),
             ));
+            placed.set(true);
             // Something inside may have taken the keyboard already
             if focus && !el.contains(document().active_element().as_deref()) {
                 let _ = el.focus();
@@ -131,6 +138,9 @@ pub fn Menu(
             <div
                 class="menu rimmed"
                 class=("menu--flush", flush)
+                class=("menu--rising", rising)
+                class=("menu--end", align_end)
+                class:is-placed=move || placed.get()
                 node_ref=menu
                 role=if flush { "dialog" } else { "menu" }
                 tabindex="-1"

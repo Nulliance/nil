@@ -97,8 +97,10 @@ impl TextStream {
         self.stopped.get()
     }
 
-    pub fn styled_chunks(&self) -> Vec<StyledChunk> {
-        self.chunks.with(|all| style_streaming_chunks(all))
+    /// The text of every block that is already complete, and the chunks of the
+    /// block still being written (keeping their ids, so only new ones animate).
+    pub fn split_settled(&self) -> (String, Vec<(u32, String)>) {
+        self.chunks.with(|all| split_settled(all))
     }
 
     pub fn text(&self) -> String {
@@ -253,21 +255,19 @@ pub fn style_streaming_chunks(chunks: &[(u32, String)]) -> Vec<StyledChunk> {
             ChunkStyle::Plain
         };
 
-        let flush = |buf: &mut String,
-                     style: ChunkStyle,
-                     out: &mut Vec<StyledChunk>,
-                     seq: &mut u32| {
-            if !buf.is_empty() {
-                // Stable key per sub-span derived from base chunk id + sub-index
-                let key = base_id.saturating_mul(8).saturating_add(*seq);
-                *seq += 1;
-                out.push(StyledChunk {
-                    id: key,
-                    text: std::mem::take(buf),
-                    style,
-                });
-            }
-        };
+        let flush =
+            |buf: &mut String, style: ChunkStyle, out: &mut Vec<StyledChunk>, seq: &mut u32| {
+                if !buf.is_empty() {
+                    // Stable key per sub-span derived from base chunk id + sub-index
+                    let key = base_id.saturating_mul(8).saturating_add(*seq);
+                    *seq += 1;
+                    out.push(StyledChunk {
+                        id: key,
+                        text: std::mem::take(buf),
+                        style,
+                    });
+                }
+            };
 
         let mut seq = 0u32;
         for ch in raw.chars() {
@@ -342,6 +342,122 @@ pub fn style_streaming_chunks(chunks: &[(u32, String)]) -> Vec<StyledChunk> {
     out
 }
 
+/// Where the complete blocks of `text` end: after the last blank line, or the
+/// last closing code fence, that is not inside a code block. Only whole lines
+/// count, so a block still being written is never cut.
+pub fn settled_boundary(text: &str) -> usize {
+    let mut in_fence = false;
+    let mut boundary = 0;
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        if !line.ends_with('\n') {
+            break;
+        }
+        offset += line.len();
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") {
+            in_fence = !in_fence;
+            if !in_fence {
+                boundary = offset;
+            }
+        } else if !in_fence && trimmed.is_empty() {
+            boundary = offset;
+        }
+    }
+    boundary
+}
+
+/// Splits streamed chunks into the settled text and the chunks after it. A
+/// chunk that straddles the boundary keeps its id for the part after it.
+pub fn split_settled(chunks: &[(u32, String)]) -> (String, Vec<(u32, String)>) {
+    let text: String = chunks.iter().map(|(_, piece)| piece.as_str()).collect();
+    let boundary = settled_boundary(&text);
+    let mut tail = Vec::new();
+    let mut at = 0;
+    for (id, piece) in chunks {
+        let end = at + piece.len();
+        if end > boundary {
+            let from = boundary.saturating_sub(at);
+            tail.push((*id, piece[from..].to_string()));
+        }
+        at = end;
+    }
+    (text[..boundary].to_string(), tail)
+}
+
+/// Whether a block being written is one that only reads right once laid out:
+/// a table, list, heading, quote or code block.
+fn is_structured_block(text: &str) -> bool {
+    let t = text.trim_start();
+    let ordered = {
+        let digits = t.chars().take_while(char::is_ascii_digit).count();
+        digits > 0 && t[digits..].starts_with(". ")
+    };
+    t.starts_with('|')
+        || t.starts_with('#')
+        || t.starts_with("```")
+        || t.starts_with('>')
+        || t.starts_with("- ")
+        || t.starts_with("* ")
+        || t.starts_with("+ ")
+        || ordered
+}
+
+/// Text that is still arriving. Complete blocks are laid out as Markdown at
+/// once, so tables, lists and headings show properly while the reply streams.
+/// The block being written blurs in token by token, unless it is a table, list,
+/// heading, quote or code block, which is laid out as it grows.
+#[component]
+pub fn StreamingText(stream: TextStream) -> impl IntoView {
+    let split = Memo::new(move |_| stream.split_settled());
+    let settled = Memo::new(move |_| split.with(|(settled, _)| settled.clone()));
+    let tail_text = Memo::new(move |_| {
+        split.with(|(_, tail)| {
+            tail.iter()
+                .map(|(_, piece)| piece.as_str())
+                .collect::<String>()
+        })
+    });
+    let structured = Memo::new(move |_| tail_text.with(|t| is_structured_block(t)));
+
+    view! {
+        <div class="stream">
+            {move || {
+                let text = settled.get();
+                (!text.trim().is_empty()).then(|| view! { <Markdown text=text /> })
+            }}
+            {move || {
+                if structured.get() {
+                    view! { <Markdown text=tail_text.get() /> }.into_any()
+                } else {
+                    view! {
+                        <p class="reply__stream">
+                            <For
+                                each=move || split.with(|(_, tail)| style_streaming_chunks(tail))
+                                key=|chunk| chunk.id
+                                let:chunk
+                            >
+                                {match chunk.style {
+                                    ChunkStyle::Plain => {
+                                        view! { <span class="reply__chunk">{chunk.text}</span> }.into_any()
+                                    }
+                                    ChunkStyle::Strong => {
+                                        view! { <strong class="reply__chunk">{chunk.text}</strong> }.into_any()
+                                    }
+                                    ChunkStyle::Code => {
+                                        view! { <code class="md__code reply__chunk">{chunk.text}</code> }.into_any()
+                                    }
+                                }}
+                            </For>
+                        </p>
+                    }
+                    .into_any()
+                }
+            }}
+        </div>
+    }
+}
+
 /// What the agent is actively streaming in a chat. Arriving tokens blur smoothly
 /// into focus with live inline formatting, then hand off to full Markdown once finished.
 #[component]
@@ -367,28 +483,7 @@ pub fn StreamingReply(
             </span>
             {move || {
                 if stream.is_streaming() {
-                    view! {
-                        <p class="reply__stream">
-                            <For
-                                each=move || stream.styled_chunks()
-                                key=|chunk| chunk.id
-                                let:chunk
-                            >
-                                {match chunk.style {
-                                    ChunkStyle::Plain => {
-                                        view! { <span class="reply__chunk">{chunk.text}</span> }.into_any()
-                                    }
-                                    ChunkStyle::Strong => {
-                                        view! { <strong class="reply__chunk">{chunk.text}</strong> }.into_any()
-                                    }
-                                    ChunkStyle::Code => {
-                                        view! { <code class="md__code reply__chunk">{chunk.text}</code> }.into_any()
-                                    }
-                                }}
-                            </For>
-                        </p>
-                    }
-                    .into_any()
+                    view! { <StreamingText stream=stream /> }.into_any()
                 } else {
                     view! { <Markdown text=stream.text() /> }.into_any()
                 }
@@ -429,6 +524,21 @@ pub struct Step {
     pub input: String,
     /// What it printed, shown on request.
     pub output: String,
+    /// The tool that ran, such as `run_command` or `web_search`. Empty where
+    /// it is not known.
+    pub tool: String,
+}
+
+impl Step {
+    /// Whether this is a command whose printed output belongs in the Output
+    /// tab. Web searches, page fetches and file reads are not.
+    pub fn prints(&self) -> bool {
+        if self.tool.is_empty() {
+            self.title.starts_with("Run ")
+        } else {
+            self.tool == "run_command"
+        }
+    }
 }
 
 #[component]
@@ -440,6 +550,7 @@ fn StepLine(step: Step) -> impl IntoView {
         state,
         input,
         output,
+        ..
     } = step;
     let has_input = !input.is_empty();
     let has_output = !output.is_empty();
@@ -483,14 +594,120 @@ fn StepLine(step: Step) -> impl IntoView {
     }
 }
 
-/// The agent's activity, in order.
-#[component]
-pub fn Steps(steps: Vec<Step>) -> impl IntoView {
-    view! {
-        <ol class="steps rimmed spotted" aria-label="Activity" on:pointermove=follow_pointer>
-            {steps.into_iter().map(|step| view! { <StepLine step=step /> }).collect_view()}
-        </ol>
+thread_local! {
+    /// The step groups opened by hand, by entry. A group is drawn afresh each
+    /// time one of its steps changes, so whether it is open is kept here.
+    static OPEN_STEPS: std::cell::RefCell<std::collections::HashSet<u32>> =
+        std::cell::RefCell::new(std::collections::HashSet::new());
+}
+
+/// What a step does, without what it does it to: "Search web" from
+/// "Search web · Grok news", "Fetch" from "Fetch https://…".
+fn step_kind(title: &str) -> &str {
+    match title.split_once(" · ") {
+        Some((kind, _)) => kind,
+        None => title.split_whitespace().next().unwrap_or(title),
     }
+}
+
+/// One line for a group of steps: each kind of step once, with how many.
+fn steps_summary(steps: &[Step]) -> String {
+    let mut kinds: Vec<(&str, usize)> = Vec::new();
+    for step in steps {
+        let kind = step_kind(&step.title);
+        match kinds.iter_mut().find(|(k, _)| *k == kind) {
+            Some((_, n)) => *n += 1,
+            None => kinds.push((kind, 1)),
+        }
+    }
+    kinds
+        .into_iter()
+        .map(|(kind, n)| {
+            if n > 1 {
+                format!("{kind} ×{n}")
+            } else {
+                kind.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// The agent's activity, in order. More than one step is folded into a single
+/// line, like a finished thought: it names what is running now, or once done,
+/// what was done. Opening it lists every step.
+#[component]
+pub fn Steps(
+    steps: Vec<Step>,
+    /// The entry these steps belong to, so the group stays open or closed when
+    /// it is drawn again.
+    #[prop(optional_no_strip)]
+    entry: Option<u32>,
+) -> impl IntoView {
+    if steps.len() <= 1 {
+        return view! {
+            <ol class="steps rimmed spotted" aria-label="Activity" on:pointermove=follow_pointer>
+                {steps.into_iter().map(|step| view! { <StepLine step=step /> }).collect_view()}
+            </ol>
+        }
+        .into_any();
+    }
+
+    let was_open = entry.is_some_and(|id| OPEN_STEPS.with(|open| open.borrow().contains(&id)));
+    let open = RwSignal::new(was_open);
+    let toggle = move |_| {
+        open.update(|v| *v = !*v);
+        if let Some(id) = entry {
+            let now = open.get_untracked();
+            OPEN_STEPS.with(|all| {
+                let mut all = all.borrow_mut();
+                if now {
+                    all.insert(id);
+                } else {
+                    all.remove(&id);
+                }
+            });
+        }
+    };
+
+    let running = steps.iter().rev().find(|s| s.state == State::Working);
+    let state = if running.is_some() {
+        State::Working
+    } else if steps.iter().any(|s| s.state == State::Fault) {
+        State::Fault
+    } else {
+        State::Idle
+    };
+    let title = running.map_or_else(|| steps_summary(&steps), |s| s.title.clone());
+    let detail = format!("{} steps", steps.len());
+
+    view! {
+        <div
+            class="steps steps--group rimmed spotted"
+            class:is-open=move || open.get()
+            on:pointermove=follow_pointer
+        >
+            <button
+                type="button"
+                class="step__line"
+                aria-expanded=move || open.get().to_string()
+                on:click=toggle
+            >
+                <Lamp state=state />
+                <span class="step__title">{title}</span>
+                <span class="step__detail">{detail}</span>
+                <span class="step__more">
+                    <Icon glyph=Glyph::Chevron />
+                </span>
+            </button>
+            <Show when=move || open.get()>
+                <ol class="steps__list" aria-label="Activity">
+                    {steps.clone().into_iter().map(|step| view! { <StepLine step=step /> }).collect_view()}
+                </ol>
+            </Show>
+        </div>
+    }
+    .into_any()
 }
 
 /// Lines taken out of a file and lines put in, with an optional two-press Revert action.
@@ -572,7 +789,10 @@ pub fn Change(
 
 #[cfg(test)]
 mod tests {
-    use super::{style_streaming_chunks, ChunkStyle, TextStream};
+    use super::{
+        is_structured_block, settled_boundary, split_settled, steps_summary,
+        style_streaming_chunks, ChunkStyle, State, Step, TextStream,
+    };
 
     #[test]
     fn split_tokens_preserves_text_and_unicode() {
@@ -606,5 +826,99 @@ mod tests {
         assert_eq!(combined, "Streaming with Qwen4 35B and cargo test.");
         assert_eq!(bold, "Qwen4 35B");
         assert_eq!(code, "cargo test");
+    }
+
+    #[test]
+    fn complete_blocks_settle_while_the_last_one_streams() {
+        let chunks: Vec<(u32, String)> = vec![
+            (
+                0,
+                "Intro line.
+
+| A | B |
+|---|---|
+"
+                .into(),
+            ),
+            (
+                1,
+                "| 1 | 2 |
+
+So the"
+                    .into(),
+            ),
+            (2, " gap is".into()),
+        ];
+        let (settled, tail) = split_settled(&chunks);
+        assert_eq!(
+            settled,
+            "Intro line.
+
+| A | B |
+|---|---|
+| 1 | 2 |
+
+"
+        );
+        // The straddling chunk keeps its id for the part still being written
+        assert_eq!(
+            tail,
+            vec![(1, "So the".to_string()), (2, " gap is".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_blank_line_inside_an_open_code_block_does_not_settle_it() {
+        let text = "Here:
+
+```rust
+fn a() {}
+
+fn b() {}
+";
+        assert_eq!(
+            settled_boundary(text),
+            "Here:
+
+"
+            .len()
+        );
+        let closed = format!(
+            "{text}```
+"
+        );
+        assert_eq!(settled_boundary(&closed), closed.len());
+    }
+
+    #[test]
+    fn tables_lists_and_headings_are_laid_out_while_streaming() {
+        assert!(is_structured_block("| Grok 4.5 | Jul"));
+        assert!(is_structured_block("- Oct 27 — custom"));
+        assert!(is_structured_block("12. Twelfth"));
+        assert!(is_structured_block("## Heading"));
+        assert!(!is_structured_block("So 4.5 came roughly monthly"));
+        assert!(!is_structured_block("2026 was busy"));
+    }
+
+    #[test]
+    fn step_groups_summarise_each_kind_once() {
+        let s = |title: &str| Step {
+            title: title.into(),
+            detail: String::new(),
+            state: State::Idle,
+            input: String::new(),
+            output: String::new(),
+            tool: String::new(),
+        };
+        let steps = vec![
+            s("Search web · Grok 4.8 xAI release news"),
+            s("Search web · xAI Grok latest"),
+            s("Fetch https://x.ai/news"),
+            s("Fetch https://docs.x.ai/docs/models"),
+            s("Run cargo test"),
+        ];
+        assert_eq!(steps_summary(&steps), "Search web ×2 · Fetch ×2 · Run");
+        assert!(steps[4].prints());
+        assert!(!steps[0].prints());
     }
 }

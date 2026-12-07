@@ -2,6 +2,7 @@
 //! with favorites and one tab for each provider. Looks are defined in
 //! `model_picker.css`.
 
+use leptos::leptos_dom::helpers::WindowListenerHandle;
 use leptos::{ev, html, prelude::*, wasm_bindgen::JsCast};
 use web_sys::{ScrollIntoViewOptions, ScrollLogicalPosition};
 
@@ -40,6 +41,9 @@ pub struct ModelChoice {
     pub chosen: RwSignal<String>,
     /// In the order they were kept.
     pub favorites: RwSignal<Vec<String>>,
+    /// Provider names in the order the rail shows them, as the person arranged
+    /// them. Providers not listed follow in their natural order.
+    pub provider_order: RwSignal<Vec<String>>,
 }
 
 impl ModelChoice {
@@ -68,7 +72,7 @@ impl ModelChoice {
     }
 
     fn providers(&self) -> Vec<Provider> {
-        self.models.with(|all| {
+        let mut providers: Vec<Provider> = self.models.with(|all| {
             let mut providers: Vec<Provider> = Vec::new();
             for model in all {
                 if !providers.iter().any(|p| p.name == model.provider.name) {
@@ -76,7 +80,30 @@ impl ModelChoice {
                 }
             }
             providers
-        })
+        });
+        self.provider_order.with(|order| {
+            // A stable sort keeps unlisted providers in their natural order, after
+            // the arranged ones.
+            providers.sort_by_key(|p| {
+                order
+                    .iter()
+                    .position(|name| *name == p.name)
+                    .unwrap_or(usize::MAX)
+            });
+        });
+        providers
+    }
+
+    /// Moves the provider at `from` to `to` (both counted from zero among the
+    /// providers) and remembers the whole order.
+    fn move_provider(&self, from: usize, to: usize) {
+        let mut names: Vec<String> = self.providers().into_iter().map(|p| p.name).collect();
+        if from >= names.len() || to >= names.len() || from == to {
+            return;
+        }
+        let name = names.remove(from);
+        names.insert(to, name);
+        self.provider_order.set(names);
     }
 }
 
@@ -179,6 +206,38 @@ pub fn ModelPicker(
 /// The tab of favorites. Providers follow it, counted from one.
 const FAVORITES: usize = 0;
 
+/// A provider tab being dragged along the rail. Places are counted from zero
+/// among the providers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Drag {
+    from: usize,
+    /// Where it would land if let go now.
+    to: usize,
+    /// Where the pointer went down.
+    start: f64,
+    /// How far the pointer has gone since.
+    dy: f64,
+    /// The distance from one tab to the next.
+    step: f64,
+    count: usize,
+    /// Whether it has gone far enough to count as a drag rather than a click.
+    moved: bool,
+}
+
+impl Drag {
+    /// How far the pointer must go before a press becomes a drag.
+    const SLOP: f64 = 4.0;
+
+    fn follow(&mut self, y: f64) {
+        let min = -(self.from as f64) * self.step;
+        let max = (self.count.saturating_sub(1) - self.from) as f64 * self.step;
+        self.dy = (y - self.start).clamp(min, max);
+        self.moved |= (y - self.start).abs() > Self::SLOP;
+        let places = (self.dy / self.step).round() as isize;
+        self.to = (self.from as isize + places).clamp(0, self.count as isize - 1) as usize;
+    }
+}
+
 #[component]
 fn ModelList(choice: ModelChoice, on_done: Callback<()>) -> impl IntoView {
     let providers = Memo::new(move |_| choice.providers());
@@ -207,9 +266,8 @@ fn ModelList(choice: ModelChoice, on_done: Callback<()>) -> impl IntoView {
             return choice.models.with(|all| {
                 all.iter()
                     .filter(|model| {
-                        let text =
-                            format!("{} {} {}", model.name, model.id, model.provider.name)
-                                .to_lowercase();
+                        let text = format!("{} {} {}", model.name, model.id, model.provider.name)
+                            .to_lowercase();
                         typed.split_whitespace().all(|word| text.contains(word))
                     })
                     .map(|model| model.id.clone())
@@ -316,6 +374,24 @@ fn ModelList(choice: ModelChoice, on_done: Callback<()>) -> impl IntoView {
         let nth = |at: usize| shown.with_untracked(|all| all.get(at).cloned());
         let mut handled = true;
         match key.as_str() {
+            "ArrowDown" | "ArrowUp" if on_rail && event.alt_key() => {
+                // Moves the open provider one place up or down the rail
+                let at = tab.get_untracked();
+                let count = providers.with_untracked(Vec::len);
+                if at >= 1 {
+                    let from = at - 1;
+                    let to = if key == "ArrowDown" {
+                        (from + 1).min(count.saturating_sub(1))
+                    } else {
+                        from.saturating_sub(1)
+                    };
+                    if to != from {
+                        choice.move_provider(from, to);
+                        tab.set(to + 1);
+                        focus_tab();
+                    }
+                }
+            }
             "ArrowDown" | "ArrowUp" => {
                 let down = key == "ArrowDown";
                 if on_rail && tabs > 0 {
@@ -350,6 +426,132 @@ fn ModelList(choice: ModelChoice, on_done: Callback<()>) -> impl IntoView {
         }
     };
 
+    // Dragging a provider tab up or down the rail rearranges the providers. The
+    // tabs stay where they are in the page while dragging: the one held follows
+    // the pointer, and the ones it passes step aside, so nothing is rebuilt
+    // under the pointer. The new order is kept when it is let go.
+    let drag = RwSignal::new(None::<Drag>);
+    let listeners = StoredValue::new_local(Vec::<WindowListenerHandle>::new());
+    // A drag ends with a click on the tab it started on, which must not open it
+    let dragged_just_now = StoredValue::new(false);
+
+    let end_drag = move |keep: bool| {
+        listeners.update_value(|all| all.drain(..).for_each(WindowListenerHandle::remove));
+        let Some(done) = drag.get_untracked() else {
+            return;
+        };
+        drag.set(None);
+        if !done.moved {
+            return;
+        }
+        // Only the click that comes with this very release is swallowed. If the
+        // pointer was let go over something else, no click follows, so the mark
+        // is cleared once this event is done rather than eating the next click.
+        dragged_just_now.set_value(true);
+        set_timeout(
+            move || dragged_just_now.set_value(false),
+            std::time::Duration::ZERO,
+        );
+        if keep && done.to != done.from {
+            // The open tab stays on the same provider wherever it went
+            let open = tab.get_untracked();
+            let open_name = providers
+                .with_untracked(|all| all.get(open.wrapping_sub(1)).map(|p| p.name.clone()));
+            choice.move_provider(done.from, done.to);
+            if let Some(name) = open_name {
+                if let Some(at) =
+                    providers.with_untracked(|all| all.iter().position(|p| p.name == name))
+                {
+                    tab.set(at + 1);
+                }
+            }
+        }
+    };
+
+    let start_drag = move |from: usize, event: ev::PointerEvent| {
+        if event.button() != 0 || !event.is_primary() {
+            return;
+        }
+        // The distance from one tab to the next, as laid out
+        let tabs: Vec<f64> = body
+            .get_untracked()
+            .map(|el| {
+                let found = el.query_selector_all("[data-provider]").ok();
+                (0..found.as_ref().map_or(0, |f| f.length()))
+                    .filter_map(|i| found.as_ref()?.item(i))
+                    .filter_map(|node| node.dyn_into::<web_sys::Element>().ok())
+                    .map(|el| el.get_bounding_client_rect().top())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let step = match tabs.as_slice() {
+            [first, second, ..] => second - first,
+            _ => return,
+        };
+        drag.set(Some(Drag {
+            from,
+            to: from,
+            start: f64::from(event.client_y()),
+            dy: 0.0,
+            step,
+            count: tabs.len(),
+            moved: false,
+        }));
+        let on_move = window_event_listener(ev::pointermove, move |event| {
+            drag.update(|state| {
+                if let Some(state) = state {
+                    state.follow(f64::from(event.client_y()));
+                }
+            });
+        });
+        let on_up = window_event_listener(ev::pointerup, move |_| end_drag(true));
+        let on_cancel = window_event_listener(ev::pointercancel, move |_| end_drag(false));
+        listeners.set_value(vec![on_move, on_up, on_cancel]);
+    };
+    on_cleanup(move || {
+        listeners.update_value(|all| all.drain(..).for_each(WindowListenerHandle::remove));
+    });
+
+    // Where a provider tab is drawn while another is dragged past it
+    let shift = move |at: usize| {
+        drag.with(|state| match state {
+            Some(state) if state.moved => {
+                let offset = if at == state.from {
+                    state.dy
+                } else if state.from < state.to && (state.from + 1..=state.to).contains(&at) {
+                    -state.step
+                } else if state.to < state.from && (state.to..state.from).contains(&at) {
+                    state.step
+                } else {
+                    0.0
+                };
+                (offset != 0.0).then(|| format!("translateY({offset}px)"))
+            }
+            _ => None,
+        })
+    };
+
+    // The marker beside the open tab moves to where that tab will land
+    let marker_at = move || {
+        let open = tab.get();
+        drag.with(|state| match state {
+            Some(state) if state.moved && open >= 1 => {
+                let at = open - 1;
+                let landed = if at == state.from {
+                    state.to
+                } else if state.from < state.to && (state.from + 1..=state.to).contains(&at) {
+                    at - 1
+                } else if state.to < state.from && (state.to..state.from).contains(&at) {
+                    at + 1
+                } else {
+                    at
+                };
+                landed + 1
+            }
+            _ => open,
+        })
+    };
+
     let tab_button = move |index: usize, name: String, face: AnyView| {
         view! {
             <button
@@ -357,11 +559,27 @@ fn ModelList(choice: ModelChoice, on_done: Callback<()>) -> impl IntoView {
                 class="picker__tab"
                 class=("picker__tab--favorites", index == FAVORITES)
                 class:is-chosen=move || tab.get() == index
+                class:is-held=move || {
+                    index != FAVORITES
+                        && drag.with(|d| d.is_some_and(|d| d.moved && d.from + 1 == index))
+                }
                 data-tab=index.to_string()
+                data-provider=(index != FAVORITES).then_some("")
+                style:transform=move || index.checked_sub(1).and_then(shift)
                 aria-pressed=move || (tab.get() == index).to_string()
                 aria-label=name.clone()
-                title=name
+                aria-keyshortcuts=(index != FAVORITES).then_some("Alt+ArrowUp Alt+ArrowDown")
+                title=if index == FAVORITES { name } else { format!("{name} · drag to reorder") }
+                on:pointerdown=move |event: ev::PointerEvent| {
+                    if let Some(from) = index.checked_sub(1) {
+                        start_drag(from, event);
+                    }
+                }
                 on:click=move |_| {
+                    if dragged_just_now.get_value() {
+                        dragged_just_now.set_value(false);
+                        return;
+                    }
                     tab.set(index);
                     focus_search();
                 }
@@ -372,10 +590,16 @@ fn ModelList(choice: ModelChoice, on_done: Callback<()>) -> impl IntoView {
     };
     let rail = move || {
         view! {
-            <div class="picker__rail" role="toolbar" aria-label="Providers" aria-orientation="vertical">
+            <div
+                class="picker__rail"
+                class:is-sorting=move || drag.with(|d| d.is_some_and(|d| d.moved))
+                role="toolbar"
+                aria-label="Providers"
+                aria-orientation="vertical"
+            >
                 <span
                     class="picker__here"
-                    style:--at=move || tab.get().to_string()
+                    style:--at=move || marker_at().to_string()
                     aria-hidden="true"
                 ></span>
                 {tab_button(
@@ -496,5 +720,44 @@ fn ModelList(choice: ModelChoice, on_done: Callback<()>) -> impl IntoView {
                 </Show>
             </div>
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Drag;
+
+    fn drag(from: usize) -> Drag {
+        Drag {
+            from,
+            to: from,
+            start: 100.0,
+            dy: 0.0,
+            step: 36.0,
+            count: 5,
+            moved: false,
+        }
+    }
+
+    #[test]
+    fn a_small_wobble_is_still_a_click() {
+        let mut d = drag(1);
+        d.follow(103.0);
+        assert!(!d.moved);
+        assert_eq!(d.to, 1);
+    }
+
+    #[test]
+    fn dragging_lands_on_the_nearest_place_and_stays_on_the_rail() {
+        let mut d = drag(1);
+        d.follow(100.0 + 36.0 * 2.0 + 10.0);
+        assert!(d.moved);
+        assert_eq!(d.to, 3);
+        d.follow(100.0 + 36.0 * 10.0);
+        assert_eq!(d.to, 4);
+        assert_eq!(d.dy, 36.0 * 3.0);
+        d.follow(-500.0);
+        assert_eq!(d.to, 0);
+        assert_eq!(d.dy, -36.0);
     }
 }

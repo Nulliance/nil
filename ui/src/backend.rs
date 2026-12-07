@@ -132,7 +132,13 @@ pub enum ProviderKind {
     Google,
     #[default]
     OpenAiCompatible,
+    /// OpenCode Go subscription: OpenAI-compatible chat completions.
+    #[serde(rename = "opencode_go")]
+    OpenCodeGo,
 }
+
+/// Provider ID of the built-in OpenCode Go entry.
+pub const OPENCODE_GO_ID: &str = "opencode-go";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderConfig {
@@ -543,6 +549,9 @@ pub struct AppSettings {
     pub local_server: LocalServerConfig,
     pub custom_models: Vec<CustomModelConfig>,
     pub favorites: Vec<String>,
+    /// Provider names in the order the model picker's rail shows them. Providers
+    /// not listed follow in their natural order.
+    pub provider_order: Vec<String>,
     pub default_model: String,
     pub utility_model: String,
     pub reasoning: ReasoningEffort,
@@ -604,6 +613,14 @@ impl Default for AppSettings {
                     enabled: true,
                 },
                 ProviderConfig {
+                    id: OPENCODE_GO_ID.into(),
+                    name: "OpenCode Go".into(),
+                    kind: ProviderKind::OpenCodeGo,
+                    api_key: String::new(),
+                    base_url: "https://opencode.ai/inference/go".into(),
+                    enabled: true,
+                },
+                ProviderConfig {
                     id: "custom".into(),
                     name: "Custom endpoint".into(),
                     kind: ProviderKind::OpenAiCompatible,
@@ -615,6 +632,7 @@ impl Default for AppSettings {
             local_server: LocalServerConfig::default(),
             custom_models: Vec::new(),
             favorites: vec!["qwen4-35b".into(), "claude-sonnet-5-5".into()],
+            provider_order: Vec::new(),
             default_model: "qwen4-35b".into(),
             utility_model: String::new(),
             reasoning: ReasoningEffort::Medium,
@@ -672,6 +690,23 @@ pub fn save_local_settings(settings: &AppSettings) {
     }
 }
 
+impl AppSettings {
+    /// Appends built-in providers added after these settings were saved (e.g. OpenCode Go),
+    /// keeping the user's own entries and their order untouched.
+    pub fn add_missing_providers(&mut self) {
+        for provider in Self::default().providers {
+            if !self.providers.iter().any(|p| p.id == provider.id) {
+                let at = self
+                    .providers
+                    .iter()
+                    .position(|p| p.id == "custom")
+                    .unwrap_or(self.providers.len());
+                self.providers.insert(at, provider);
+            }
+        }
+    }
+}
+
 /// Exports settings as pretty JSON (redacting secret API keys by default).
 pub fn export_settings_json(settings: &AppSettings, include_secrets: bool) -> String {
     let mut copy = settings.clone();
@@ -693,6 +728,7 @@ pub fn export_settings_json(settings: &AppSettings, include_secrets: bool) -> St
 pub fn import_settings_json(raw: &str, current: &AppSettings) -> Result<AppSettings, String> {
     let mut parsed: AppSettings =
         serde_json::from_str(raw).map_err(|e| format!("Could not read settings JSON: {e}"))?;
+    parsed.add_missing_providers();
     for provider in &mut parsed.providers {
         if provider.api_key.is_empty() {
             if let Some(prev) = current.providers.iter().find(|p| p.id == provider.id) {
@@ -733,6 +769,15 @@ pub struct ConnectionCheck {
     pub message: String,
     pub models: Vec<String>,
     pub latency_ms: Option<u64>,
+    /// Display names for `models`, when the provider's list carries them (OpenCode Go).
+    #[serde(default)]
+    pub named_models: Vec<NamedModel>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NamedModel {
+    pub id: String,
+    pub name: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -785,6 +830,9 @@ pub enum BackendEvent {
         #[serde(default)]
         input: String,
         output: String,
+        /// The tool that ran, such as `run_command` or `web_search`.
+        #[serde(default)]
+        tool: String,
     },
     FileChanged {
         session_id: u32,
@@ -989,6 +1037,9 @@ pub struct StepDto {
     #[serde(default)]
     pub input: String,
     pub output: String,
+    /// The tool that ran, such as `run_command` or `web_search`.
+    #[serde(default)]
+    pub tool: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

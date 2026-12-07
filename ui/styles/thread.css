@@ -84,6 +84,28 @@
   line-height: 22px;
 }
 
+/* A reply still arriving: its finished blocks, then the one being written */
+.stream {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+/* Blocks are spaced by the gap alone, and the bubble's padding is the only
+   space at its edges, so a Markdown bubble sits exactly like a plain one. */
+.md p,
+.reply__stream {
+  margin: 0;
+}
+
+.md > :first-child {
+  margin-top: 0;
+}
+
+.md > :last-child {
+  margin-bottom: 0;
+}
+
 .md__h1,
 .md__h2,
 .md__h3 {
@@ -229,6 +251,18 @@
 
 .step + .step {
   background: var(--fill-seam) top / 100% 2px no-repeat;
+}
+
+/* Several steps fold into one line, opened like a finished thought */
+.steps__list {
+  margin: var(--space-1) 0 0;
+  padding: var(--space-1) 0 0;
+  list-style: none;
+  background: var(--fill-seam) top / 100% 2px no-repeat;
+}
+
+.steps--group.is-open > .step__line .step__more .icon {
+  transform: rotate(90deg);
 }
 
 .step__line {

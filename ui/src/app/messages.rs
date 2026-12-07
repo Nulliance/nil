@@ -660,7 +660,7 @@ fn card(
         | Kind::Thinking(_)
         | Kind::Streaming(_)
         | Kind::Plan(_) => ().into_any(),
-        Kind::Steps(steps) => view! { <Steps steps=steps /> }.into_any(),
+        Kind::Steps(steps) => view! { <Steps steps=steps entry=Some(id) /> }.into_any(),
         Kind::Change {
             file,
             removed,

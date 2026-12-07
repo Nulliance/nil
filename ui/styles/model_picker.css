@@ -100,6 +100,31 @@
   color: var(--ink);
 }
 
+/* Provider tabs can be dragged up and down the rail to rearrange them */
+.picker__tab[data-provider] {
+  touch-action: none;
+  transition:
+    background var(--quick) var(--ease),
+    transform var(--quick) var(--ease);
+}
+
+.picker__rail.is-sorting {
+  cursor: grabbing;
+}
+
+.picker__rail.is-sorting .picker__tab {
+  cursor: grabbing;
+}
+
+/* The one held follows the pointer exactly, raised over the others */
+.picker__tab.is-held {
+  z-index: 1;
+  background: var(--fill-raised);
+  box-shadow: var(--edge-cap), var(--lift-1);
+  color: var(--ink);
+  transition: background var(--quick) var(--ease);
+}
+
 .picker__tab--favorites .icon {
   fill: currentColor;
 }

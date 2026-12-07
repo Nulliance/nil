@@ -573,18 +573,21 @@ fn ProviderCard(store: Store, provider_id: String) -> impl IntoView {
         ProviderKind::OpenAi => "sk-…",
         ProviderKind::Google => "AIza…",
         ProviderKind::OpenAiCompatible => "Bearer token or API key",
+        ProviderKind::OpenCodeGo => "OpenCode API key",
     };
     let url_placeholder = match initial.kind {
         ProviderKind::Anthropic => "https://api.anthropic.com",
         ProviderKind::OpenAi => "https://api.openai.com/v1",
         ProviderKind::Google => "https://generativelanguage.googleapis.com",
         ProviderKind::OpenAiCompatible => "https://openrouter.ai/api/v1",
+        ProviderKind::OpenCodeGo => "https://opencode.ai/inference/go",
     };
     let subtitle = match initial.kind {
         ProviderKind::Anthropic => "Claude models",
         ProviderKind::OpenAi => "GPT models",
         ProviderKind::Google => "Gemini models",
         ProviderKind::OpenAiCompatible => "OpenAI-compatible proxy or gateway",
+        ProviderKind::OpenCodeGo => "Open coding models on a monthly plan",
     };
 
     let test_id = provider_id.clone();

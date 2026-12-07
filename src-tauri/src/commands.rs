@@ -95,12 +95,14 @@ pub async fn test_messaging(
             message: format!("Sent test via {channel}"),
             models: Vec::new(),
             latency_ms: Some(started.elapsed().as_millis() as u64),
+            named_models: Vec::new(),
         }),
         Err(err) => Ok(ConnectionCheck {
             ok: false,
             message: err.to_string(),
             models: Vec::new(),
             latency_ms: Some(started.elapsed().as_millis() as u64),
+            named_models: Vec::new(),
         }),
     }
 }

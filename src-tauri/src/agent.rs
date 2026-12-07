@@ -479,8 +479,10 @@ async fn run_single_turn(
         )
     };
 
-    // Auto-title new chats cleanly from the first user prompt (instant heuristic, plus
-    // optional upgrade via `settings.utility_model` in the background if configured).
+    // Auto-title new chats: the first words of the first message right away, then a
+    // proper title written by a model once the first reply is in (see the end of
+    // this function), so short openers like "hey" still end up with a real name.
+    let mut title_job: Option<(String, String)> = None;
     if needs_title {
         if let Some(ChatMessage::User(first_prompt)) =
             messages.iter().find(|m| matches!(m, ChatMessage::User(_)))
@@ -500,71 +502,11 @@ async fn run_single_turn(
             state.save();
             state.emit(BackendEvent::SessionUpdated {
                 session_id,
-                title: Some(title),
+                title: Some(title.clone()),
                 workspace: None,
                 usage: None,
             });
-
-            if !settings.utility_model.trim().is_empty() {
-                let state_title = state.clone();
-                let settings_title = settings.clone();
-                let util_model = settings.utility_model.clone();
-                let prompt_sample = tools::truncate_str(first_prompt, 400);
-                tauri::async_runtime::spawn(async move {
-                    let req_msgs = vec![
-                        ChatMessage::System(
-                            "Generate a concise 3-6 word title for this chat. Output ONLY the plain title with no quotes or trailing punctuation."
-                                .into(),
-                        ),
-                        ChatMessage::User(prompt_sample),
-                    ];
-                    let (_tx, mut rx) = watch::channel(false);
-                    if let Ok(resp) = providers::complete_streaming(
-                        &state_title.http,
-                        &settings_title,
-                        &util_model,
-                        &req_msgs,
-                        &[],
-                        None,
-                        &mut rx,
-                        |_| {},
-                    )
-                    .await
-                    {
-                        let refined = resp
-                            .text
-                            .lines()
-                            .next()
-                            .unwrap_or("")
-                            .trim()
-                            .trim_matches('"')
-                            .trim_matches('\'')
-                            .trim_end_matches('.')
-                            .to_string();
-                        if !refined.is_empty() && refined.len() <= 64 {
-                            {
-                                let mut guard =
-                                    state_title.data.lock().expect("state mutex poisoned");
-                                if let Some(s) = guard
-                                    .bootstrap
-                                    .sessions
-                                    .iter_mut()
-                                    .find(|s| s.id == session_id)
-                                {
-                                    s.title = refined.clone();
-                                }
-                            }
-                            state_title.save();
-                            state_title.emit(BackendEvent::SessionUpdated {
-                                session_id,
-                                title: Some(refined),
-                                workspace: None,
-                                usage: None,
-                            });
-                        }
-                    }
-                });
-            }
+            title_job = Some((title, first_prompt.clone()));
         }
     }
 
@@ -895,6 +837,18 @@ async fn run_single_turn(
         state.record_work_log(bot_id, preview);
     }
 
+    if let Some((placeholder, prompt)) = title_job {
+        spawn_chat_title(
+            state.clone(),
+            settings.clone(),
+            model_id.clone(),
+            session_id,
+            placeholder,
+            prompt,
+            final_reply_text.clone(),
+        );
+    }
+
     state.emit(BackendEvent::ReplyCompleted {
         session_id,
         entry_id: reply_entry_id,
@@ -903,6 +857,97 @@ async fn run_single_turn(
         usage: Some(final_usage),
     });
     Ok(())
+}
+
+/// Names a new chat from its first exchange, in the background. It uses the
+/// utility model when one is set, and otherwise the model the chat itself uses,
+/// so every chat gets a title. The title is only replaced while it is still the
+/// placeholder, so a name the person typed in the meantime is kept.
+fn spawn_chat_title(
+    state: Arc<AppState>,
+    settings: AppSettings,
+    chat_model: String,
+    session_id: u32,
+    placeholder: String,
+    prompt: String,
+    reply: String,
+) {
+    let model = if settings.utility_model.trim().is_empty() {
+        chat_model
+    } else {
+        settings.utility_model.clone()
+    };
+    if model.trim().is_empty() {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        let exchange = format!(
+            "User: {}
+
+Assistant: {}",
+            tools::truncate_str(&prompt, 600),
+            tools::truncate_str(&reply, 900)
+        );
+        let req_msgs = vec![
+            ChatMessage::System(
+                "Write a concise 3-6 word title for this conversation, naming its topic.                  Output ONLY the plain title, with no quotes, emoji or trailing punctuation."
+                    .into(),
+            ),
+            ChatMessage::User(exchange),
+        ];
+        let (_tx, mut rx) = watch::channel(false);
+        let Ok(resp) = providers::complete_streaming(
+            &state.http,
+            &settings,
+            &model,
+            &req_msgs,
+            &[],
+            None,
+            &mut rx,
+            |_| {},
+        )
+        .await
+        else {
+            return;
+        };
+        let Some(title) = clean_title(&resp.text) else {
+            return;
+        };
+        let changed = {
+            let mut guard = state.data.lock().expect("state mutex poisoned");
+            guard
+                .bootstrap
+                .sessions
+                .iter_mut()
+                .find(|s| s.id == session_id && s.title == placeholder)
+                .map(|s| s.title = title.clone())
+                .is_some()
+        };
+        if changed {
+            state.save();
+            state.emit(BackendEvent::SessionUpdated {
+                session_id,
+                title: Some(title),
+                workspace: None,
+                usage: None,
+            });
+        }
+    });
+}
+
+/// The first non-empty line of a model's answer, without quotes, a leading
+/// "Title:" or trailing punctuation. None if nothing sensible is left.
+fn clean_title(raw: &str) -> Option<String> {
+    let line = raw.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let line = line
+        .strip_prefix("Title:")
+        .or_else(|| line.strip_prefix("title:"))
+        .unwrap_or(line)
+        .trim()
+        .trim_start_matches(|c: char| matches!(c, '"' | '\'' | '*' | '#' | '`'))
+        .trim_end_matches(|c: char| matches!(c, '"' | '\'' | '*' | '`' | '.' | '!' | ':'))
+        .trim();
+    (!line.is_empty() && line.chars().count() <= 64).then(|| line.to_string())
 }
 
 /// A small, deterministic reaction policy for persistent bots. It is intentionally
@@ -1122,6 +1167,7 @@ pub async fn run_subagent(
                 state: "working".into(),
                 input: tc.arguments.clone(),
                 output: String::new(),
+                tool: tc.name.clone(),
             };
             state.emit(BackendEvent::SubagentUpdated {
                 session_id,
@@ -1139,6 +1185,7 @@ pub async fn run_subagent(
                 state: "idle".into(),
                 input: tc.arguments.clone(),
                 output: tools::truncate_str(&out, 1500),
+                tool: tc.name.clone(),
             };
             {
                 let mut guard = state.data.lock().expect("state mutex poisoned");
@@ -1936,6 +1983,26 @@ mod tests {
         assert!(msgs
             .iter()
             .any(|m| matches!(m, ChatMessage::Assistant { text, .. } if text == "Forge here: build script needs work.")));
+    }
+
+    #[test]
+    fn chat_titles_are_cleaned_of_quotes_labels_and_punctuation() {
+        assert_eq!(
+            clean_title("\"Grok 4.8 Release News\".").as_deref(),
+            Some("Grok 4.8 Release News")
+        );
+        assert_eq!(
+            clean_title(
+                "
+
+Title: **Rust build fixes**
+extra"
+            )
+            .as_deref(),
+            Some("Rust build fixes")
+        );
+        assert_eq!(clean_title("   "), None);
+        assert_eq!(clean_title(&"word ".repeat(40)), None);
     }
 
     #[test]

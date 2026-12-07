@@ -23,6 +23,44 @@
   corner-shape: var(--corner);
   background: var(--fill-panel);
   box-shadow: var(--edge-panel), var(--lift-3);
+  opacity: 0;
+  transform-origin: top left;
+}
+
+/* It grows out of the point it was opened from, once it has found its place */
+.menu.is-placed {
+  opacity: 1;
+  animation: menu-in var(--glide) var(--ease);
+}
+
+.menu--end {
+  transform-origin: top right;
+}
+
+.menu--rising {
+  transform-origin: bottom left;
+}
+
+.menu--rising.menu--end {
+  transform-origin: bottom right;
+}
+
+@keyframes menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+  }
+}
+
+.menu--rising.is-placed {
+  animation-name: menu-rise;
+}
+
+@keyframes menu-rise {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.97);
+  }
 }
 
 .menu--flush {

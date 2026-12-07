@@ -966,6 +966,7 @@ fn load_persisted_state() -> Option<PersistedState> {
     }
 
     crate::os::decrypt_settings_secrets(&mut persisted.bootstrap.settings);
+    persisted.bootstrap.settings.add_missing_providers();
 
     if persisted.bootstrap.skills.is_empty() {
         persisted.bootstrap.skills = default_skills();

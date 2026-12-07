@@ -7,8 +7,8 @@ use leptos::{ev, prelude::*};
 
 use super::{
     motion::{phase_of, presence, Phase},
-    thread::{ChunkStyle, TextStream},
-    Avatar, Changing, Chip, Glyph, Icon, Look, Markdown,
+    thread::TextStream,
+    Avatar, Changing, Chip, Glyph, Icon, Look, Markdown, StreamingText,
 };
 
 fn has_markdown(text: &str) -> bool {
@@ -369,24 +369,7 @@ pub fn StreamingBubble(
                 <div class="bubble bubble--md rimmed">
                     {move || {
                         if stream.is_streaming() {
-                            view! {
-                                <p class="reply__stream">
-                                    <For each=move || stream.styled_chunks() key=|chunk| chunk.id let:chunk>
-                                        {match chunk.style {
-                                            ChunkStyle::Plain => {
-                                                view! { <span class="reply__chunk">{chunk.text}</span> }.into_any()
-                                            }
-                                            ChunkStyle::Strong => {
-                                                view! { <strong class="reply__chunk">{chunk.text}</strong> }.into_any()
-                                            }
-                                            ChunkStyle::Code => {
-                                                view! { <code class="reply__chunk md__code">{chunk.text}</code> }.into_any()
-                                            }
-                                        }}
-                                    </For>
-                                </p>
-                            }
-                            .into_any()
+                            view! { <StreamingText stream=stream /> }.into_any()
                         } else {
                             view! { <Markdown text=stream.text() /> }.into_any()
                         }

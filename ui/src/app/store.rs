@@ -17,7 +17,7 @@ use super::models;
 use crate::{
     backend::{
         self, commands, AppSettings, BackendEvent, BootstrapState, BusySendMode, ConnectionCheck,
-        EntryKindDto, ReasoningEffort, UsageStats,
+        EntryKindDto, NamedModel, ReasoningEffort, UsageStats, OPENCODE_GO_ID,
     },
     components::{
         LivePlan, Look, Model, ModelChoice, PlanStep, Progress, State, Step, Submission,
@@ -338,7 +338,7 @@ impl Session {
                 _ => None,
             })
             .flatten()
-            .filter(|step| !step.output.is_empty())
+            .filter(|step| step.prints() && !step.output.is_empty())
             .map(|step| (step.title.clone(), step.output.clone()))
             .collect()
     }
@@ -470,6 +470,8 @@ pub struct Store {
     pub checks: RwSignal<Vec<CheckStatus>>,
     /// Models discovered at runtime from the local model server.
     pub discovered_local_models: RwSignal<Vec<String>>,
+    /// Chat models listed by OpenCode Go, loaded by its connection test.
+    pub go_models: RwSignal<Vec<NamedModel>>,
     /// Whether the desktop Tauri shell is attached.
     pub backend_connected: RwSignal<bool>,
     /// Whether the real Rust agent backend answered `bootstrap` and owns live runs.
@@ -480,6 +482,8 @@ pub struct Store {
     pub chat_access: Access,
     /// The models kept to hand, in the order they were kept.
     pub favorites: RwSignal<Vec<String>>,
+    /// Provider names in the order the model picker's rail shows them.
+    pub provider_order: RwSignal<Vec<String>>,
     /// The bot that is the main point of contact, if one is.
     pub primary: RwSignal<Option<u32>>,
     pub current_chat: RwSignal<u32>,
@@ -519,6 +523,7 @@ impl Store {
             initial_settings.permissions.web_freely,
         );
         let favorites = RwSignal::new(initial_settings.favorites.clone());
+        let provider_order = RwSignal::new(initial_settings.provider_order.clone());
         let settings = RwSignal::new(initial_settings);
 
         let skill = |id: &str, name: &str, about: &str, on| Skill {
@@ -569,11 +574,13 @@ impl Store {
             settings,
             checks: RwSignal::new(Vec::new()),
             discovered_local_models: RwSignal::new(Vec::new()),
+            go_models: RwSignal::new(Vec::new()),
             backend_connected: RwSignal::new(backend::is_tauri()),
             backend_ready: RwSignal::new(false),
             toasts: RwSignal::new(Vec::new()),
             chat_access,
             favorites,
+            provider_order,
             primary: RwSignal::new(Some(CHIEF)),
             current_chat: RwSignal::new(1),
             current_bot: RwSignal::new(CHIEF),
@@ -596,6 +603,7 @@ impl Store {
             let run = chat_access.run_freely.get();
             let web = chat_access.web_freely.get();
             let favs = favorites.get();
+            let order = provider_order.get();
             settings.update(|s| {
                 let mut changed = false;
                 if s.default_model != model {
@@ -616,6 +624,10 @@ impl Store {
                 }
                 if s.favorites != favs {
                     s.favorites = favs;
+                    changed = true;
+                }
+                if s.provider_order != order {
+                    s.provider_order = order;
                     changed = true;
                 }
                 if !changed {
@@ -1048,6 +1060,7 @@ impl Store {
                                             },
                                             input: st.input,
                                             output: st.output,
+                                            tool: st.tool,
                                         })
                                         .collect(),
                                 ),
@@ -1147,6 +1160,7 @@ impl Store {
                                     state: parse_state(&st.state),
                                     input: st.input,
                                     output: st.output,
+                                    tool: st.tool,
                                 })
                                 .collect(),
                             messages: sa
@@ -1242,6 +1256,36 @@ impl Store {
         {
             self.auto_discover_local_models();
         }
+        self.auto_load_go_models();
+    }
+
+    /// Quietly loads OpenCode Go's model list on startup when its key is set.
+    fn auto_load_go_models(&self) {
+        if !backend::is_tauri() {
+            return;
+        }
+        let Some(provider) = self.settings.with_untracked(|s| {
+            s.providers
+                .iter()
+                .find(|p| p.id == OPENCODE_GO_ID && p.is_configured())
+                .cloned()
+        }) else {
+            return;
+        };
+        let store = *self;
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Ok(res) = backend::invoke::<_, ConnectionCheck>(
+                commands::TEST_PROVIDER,
+                &serde_json::json!({ "provider": provider }),
+            )
+            .await
+            {
+                if res.ok {
+                    store.go_models.set(res.named_models);
+                    store.set_check(OPENCODE_GO_ID, State::Idle, res.message);
+                }
+            }
+        });
     }
 
     /// Quietly probes the local model server on startup when `auto_discover` is enabled.
@@ -1292,37 +1336,32 @@ impl Store {
     }
 
     pub fn all_models(&self) -> Signal<Vec<Model>> {
-        let discovered = self.discovered_local_models;
-        let settings = self.settings;
-        Signal::derive(move || {
-            let local = discovered.get();
-            let custom = settings.with(|s| s.custom_models.clone());
-            models::catalog(&local, &custom)
-        })
+        let store = *self;
+        Signal::derive(move || store.catalog())
+    }
+
+    fn catalog(&self) -> Vec<Model> {
+        let local = self.discovered_local_models.get();
+        let go = self.go_models.get();
+        let custom = self.settings.with(|s| s.custom_models.clone());
+        models::catalog(&local, &go, &custom)
     }
 
     pub fn model_name(&self, id: &str) -> String {
-        let local = self.discovered_local_models.get();
-        let custom = self.settings.with(|s| s.custom_models.clone());
-        let catalog = models::catalog(&local, &custom);
+        let catalog = self.catalog();
         models::name_in(&catalog, id)
     }
 
     pub fn is_local_model(&self, id: &str) -> bool {
-        let local = self.discovered_local_models.get();
-        let custom = self.settings.with(|s| s.custom_models.clone());
-        let catalog = models::catalog(&local, &custom);
+        let catalog = self.catalog();
         models::is_local_in(&catalog, id)
     }
 
     /// If `model_id` uses a cloud provider whose API key is missing or disabled,
     /// returns that provider's display name so the UI can guide the user to Settings.
     pub fn missing_provider_for(&self, model_id: &str) -> Option<String> {
-        let local = self.discovered_local_models.get();
-        let (custom, providers) = self
-            .settings
-            .with(|s| (s.custom_models.clone(), s.providers.clone()));
-        let catalog = models::catalog(&local, &custom);
+        let catalog = self.catalog();
+        let providers = self.settings.with(|s| s.providers.clone());
         let provider_id = models::provider_id_for(&catalog, model_id)?;
         let provider = providers.iter().find(|p| p.id == provider_id)?;
         (!provider.is_configured()).then(|| provider.name.clone())
@@ -1340,6 +1379,7 @@ impl Store {
             .web_freely
             .set(next.permissions.web_freely);
         self.favorites.set(next.favorites.clone());
+        self.provider_order.set(next.provider_order.clone());
         self.settings.set(next);
     }
 
@@ -1394,6 +1434,9 @@ impl Store {
                 .await
                 {
                     Ok(res) if res.ok => {
+                        if provider_id == OPENCODE_GO_ID {
+                            store.go_models.set(res.named_models);
+                        }
                         let detail = res
                             .latency_ms
                             .map(|ms| format!("{} · {ms} ms", res.message))
@@ -1631,17 +1674,7 @@ impl Store {
             models: self.all_models(),
             chosen: self.access(bot).model,
             favorites: self.favorites,
-        }
-    }
-
-    /// What may be done without asking, in a few words.
-    pub fn permissions_of(&self, bot: Option<u32>) -> &'static str {
-        let access = self.access(bot);
-        match (access.edit_freely.get(), access.run_freely.get()) {
-            (false, false) => "asks first",
-            (true, false) => "edits without asking",
-            (false, true) => "runs commands without asking",
-            (true, true) => "edits and runs without asking",
+            provider_order: self.provider_order,
         }
     }
 
@@ -3063,6 +3096,7 @@ impl Store {
                 fault,
                 input,
                 output,
+                tool,
             } => {
                 let state = if fault {
                     State::Fault
@@ -3077,6 +3111,7 @@ impl Store {
                     state,
                     input,
                     output,
+                    tool,
                 };
                 self.edit(session_id, |s| {
                     if let Some(entry) = s.entries.last_mut() {
@@ -3369,6 +3404,7 @@ impl Store {
                                 state: parse_state(&st.state),
                                 input: st.input,
                                 output: st.output,
+                                tool: st.tool,
                             };
                             if let Some(existing) =
                                 sa.steps.iter_mut().find(|x| x.title == converted.title)
@@ -3907,6 +3943,7 @@ fn step_with_input(title: &str, detail: &str, state: State, input: &str, output:
         state,
         input: input.into(),
         output: output.into(),
+        tool: String::new(),
     }
 }
 

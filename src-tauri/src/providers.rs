@@ -1,5 +1,5 @@
 //! Multi-provider streaming LLM client: Anthropic Messages API, OpenAI /
-//! OpenAI-compatible / Ollama / LM Studio Chat Completions, and Google Gemini.
+//! OpenAI-compatible / OpenCode Go / Ollama / LM Studio Chat Completions, and Google Gemini.
 
 use std::time::{Duration, Instant};
 
@@ -10,9 +10,17 @@ use serde_json::{json, Value};
 use tokio::sync::watch;
 
 use crate::protocol::{
-    AppSettings, ConnectionCheck, LocalProtocol, LocalServerConfig, ProviderConfig, ProviderKind,
-    ReasoningEffort, UsageStats,
+    AppSettings, ConnectionCheck, LocalProtocol, LocalServerConfig, NamedModel, ProviderConfig,
+    ProviderKind, ReasoningEffort, UsageStats, OPENCODE_GO_ID,
 };
+
+/// UI model IDs for OpenCode Go carry this prefix (OpenCode's own `opencode-go/<model-id>`
+/// form) so they never collide with the same model offered directly by Anthropic or OpenAI.
+pub const OPENCODE_GO_PREFIX: &str = "opencode-go/";
+
+/// Smallest `limit.output` among paid Go chat models in https://opencode.ai/inference/go/v1/models
+/// (Hy4, Step 5, Qwen3.7 Plus, Gemini 4 Argon), so any max-output setting fits every Go model.
+const OPENCODE_GO_MAX_OUTPUT: u32 = 65_536;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ToolDefinition {
@@ -76,6 +84,15 @@ pub fn resolve_route(settings: &AppSettings, model_id: &str) -> Result<ResolvedR
         return Err(anyhow!("No model selected."));
     }
     let lower = model.to_ascii_lowercase();
+
+    if lower.starts_with(OPENCODE_GO_PREFIX) {
+        let provider = settings
+            .providers
+            .iter()
+            .find(|p| p.id == OPENCODE_GO_ID)
+            .ok_or_else(|| anyhow!("OpenCode Go is missing from Settings → Providers."))?;
+        return provider_route(provider, &model[OPENCODE_GO_PREFIX.len()..]);
+    }
 
     // Check custom models first to see if they explicitly target a named provider
     if let Some(custom) = settings.custom_models.iter().find(|m| m.id == model) {
@@ -147,13 +164,34 @@ fn provider_route(provider: &ProviderConfig, model: &str) -> Result<ResolvedRout
             provider.name
         ));
     }
+    let base = provider.base_url.trim().trim_end_matches('/');
+    let base_url = if provider.kind == ProviderKind::OpenCodeGo {
+        opencode_go_chat_base(base)
+    } else {
+        base.to_string()
+    };
     Ok(ResolvedRoute {
         kind: provider.kind,
-        base_url: provider.base_url.trim_end_matches('/').to_string(),
+        base_url,
         api_key: provider.api_key.trim().to_string(),
         model: model.to_string(),
         is_local: false,
     })
+}
+
+/// Go's OpenAI Chat Completions base: the plan base URL plus `/openai/v1`
+/// (https://opencode.ai/docs/console/harnesses, "Base URLs").
+fn opencode_go_chat_base(base: &str) -> String {
+    if base.ends_with("/openai/v1") {
+        base.to_string()
+    } else {
+        format!("{base}/openai/v1")
+    }
+}
+
+/// Go's plan base URL (`https://opencode.ai/inference/go`), for `/v1/models` and `/v1/usage`.
+fn opencode_go_plan_base(base: &str) -> &str {
+    base.strip_suffix("/openai/v1").unwrap_or(base)
 }
 
 fn local_route(local: &LocalServerConfig, model: &str) -> ResolvedRoute {
@@ -196,6 +234,9 @@ where
         ProviderKind::Anthropic | ProviderKind::OpenAi | ProviderKind::OpenAiCompatible => {
             settings.max_output_tokens.clamp(512, 128_000)
         }
+        ProviderKind::OpenCodeGo => settings
+            .max_output_tokens
+            .clamp(512, OPENCODE_GO_MAX_OUTPUT),
     };
 
     // Deterministic tool order keeps prefix hashes byte-identical across turns
@@ -230,7 +271,7 @@ where
             )
             .await?
         }
-        ProviderKind::OpenAi | ProviderKind::OpenAiCompatible => {
+        ProviderKind::OpenAi | ProviderKind::OpenAiCompatible | ProviderKind::OpenCodeGo => {
             stream_openai_compat(
                 http,
                 &route,
@@ -316,6 +357,9 @@ where
     let mut req = http.post(&url).json(&body);
     if !route.api_key.is_empty() {
         req = req.bearer_auth(&route.api_key);
+    }
+    if route.kind == ProviderKind::OpenCodeGo {
+        req = req.header("x-opencode-session", opencode_session_id(cache_key));
     }
 
     let response = tokio::select! {
@@ -452,6 +496,21 @@ where
         tool_calls,
         usage,
     })
+}
+
+/// Go requires a stable `x-opencode-session` per conversation (https://opencode.ai/docs/go/,
+/// "Where can I use it?"). Chat turns reuse the session's cache key; one-off utility calls
+/// (titles, memory) are single requests and get a fresh ID.
+fn opencode_session_id(cache_key: Option<&str>) -> String {
+    match cache_key.filter(|k| !k.is_empty()) {
+        Some(key) => key.to_string(),
+        None => {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            format!("nil-agent-oneshot-{nanos}")
+        }
+    }
 }
 
 /// Splits `<think>...</think>` blocks emitted by local reasoning models (DeepSeek/Qwen)
@@ -861,6 +920,7 @@ pub async fn test_provider(
             message: format!("Enter a {} API key first.", provider.name),
             models: Vec::new(),
             latency_ms: None,
+            named_models: Vec::new(),
         };
     }
     let base = provider.base_url.trim().trim_end_matches('/');
@@ -870,7 +930,12 @@ pub async fn test_provider(
             message: "Enter a base URL first.".into(),
             models: Vec::new(),
             latency_ms: None,
+            named_models: Vec::new(),
         };
+    }
+
+    if provider.kind == ProviderKind::OpenCodeGo {
+        return test_opencode_go(http, provider.api_key.trim(), opencode_go_plan_base(base)).await;
     }
 
     let started = Instant::now();
@@ -882,7 +947,7 @@ pub async fn test_provider(
         ProviderKind::Google => http
             .get(format!("{base}/v1beta/models"))
             .header("x-goog-api-key", provider.api_key.trim()),
-        ProviderKind::OpenAi | ProviderKind::OpenAiCompatible => http
+        ProviderKind::OpenAi | ProviderKind::OpenAiCompatible | ProviderKind::OpenCodeGo => http
             .get(format!("{base}/models"))
             .bearer_auth(provider.api_key.trim()),
     };
@@ -904,6 +969,7 @@ pub async fn test_provider(
                     message: msg,
                     models,
                     latency_ms,
+                    named_models: Vec::new(),
                 }
             } else {
                 ConnectionCheck {
@@ -911,6 +977,7 @@ pub async fn test_provider(
                     message: format!("HTTP {status}: {}", extract_api_error(&text)),
                     models: Vec::new(),
                     latency_ms,
+                    named_models: Vec::new(),
                 }
             }
         }
@@ -919,7 +986,69 @@ pub async fn test_provider(
             message: format!("Could not reach {base}: {err}"),
             models: Vec::new(),
             latency_ms: None,
+            named_models: Vec::new(),
         },
+    }
+}
+
+/// Go's model list is public, so the key is checked against the usage endpoint first
+/// (401 without a valid key, 403 for a key Go does not cover; https://opencode.ai/docs/go/).
+async fn test_opencode_go(http: &reqwest::Client, api_key: &str, base: &str) -> ConnectionCheck {
+    let failed = |message: String, latency_ms: Option<u64>| ConnectionCheck {
+        ok: false,
+        message,
+        models: Vec::new(),
+        latency_ms,
+        named_models: Vec::new(),
+    };
+    let started = Instant::now();
+    let usage = http
+        .get(format!("{base}/v1/usage"))
+        .bearer_auth(api_key)
+        .timeout(Duration::from_secs(12))
+        .send()
+        .await;
+    let latency_ms = Some(started.elapsed().as_millis() as u64);
+    match usage {
+        Ok(resp) if resp.status().is_success() => {}
+        Ok(resp) => {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return failed(
+                format!("HTTP {status}: {}", extract_api_error(&text)),
+                latency_ms,
+            );
+        }
+        Err(err) => return failed(format!("Could not reach {base}: {err}"), None),
+    }
+
+    let listed = http
+        .get(format!("{base}/v1/models"))
+        .bearer_auth(api_key)
+        .timeout(Duration::from_secs(12))
+        .send()
+        .await;
+    let named_models = match listed {
+        Ok(resp) if resp.status().is_success() => {
+            parse_opencode_go_models(&resp.text().await.unwrap_or_default())
+        }
+        Ok(resp) => {
+            return failed(
+                format!(
+                    "Key accepted, but the model list returned HTTP {}",
+                    resp.status()
+                ),
+                latency_ms,
+            )
+        }
+        Err(err) => return failed(format!("Could not list models: {err}"), latency_ms),
+    };
+    ConnectionCheck {
+        ok: true,
+        message: format!("Connected · {} models", named_models.len()),
+        models: named_models.iter().map(|m| m.id.clone()).collect(),
+        latency_ms,
+        named_models,
     }
 }
 
@@ -934,6 +1063,7 @@ pub async fn discover_local_models(
             message: "Enter a local server address first.".into(),
             models: Vec::new(),
             latency_ms: None,
+            named_models: Vec::new(),
         };
     }
 
@@ -970,6 +1100,7 @@ pub async fn discover_local_models(
                     message: msg,
                     models,
                     latency_ms,
+                    named_models: Vec::new(),
                 };
             }
             Ok(resp) => {
@@ -990,6 +1121,7 @@ pub async fn discover_local_models(
         },
         models: Vec::new(),
         latency_ms: None,
+        named_models: Vec::new(),
     }
 }
 
@@ -1022,6 +1154,44 @@ fn parse_models_list(raw: &str) -> Vec<String> {
     out.sort();
     out.dedup();
     out
+}
+
+/// Parses `GET /inference/go/v1/models` (OpenAI list shape plus OpenCode metadata), keeping
+/// chat models only: decision and embedding models can't hold a conversation, and free
+/// (zero-cost) chat models answer 403 outside OpenCode's own apps
+/// (https://opencode.ai/docs/console/api/inference).
+fn parse_opencode_go_models(raw: &str) -> Vec<NamedModel> {
+    let Ok(v) = serde_json::from_str::<Value>(raw) else {
+        return Vec::new();
+    };
+    let Some(items) = v.get("data").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let price = |item: &Value, side: &str| {
+        item.pointer(&format!("/cost/text/{side}/price"))
+            .and_then(Value::as_f64)
+    };
+    items
+        .iter()
+        .filter(|item| item.get("type").and_then(Value::as_str).unwrap_or("chat") == "chat")
+        .filter(|item| !(price(item, "input") == Some(0.0) && price(item, "output") == Some(0.0)))
+        .filter_map(|item| {
+            let id = item.get("id").and_then(Value::as_str)?.trim();
+            if id.is_empty() {
+                return None;
+            }
+            let name = item
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .unwrap_or(id);
+            Some(NamedModel {
+                id: id.to_string(),
+                name: name.to_string(),
+            })
+        })
+        .collect()
 }
 
 fn extract_api_error(body: &str) -> String {
@@ -1128,8 +1298,12 @@ fn build_openai_payload(
         "messages": api_messages,
         "stream": true,
         "max_tokens": max_tokens,
-        "temperature": temperature,
     });
+    // Several Go models report `capabilities.temperature: false` (e.g. Kimi K3), so Go
+    // gets each model's own default instead.
+    if route.kind != ProviderKind::OpenCodeGo {
+        body["temperature"] = json!(temperature);
+    }
     if !route.is_local {
         body["stream_options"] = json!({ "include_usage": true });
     }
@@ -1406,6 +1580,89 @@ mod tests {
         );
         assert_eq!(body["prompt_cache_key"], "nil-agent-s42");
         assert_eq!(body["messages"][1]["reasoning_content"], "need to inspect main.rs");
+    }
+
+    #[test]
+    fn parses_opencode_go_chat_models_only() {
+        // Trimmed from GET https://opencode.ai/inference/go/v1/models (2026-12-07).
+        let raw = r#"{"object":"list","data":[
+            {"id":"kimi-k3","name":"Kimi K3","type":"chat",
+             "cost":{"text":{"input":{"price":3},"output":{"price":15}}}},
+            {"id":"claude-haiku-5-5","name":"Claude Haiku 5.5","type":"chat",
+             "cost":{"text":{"input":{"price":0.1},"output":{"price":0.5}}}},
+            {"id":"beam-contributor","name":"Beam Contributor","type":"chat",
+             "cost":{"text":{"input":{"price":0},"output":{"price":0}}}},
+            {"id":"jev-1.14","name":"Jev 1.14","type":"decision"},
+            {"id":"text-embedding-3-small","name":"text-embedding-3-small","type":"embedding"}
+        ]}"#;
+        let models = parse_opencode_go_models(raw);
+        let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["kimi-k3", "claude-haiku-5-5"]);
+        assert_eq!(models[0].name, "Kimi K3");
+        assert!(parse_opencode_go_models("not json").is_empty());
+    }
+
+    #[test]
+    fn opencode_go_routes_by_prefix_to_chat_completions_base() {
+        let mut settings = AppSettings::default();
+        let go = settings
+            .providers
+            .iter_mut()
+            .find(|p| p.id == OPENCODE_GO_ID)
+            .expect("Go is a default provider");
+        go.api_key = "test".into();
+        let route = resolve_route(&settings, "opencode-go/claude-haiku-5-5").expect("Go route");
+        assert_eq!(route.kind, ProviderKind::OpenCodeGo);
+        assert_eq!(route.model, "claude-haiku-5-5");
+        assert_eq!(route.base_url, "https://opencode.ai/inference/go/openai/v1");
+        assert!(!route.is_local);
+        // The bare ID still means Anthropic's own API.
+        let direct = resolve_route(&settings, "claude-haiku-5-5");
+        assert!(direct.is_err(), "Anthropic has no key in this test");
+    }
+
+    #[test]
+    fn opencode_go_payload_omits_temperature_and_openai_only_fields() {
+        let route = ResolvedRoute {
+            kind: ProviderKind::OpenCodeGo,
+            base_url: "https://opencode.ai/inference/go/openai/v1".into(),
+            api_key: "test".into(),
+            model: "kimi-k3".into(),
+            is_local: false,
+        };
+        let msgs = vec![ChatMessage::User("hi".into())];
+        let body = build_openai_payload(
+            &route,
+            &msgs,
+            &[],
+            Some("nil-agent-s7"),
+            0.6,
+            32_768,
+            ReasoningEffort::High,
+        );
+        assert_eq!(body["model"], "kimi-k3");
+        assert_eq!(body["max_tokens"], 32_768);
+        assert_eq!(body["stream"], true);
+        assert!(body.get("temperature").is_none());
+        assert!(body.get("prompt_cache_key").is_none());
+        assert!(body.get("reasoning_effort").is_none());
+        assert_eq!(body["stream_options"]["include_usage"], true);
+        assert_eq!(opencode_session_id(Some("nil-agent-s7")), "nil-agent-s7");
+        assert!(opencode_session_id(None).starts_with("nil-agent-oneshot-"));
+    }
+
+    #[test]
+    fn saved_settings_gain_new_default_providers_before_custom() {
+        let mut settings = AppSettings::default();
+        settings.providers.retain(|p| p.id != OPENCODE_GO_ID);
+        settings.add_missing_providers();
+        let ids: Vec<&str> = settings.providers.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["anthropic", "openai", "google", OPENCODE_GO_ID, "custom"]
+        );
+        settings.add_missing_providers();
+        assert_eq!(settings.providers.len(), 5);
     }
 
     #[test]

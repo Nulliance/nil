@@ -103,6 +103,17 @@ pub fn Composer(
         }
     };
 
+    // Opening any conversation (a new chat, a chat, a bot or a group) puts the
+    // keyboard in the box, so typing can start at once. Each of those views is
+    // built afresh when it opens, so this runs every time one is opened.
+    Effect::new(move |_| {
+        request_animation_frame(move || {
+            if let Some(el) = input.try_get_untracked().flatten() {
+                let _ = el.focus();
+            }
+        });
+    });
+
     // Replying or editing starts with the keyboard in the box
     let heading = Memo::new(move |_| context.with(|c| c.as_ref().map(|c| c.0.clone())));
     Effect::new(move |_| {
