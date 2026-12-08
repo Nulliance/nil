@@ -226,7 +226,13 @@ Then in **Settings → Models & generation**:
 - **Default model** and **Utility model** (a cheaper model for small chores:
   chat titles and extracting durable facts when a conversation is compacted).
   Star favourites to keep them at the top of the picker.
-- **Reasoning**: Off, Low, Medium (default) or High.
+- **Reasoning**: Off, Low, Medium (default) or High. It can also be set from
+  the model picker in the message box. For a model that takes it, the picker
+  shows an **Effort** column and the model button shows the effort beside the
+  name. Claude through Anthropic's API takes all four. OpenAI's reasoning
+  models (the o-series and GPT-5 onwards), Claude Code and Codex always
+  reason, so they take Low to High, and run at Low when it is Off. Other
+  models ignore it, and the picker leaves it out.
 - **Response style**: Focused, Balanced (default) or Creative.
 - **Context window**: each model's own window, as its provider reports it.
   **Context window when unknown** (256K by default) covers models whose

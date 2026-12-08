@@ -1733,11 +1733,24 @@ impl Store {
 
     /// The model a bot uses, or that chats do, and what else it could be.
     pub fn model_choice(&self, bot: Option<u32>) -> ModelChoice {
+        self.choice_of(self.all_models(), self.access(bot).model)
+    }
+
+    /// A picker over `models`, choosing into `chosen`, with the kept models,
+    /// the rail's order and how hard models think.
+    pub fn choice_of(&self, models: Signal<Vec<Model>>, chosen: RwSignal<String>) -> ModelChoice {
+        let settings = self.settings;
         ModelChoice {
-            models: self.all_models(),
-            chosen: self.access(bot).model,
+            models,
+            chosen,
             favorites: self.favorites,
             provider_order: self.provider_order,
+            effort: Signal::derive(move || settings.with(|s| s.reasoning)),
+            set_effort: Callback::new(move |effort| {
+                if settings.with_untracked(|s| s.reasoning) != effort {
+                    settings.update(|s| s.reasoning = effort);
+                }
+            }),
         }
     }
 

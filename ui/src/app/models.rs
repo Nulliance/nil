@@ -2,7 +2,10 @@
 //! local models or user-added custom models from Settings.
 
 use crate::{
-    backend::{CustomModelConfig, MakerBrand, NamedModel, CLAUDE_CODE_ID, CODEX_ID, OPENCODE_GO_ID},
+    backend::{
+        CustomModelConfig, MakerBrand, NamedModel, ReasoningEffort, CLAUDE_CODE_ID, CODEX_ID,
+        OPENCODE_GO_ID,
+    },
     components::{Brand, Model, Provider},
 };
 
@@ -86,7 +89,42 @@ fn builtin(id: &str, name: &str, maker: Brand, prov: &str) -> Model {
         name: name.into(),
         maker: Some(maker),
         provider: provider_by_name(prov),
+        efforts: efforts_for(id, prov),
     }
+}
+
+/// Claude through Anthropic's API can also not think at all.
+const THINKING: [ReasoningEffort; 4] = [
+    ReasoningEffort::Off,
+    ReasoningEffort::Low,
+    ReasoningEffort::Medium,
+    ReasoningEffort::High,
+];
+/// Models that always reason, and only take how hard.
+const REASONING: [ReasoningEffort; 3] =
+    [ReasoningEffort::Low, ReasoningEffort::Medium, ReasoningEffort::High];
+
+/// The efforts a model can be asked for, as the backend sends them; none
+/// where it sends nothing.
+pub fn efforts_for(id: &str, provider: &str) -> &'static [ReasoningEffort] {
+    let id = id.to_ascii_lowercase();
+    match provider {
+        CLAUDE_CODE_PROVIDER | CODEX_PROVIDER => &REASONING,
+        ANTHROPIC_PROVIDER if id.starts_with("claude") => &THINKING,
+        OPENAI_PROVIDER if openai_reasons(&id) => &REASONING,
+        _ => &[],
+    }
+}
+
+/// OpenAI's reasoning models: the o-series, and GPT-5 onwards.
+fn openai_reasons(id: &str) -> bool {
+    if ["o1", "o3", "o4"].iter().any(|series| id.starts_with(series)) {
+        return true;
+    }
+    id.strip_prefix("gpt-")
+        .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
+        .and_then(|major| major.parse::<u32>().ok())
+        .is_some_and(|major| major >= 5)
 }
 
 /// The current line of each maker, plus any discovered local models, the models listed by
@@ -142,6 +180,7 @@ pub fn catalog(
             name,
             maker: Some(CODEX),
             provider: provider_by_name(CODEX_PROVIDER),
+            efforts: &REASONING,
         });
     }
 
@@ -154,6 +193,7 @@ pub fn catalog(
                     name: local_id.clone(),
                     maker: infer_brand(local_id),
                     provider: provider_by_name(LOCAL_PROVIDER),
+                    efforts: &[],
                 },
             );
         }
@@ -168,6 +208,7 @@ pub fn catalog(
                 // A maker with a logo keeps it; the rest (Kimi, GLM, DeepSeek…) show Go's.
                 maker: infer_brand(&go.id).or(Some(OPENCODE)),
                 provider: provider_by_name(OPENCODE_GO_PROVIDER),
+                efforts: &[],
             });
         }
     }
@@ -191,6 +232,7 @@ pub fn catalog(
                 },
                 maker: brand_for(item.maker),
                 provider: provider_by_name(prov_name),
+                efforts: efforts_for(&item.id, prov_name),
             });
         }
     }

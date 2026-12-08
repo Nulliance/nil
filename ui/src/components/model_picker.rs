@@ -7,6 +7,7 @@ use leptos::{ev, html, prelude::*, wasm_bindgen::JsCast};
 use web_sys::{ScrollIntoViewOptions, ScrollLogicalPosition};
 
 use super::{light::follow_pointer, Glyph, Icon, Kbd, Menu, TextField};
+use crate::backend::{ReasoningEffort, REASONING_EFFORTS};
 
 /// A maker's logo, kept in `logos`.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -31,6 +32,9 @@ pub struct Model {
     /// Who made it, whoever runs it. None falls back to the local machine icon.
     pub maker: Option<Brand>,
     pub provider: Provider,
+    /// How hard it can be asked to think, least first; empty where that
+    /// cannot be chosen.
+    pub efforts: &'static [ReasoningEffort],
 }
 
 /// What can be chosen, what is, and what is kept to hand.
@@ -44,9 +48,32 @@ pub struct ModelChoice {
     /// Provider names in the order the rail shows them, as the person arranged
     /// them. Providers not listed follow in their natural order.
     pub provider_order: RwSignal<Vec<String>>,
+    /// How hard models think, one setting for every model that can be asked.
+    pub effort: Signal<ReasoningEffort>,
+    pub set_effort: Callback<ReasoningEffort>,
+}
+
+/// What an effort is called.
+fn effort_name(effort: ReasoningEffort) -> &'static str {
+    REASONING_EFFORTS
+        .iter()
+        .find(|(_, e)| *e == effort)
+        .map_or("", |(name, _)| *name)
 }
 
 impl ModelChoice {
+    /// The effort the chosen model runs at, if it can be asked for one. A
+    /// model that cannot go as low as the setting runs at its least.
+    fn effort_now(&self) -> Option<ReasoningEffort> {
+        let levels = self.current().efforts;
+        let set = self.effort.get();
+        if levels.contains(&set) {
+            Some(set)
+        } else {
+            levels.first().copied()
+        }
+    }
+
     fn find(&self, id: &str) -> Option<Model> {
         self.models
             .with(|all| all.iter().find(|model| model.id == id).cloned())
@@ -68,6 +95,7 @@ impl ModelChoice {
                     name: "This machine".into(),
                     brand: None,
                 },
+                efforts: &[],
             })
     }
 
@@ -181,7 +209,14 @@ pub fn ModelPicker(
             node_ref=trigger
             aria-haspopup="dialog"
             aria-expanded=move || open.with(Option::is_some).to_string()
-            aria-label=move || format!("Model: {}", choice.current().name)
+            aria-label=move || match choice.effort_now() {
+                Some(effort) => format!(
+                    "Model: {}, {} effort",
+                    choice.current().name,
+                    effort_name(effort).to_lowercase()
+                ),
+                None => format!("Model: {}", choice.current().name),
+            }
             title=move || {
                 let model = choice.current();
                 format!("{} · {}", model.name, model.provider.name)
@@ -191,6 +226,9 @@ pub fn ModelPicker(
         >
             {move || view! { <BrandMark brand=choice.current().maker /> }}
             <span class="model-trigger__name">{move || choice.current().name}</span>
+            {move || choice.effort_now().map(|effort| view! {
+                <span class="model-trigger__effort">{effort_name(effort)}</span>
+            })}
         </button>
         {move || {
             open.get()
@@ -719,6 +757,43 @@ fn ModelList(choice: ModelChoice, on_done: Callback<()>) -> impl IntoView {
                     </p>
                 </Show>
             </div>
+            {move || {
+                let levels = choice.current().efforts;
+                (!levels.is_empty()).then(|| view! {
+                    <div class="picker__effort" role="group" aria-label="Effort">
+                        <p class="picker__heading">"Effort"</p>
+                        <ul class="picker__list picker__list--effort">
+                            {levels
+                                .iter()
+                                .map(|&level| {
+                                    let chosen = move || choice.effort_now() == Some(level);
+                                    view! {
+                                        <li class="picker__row">
+                                            <button
+                                                type="button"
+                                                class="picker__pick"
+                                                aria-pressed=move || chosen().to_string()
+                                                on:mousedown=move |event: ev::MouseEvent| {
+                                                    event.prevent_default()
+                                                }
+                                                on:click=move |_| choice.set_effort.run(level)
+                                            >
+                                                <span class="picker__name">{effort_name(level)}</span>
+                                                <Show when=move || level == ReasoningEffort::default()>
+                                                    <span class="picker__from">"Default"</span>
+                                                </Show>
+                                                <Show when=chosen>
+                                                    <span class="picker__check"><Icon glyph=Glyph::Check /></span>
+                                                </Show>
+                                            </button>
+                                        </li>
+                                    }
+                                })
+                                .collect_view()}
+                        </ul>
+                    </div>
+                })
+            }}
         </div>
     }
 }

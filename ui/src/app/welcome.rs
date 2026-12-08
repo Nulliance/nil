@@ -17,7 +17,7 @@ use crate::{
         RESPONSE_STYLES,
     },
     components::{
-        brand_choices, choices, icon_choices, transition, Brand, Button, Glyph, Model, ModelChoice,
+        brand_choices, choices, icon_choices, transition, Brand, Button, Glyph, Model,
         ModelPicker, Panel, Size, State, Status, TextField, Tone,
     },
     theme::{Appearance, SKIN_CHOICES, THEME_CHOICES},
@@ -371,12 +371,7 @@ fn ChooseModel(store: Store, steps: Steps) -> impl IntoView {
             }
         }
     });
-    let choice = ModelChoice {
-        models,
-        chosen,
-        favorites: store.favorites,
-        provider_order: store.provider_order,
-    };
+    let choice = store.choice_of(models, chosen);
     let reasoning = bind_copy(store.settings, |s| s.reasoning, |s, v| s.reasoning = v);
     let style = bind_copy(
         store.settings,

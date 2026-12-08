@@ -1687,6 +1687,19 @@ fn friendly_http_error(route: &ResolvedRoute, err: reqwest::Error) -> anyhow::Er
     }
 }
 
+/// OpenAI's reasoning models: the o-series, and GPT-5 onwards.
+fn openai_reasons(model: &str) -> bool {
+    let model = model.to_ascii_lowercase();
+    if ["o1", "o3", "o4"].iter().any(|series| model.starts_with(series)) {
+        return true;
+    }
+    model
+        .strip_prefix("gpt-")
+        .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
+        .and_then(|major| major.parse::<u32>().ok())
+        .is_some_and(|major| major >= 5)
+}
+
 /// Builds an OpenAI / OpenAI-compatible / DeepSeek chat completions request with:
 /// - `prompt_cache_key` for session-level KV cache routing on OpenAI
 /// - `reasoning_content` preserved on active tool-loop assistant turns (DeepSeek Harness pattern)
@@ -1758,9 +1771,17 @@ fn build_openai_payload(
         "stream": true,
         "max_tokens": max_tokens,
     });
+    // OpenAI's reasoning models take their limit as `max_completion_tokens`
+    // and refuse any temperature but their own
+    let reasons = route.kind == ProviderKind::OpenAi && openai_reasons(&route.model);
+    if reasons {
+        if let Some(limit) = body.as_object_mut().and_then(|b| b.remove("max_tokens")) {
+            body["max_completion_tokens"] = limit;
+        }
+    }
     // Several Go models report `capabilities.temperature: false` (e.g. Kimi K3), so Go
     // gets each model's own default instead.
-    if route.kind != ProviderKind::OpenCodeGo {
+    if route.kind != ProviderKind::OpenCodeGo && !reasons {
         body["temperature"] = json!(temperature);
     }
     if !route.is_local {
@@ -1770,17 +1791,12 @@ fn build_openai_payload(
         if let Some(key) = cache_key.filter(|k| !k.is_empty()) {
             body["prompt_cache_key"] = json!(key);
         }
-        if (route.model.starts_with("o1")
-            || route.model.starts_with("o3")
-            || route.model.starts_with("o4")
-            || route.model.starts_with("gpt-5"))
-            && reasoning != ReasoningEffort::Off
-        {
+        if reasons {
+            // These always reason, so the least they are asked for is a little
             let effort = match reasoning {
-                ReasoningEffort::Low => "low",
+                ReasoningEffort::Off | ReasoningEffort::Low => "low",
                 ReasoningEffort::Medium => "medium",
                 ReasoningEffort::High => "high",
-                ReasoningEffort::Off => "low",
             };
             body["reasoning_effort"] = json!(effort);
         }
@@ -2239,6 +2255,37 @@ mod tests {
         assert_eq!(body["stream_options"]["include_usage"], true);
         assert_eq!(opencode_session_id(Some("nil-agent-s7")), "nil-agent-s7");
         assert!(opencode_session_id(None).starts_with("nil-agent-oneshot-"));
+    }
+
+    #[test]
+    fn openai_reasoning_models_get_effort_and_their_own_limits() {
+        assert!(openai_reasons("gpt-6.2-astra"));
+        assert!(openai_reasons("gpt-5-mini"));
+        assert!(openai_reasons("o4-mini"));
+        assert!(!openai_reasons("gpt-4.1"));
+        assert!(!openai_reasons("gpt-oss-120b"));
+
+        let route = ResolvedRoute {
+            kind: ProviderKind::OpenAi,
+            base_url: "https://api.openai.com/v1".into(),
+            api_key: "test".into(),
+            model: "gpt-6.2-astra".into(),
+            is_local: false,
+        };
+        let msgs = vec![ChatMessage::User("hi".into())];
+        let body = build_openai_payload(&route, &msgs, &[], None, 0.6, 32_768, ReasoningEffort::High);
+        assert_eq!(body["reasoning_effort"], "high");
+        assert_eq!(body["max_completion_tokens"], 32_768);
+        assert!(body.get("max_tokens").is_none());
+        assert!(body.get("temperature").is_none());
+        let off = build_openai_payload(&route, &msgs, &[], None, 0.6, 32_768, ReasoningEffort::Off);
+        assert_eq!(off["reasoning_effort"], "low");
+
+        let older = ResolvedRoute { model: "gpt-4.1".into(), ..route };
+        let body = build_openai_payload(&older, &msgs, &[], None, 0.6, 32_768, ReasoningEffort::High);
+        assert!(body.get("reasoning_effort").is_none());
+        assert_eq!(body["max_tokens"], 32_768);
+        assert!(body.get("temperature").is_some());
     }
 
     #[test]

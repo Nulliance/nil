@@ -14,7 +14,7 @@ use super::{
     Frame, View,
 };
 use crate::components::{
-    Avatar, Button, Glyph, Look, LookEditor, Mark, ModelChoice, ModelPicker, Panel, Plan, Size,
+    Avatar, Button, Glyph, Look, LookEditor, Mark, ModelPicker, Panel, Plan, Size,
     State, Status, TextField, Tone,
 };
 
@@ -489,12 +489,7 @@ pub fn NewBot(store: Store, frame: Frame) -> impl IntoView {
     let instructions = RwSignal::new(String::new());
     let workspace = RwSignal::new(String::new());
     let model = RwSignal::new(store.chat_access.model.get_untracked());
-    let choice = ModelChoice {
-        models: store.all_models(),
-        chosen: model,
-        favorites: store.favorites,
-        provider_order: store.provider_order,
-    };
+    let choice = store.choice_of(store.all_models(), model);
     // Its look follows its name until one is picked
     let look = RwSignal::new(Look::suggested(""));
     let picked = RwSignal::new(false);

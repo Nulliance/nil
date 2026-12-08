@@ -27,6 +27,13 @@
   white-space: nowrap;
 }
 
+/* The effort it runs at, quieter than its name */
+.model-trigger__effort {
+  flex: none;
+  color: var(--ink-3);
+  line-height: var(--icon-lg);
+}
+
 .brand-mark {
   display: flex;
   flex: none;
@@ -55,6 +62,38 @@
   display: flex;
   width: min(360px, calc(100vw - var(--space-4)));
   height: min(346px, calc(100vh - var(--space-4)));
+}
+
+/* A model that can be asked how hard to think brings its efforts alongside */
+.picker:has(.picker__effort) {
+  width: min(536px, calc(100vw - var(--space-4)));
+}
+
+/* ---------- Effort ---------- */
+
+.picker__effort {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: 176px;
+  padding-left: 2px;
+  background: var(--fill-seam-upright) left / 2px 100% no-repeat;
+}
+
+.picker__heading {
+  margin: 0;
+  padding: var(--space-3) var(--space-4) 0;
+  color: var(--ink-3);
+  font-size: var(--size-xs);
+}
+
+.picker__list--effort {
+  flex: none;
+}
+
+/* An effort's name is short, and shown whole */
+.picker__list--effort .picker__name {
+  flex: none;
 }
 
 /* ---------- Rail ---------- */
@@ -290,4 +329,8 @@
   .picker__star {
     opacity: 1;
   }
+}
+
+.picker__list--effort .picker__row:hover {
+  background: rgb(var(--key) / 0.12);
 }
