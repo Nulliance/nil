@@ -8,7 +8,8 @@ use leptos::{ev, prelude::*};
 use super::{
     motion::{phase_of, presence, Phase},
     thread::TextStream,
-    Avatar, Changing, Chip, Glyph, Icon, Look, Markdown, MarkdownLine, StreamingText,
+    is_image, Avatar, Changing, Chip, Glyph, Icon, Look, Markdown, MarkdownLine, Picture,
+    StreamingText,
 };
 
 fn has_markdown(text: &str) -> bool {
@@ -300,7 +301,19 @@ pub fn Bubble(
                         <div class="msg__files">
                             {files
                                 .into_iter()
-                                .map(|name| view! { <Chip label=name icon=Glyph::File /> })
+                                .map(|path| {
+                                    let name = path
+                                        .rsplit(['/', '\\'])
+                                        .next()
+                                        .filter(|s| !s.is_empty())
+                                        .unwrap_or(&path)
+                                        .to_string();
+                                    if is_image(&path) {
+                                        view! { <Picture src=path alt=name /> }.into_any()
+                                    } else {
+                                        view! { <Chip label=name icon=Glyph::File /> }.into_any()
+                                    }
+                                })
                                 .collect_view()}
                         </div>
                     })}

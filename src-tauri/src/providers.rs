@@ -37,10 +37,40 @@ pub struct ToolCall {
     pub arguments: String,
 }
 
+/// An image or PDF sent to the model as itself, base64 encoded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Media {
+    pub name: String,
+    pub mime: String,
+    pub data: String,
+}
+
+impl Media {
+    pub fn is_image(&self) -> bool {
+        self.mime.starts_with("image/")
+    }
+
+    /// As a `data:` address, the way OpenAI's API takes it.
+    pub fn address(&self) -> String {
+        format!("data:{};base64,{}", self.mime, self.data)
+    }
+
+    /// Roughly what it costs in tokens: an image is about the same whatever
+    /// its size once scaled, and a PDF goes by its length.
+    fn tokens(&self) -> u32 {
+        if self.is_image() {
+            1_600
+        } else {
+            (self.data.len() / 50) as u32
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum ChatMessage {
     System(String),
-    User(String),
+    /// What the person said, with any images and PDFs they attached.
+    User(String, Vec<Media>),
     Assistant {
         text: String,
         /// Preserved within the active tool loop for DeepSeek reasoning KV-cache continuity;
@@ -53,6 +83,14 @@ pub enum ChatMessage {
         name: String,
         content: String,
     },
+}
+
+impl ChatMessage {
+    /// A message from the person with nothing attached.
+    #[allow(clippy::self_named_constructors)]
+    pub fn user(text: String) -> Self {
+        Self::User(text, Vec::new())
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -376,7 +414,10 @@ pub fn estimate_messages_tokens(messages: &[ChatMessage]) -> u32 {
     messages
         .iter()
         .map(|m| match m {
-            ChatMessage::System(s) | ChatMessage::User(s) => estimate_tokens(s),
+            ChatMessage::System(s) => estimate_tokens(s),
+            ChatMessage::User(s, media) => {
+                estimate_tokens(s) + media.iter().map(Media::tokens).sum::<u32>()
+            }
             ChatMessage::Assistant {
                 text,
                 reasoning,
@@ -665,7 +706,18 @@ fn build_ollama_payload(
         .iter()
         .map(|m| match m {
             ChatMessage::System(s) => json!({ "role": "system", "content": s }),
-            ChatMessage::User(s) => json!({ "role": "user", "content": s }),
+            ChatMessage::User(s, media) => {
+                let mut obj = json!({ "role": "user", "content": with_unread(s, media, false) });
+                let images: Vec<&str> = media
+                    .iter()
+                    .filter(|m| m.is_image())
+                    .map(|m| m.data.as_str())
+                    .collect();
+                if !images.is_empty() {
+                    obj["images"] = json!(images);
+                }
+                obj
+            }
             ChatMessage::Assistant {
                 text,
                 reasoning,
@@ -1120,10 +1172,14 @@ where
     for msg in messages {
         match msg {
             ChatMessage::System(s) => system_parts.push(s.as_str()),
-            ChatMessage::User(s) => contents.push(json!({
-                "role": "user",
-                "parts": [{ "text": s }],
-            })),
+            ChatMessage::User(s, media) => {
+                let mut parts: Vec<Value> = media
+                    .iter()
+                    .map(|m| json!({ "inline_data": { "mime_type": m.mime, "data": m.data } }))
+                    .collect();
+                parts.push(json!({ "text": s }));
+                contents.push(json!({ "role": "user", "parts": parts }));
+            }
             ChatMessage::Assistant { text, tool_calls, .. } => {
                 let mut parts = Vec::new();
                 if !text.is_empty() {
@@ -1700,6 +1756,20 @@ fn openai_reasons(model: &str) -> bool {
         .is_some_and(|major| major >= 5)
 }
 
+/// The words of a message, with a note for each PDF the model cannot be sent.
+fn with_unread(text: &str, media: &[Media], reads_pdf: bool) -> String {
+    let mut out = text.to_string();
+    if !reads_pdf {
+        for m in media.iter().filter(|m| !m.is_image()) {
+            out.push_str(&format!(
+                "\n\n[{} is a PDF this model cannot be sent; read it with your tools if you can.]",
+                m.name
+            ));
+        }
+    }
+    out
+}
+
 /// Builds an OpenAI / OpenAI-compatible / DeepSeek chat completions request with:
 /// - `prompt_cache_key` for session-level KV cache routing on OpenAI
 /// - `reasoning_content` preserved on active tool-loop assistant turns (DeepSeek Harness pattern)
@@ -1717,7 +1787,25 @@ fn build_openai_payload(
         .iter()
         .map(|m| match m {
             ChatMessage::System(s) => json!({ "role": "system", "content": s }),
-            ChatMessage::User(s) => json!({ "role": "user", "content": s }),
+            ChatMessage::User(s, media) if media.is_empty() => {
+                json!({ "role": "user", "content": s })
+            }
+            ChatMessage::User(s, media) => {
+                // Only OpenAI's own API takes PDFs in chat; images go everywhere
+                let reads_pdf = route.kind == ProviderKind::OpenAi;
+                let mut parts = vec![json!({ "type": "text", "text": with_unread(s, media, reads_pdf) })];
+                for m in media {
+                    if m.is_image() {
+                        parts.push(json!({ "type": "image_url", "image_url": { "url": m.address() } }));
+                    } else if reads_pdf {
+                        parts.push(json!({
+                            "type": "file",
+                            "file": { "filename": m.name, "file_data": m.address() },
+                        }));
+                    }
+                }
+                json!({ "role": "user", "content": parts })
+            }
             ChatMessage::Assistant {
                 text,
                 reasoning,
@@ -1842,10 +1930,20 @@ fn build_anthropic_payload(
                 system_blocks.push(json!({ "type": "text", "text": s }));
             }
             ChatMessage::System(_) => {}
-            ChatMessage::User(s) => api_messages.push(json!({
-                "role": "user",
-                "content": [{ "type": "text", "text": s }],
-            })),
+            ChatMessage::User(s, media) => {
+                // Images and documents first, as Anthropic advises, then the words
+                let mut blocks: Vec<Value> = media
+                    .iter()
+                    .map(|m| {
+                        json!({
+                            "type": if m.is_image() { "image" } else { "document" },
+                            "source": { "type": "base64", "media_type": m.mime, "data": m.data },
+                        })
+                    })
+                    .collect();
+                blocks.push(json!({ "type": "text", "text": s }));
+                api_messages.push(json!({ "role": "user", "content": blocks }));
+            }
             ChatMessage::Assistant {
                 text, tool_calls, ..
             } => {
@@ -1975,7 +2073,7 @@ mod tests {
         assert_eq!(ollama_root(&route.base_url), "http://localhost:11434");
         let messages = vec![
             ChatMessage::System("Be brief.".into()),
-            ChatMessage::User("Read it".into()),
+            ChatMessage::user("Read it".into()),
             ChatMessage::Assistant {
                 text: String::new(),
                 reasoning: None,
@@ -2134,13 +2232,13 @@ mod tests {
         };
         let msgs = vec![
             ChatMessage::System("Static system".into()),
-            ChatMessage::User("turn 1".into()),
+            ChatMessage::user("turn 1".into()),
             ChatMessage::Assistant {
                 text: "reply 1".into(),
                 reasoning: None,
                 tool_calls: vec![],
             },
-            ChatMessage::User("turn 2".into()),
+            ChatMessage::user("turn 2".into()),
         ];
         let tools = vec![ToolDefinition {
             name: "read_file".into(),
@@ -2164,7 +2262,7 @@ mod tests {
             is_local: false,
         };
         let msgs = vec![
-            ChatMessage::User("check".into()),
+            ChatMessage::user("check".into()),
             ChatMessage::Assistant {
                 text: String::new(),
                 reasoning: Some("need to inspect main.rs".into()),
@@ -2236,7 +2334,7 @@ mod tests {
             model: "kimi-k3".into(),
             is_local: false,
         };
-        let msgs = vec![ChatMessage::User("hi".into())];
+        let msgs = vec![ChatMessage::user("hi".into())];
         let body = build_openai_payload(
             &route,
             &msgs,
@@ -2272,7 +2370,7 @@ mod tests {
             model: "gpt-6.2-astra".into(),
             is_local: false,
         };
-        let msgs = vec![ChatMessage::User("hi".into())];
+        let msgs = vec![ChatMessage::user("hi".into())];
         let body = build_openai_payload(&route, &msgs, &[], None, 0.6, 32_768, ReasoningEffort::High);
         assert_eq!(body["reasoning_effort"], "high");
         assert_eq!(body["max_completion_tokens"], 32_768);
@@ -2286,6 +2384,64 @@ mod tests {
         assert!(body.get("reasoning_effort").is_none());
         assert_eq!(body["max_tokens"], 32_768);
         assert!(body.get("temperature").is_some());
+    }
+
+    #[test]
+    fn images_and_pdfs_go_to_each_provider_in_its_own_shape() {
+        let image = Media {
+            name: "shot.png".into(),
+            mime: "image/png".into(),
+            data: "iVBOR".into(),
+        };
+        let pdf = Media {
+            name: "spec.pdf".into(),
+            mime: "application/pdf".into(),
+            data: "JVBER".into(),
+        };
+        let msgs = vec![ChatMessage::User("What is this?".into(), vec![image, pdf])];
+        let route = |kind, model: &str, is_local| ResolvedRoute {
+            kind,
+            base_url: "http://x".into(),
+            api_key: "k".into(),
+            model: model.into(),
+            is_local,
+        };
+
+        let openai = build_openai_payload(
+            &route(ProviderKind::OpenAi, "gpt-6.2-astra", false),
+            &msgs, &[], None, 0.6, 4_096, ReasoningEffort::Medium,
+        );
+        let parts = &openai["messages"][0]["content"];
+        assert_eq!(parts[0]["text"], "What is this?");
+        assert_eq!(parts[1]["image_url"]["url"], "data:image/png;base64,iVBOR");
+        assert_eq!(parts[2]["file"]["file_data"], "data:application/pdf;base64,JVBER");
+
+        // Other OpenAI-style servers get the image, and are told of the PDF
+        let other = build_openai_payload(
+            &route(ProviderKind::OpenAiCompatible, "vision-7b", true),
+            &msgs, &[], None, 0.6, 4_096, ReasoningEffort::Medium,
+        );
+        let parts = other["messages"][0]["content"].as_array().unwrap();
+        assert_eq!(parts.len(), 2);
+        assert!(parts[0]["text"].as_str().unwrap().contains("spec.pdf is a PDF"));
+
+        let claude = build_anthropic_payload(
+            &route(ProviderKind::Anthropic, "claude-opus-5-5", false),
+            &msgs, &[], 0.6, 4_096, ReasoningEffort::Off,
+        );
+        let blocks = &claude["messages"][0]["content"];
+        assert_eq!(blocks[0]["type"], "image");
+        assert_eq!(blocks[0]["source"]["media_type"], "image/png");
+        assert_eq!(blocks[1]["type"], "document");
+        assert_eq!(blocks[2]["text"], "What is this?");
+
+        let ollama = build_ollama_payload(
+            &route(ProviderKind::OpenAiCompatible, "qwen4-35b", true),
+            &msgs, &[], 0.6, 4_096, 8_192,
+        );
+        assert_eq!(ollama["messages"][0]["images"][0], "iVBOR");
+
+        assert!(estimate_messages_tokens(&msgs) > 1_600);
     }
 
     #[test]

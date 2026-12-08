@@ -108,6 +108,33 @@ pub async fn test_messaging(
     }
 }
 
+/// Keeps a pasted or dropped file in the data folder and says where, so it can
+/// be attached like any other file. `data` is base64.
+#[tauri::command(rename_all = "snake_case")]
+pub fn save_attachment(state: State<'_, Shared>, name: String, data: String) -> Result<String, String> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data.trim())
+        .map_err(|e| format!("The file could not be read: {e}"))?;
+    if bytes.len() > crate::attachments::SAVE_LIMIT {
+        return Err("The file is too large to attach.".into());
+    }
+    let dir = data_dir_for(&state.settings());
+    crate::attachments::save(&dir, &name, &bytes)
+        .map(|path| path.display().to_string())
+        .map_err(|e| format!("The file could not be kept: {e}"))
+}
+
+/// An image on disk as a `data:` address, for showing attachments and the
+/// images the agent shows in its replies.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn read_image(path: String) -> Result<String, String> {
+    let path = expand_tilde(path.trim());
+    tokio::task::spawn_blocking(move || crate::attachments::image_address(&path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 /// Writes down speech recorded in the composer: a base64 WAV recording.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn transcribe(state: State<'_, Shared>, audio: String) -> Result<String, String> {

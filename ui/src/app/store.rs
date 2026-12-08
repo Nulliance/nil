@@ -669,6 +669,7 @@ impl Store {
             backend::listen(commands::BACKEND_EVENT_CHANNEL, move |event| {
                 store_for_events.apply_backend_event(event);
             });
+            backend::forward_file_drops();
             let store_for_boot = store;
             wasm_bindgen_futures::spawn_local(async move {
                 match backend::invoke::<_, BootstrapState>(

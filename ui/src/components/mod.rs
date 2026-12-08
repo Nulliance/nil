@@ -18,6 +18,7 @@ mod model_picker;
 mod motion;
 mod option_cards;
 mod panel;
+mod picture;
 mod plan;
 mod row;
 mod status;
@@ -42,6 +43,7 @@ pub use model_picker::{Brand, BrandMark, Model, ModelChoice, ModelPicker, Provid
 pub use motion::{leave_behind, phase_of, presence, transition, Changing, Disclose, Phase};
 pub use option_cards::option_cards;
 pub use panel::Panel;
+pub use picture::{is_image, Picture};
 pub use plan::{LivePlan, Plan, PlanStep, Progress};
 pub use row::Row;
 pub use status::{Lamp, State, Status};

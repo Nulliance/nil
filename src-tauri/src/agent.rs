@@ -485,8 +485,8 @@ async fn run_single_turn(
     // this function), so short openers like "hey" still end up with a real name.
     let mut title_job: Option<(String, String)> = None;
     if needs_title {
-        if let Some(ChatMessage::User(first_prompt)) =
-            messages.iter().find(|m| matches!(m, ChatMessage::User(_)))
+        if let Some(ChatMessage::User(first_prompt, _)) =
+            messages.iter().find(|m| matches!(m, ChatMessage::User(..)))
         {
             let title = derive_title(first_prompt);
             {
@@ -747,7 +747,7 @@ async fn run_single_turn(
                 queue_id: steered.queue_id,
                 steered: true,
             });
-            messages.push(ChatMessage::User(format!(
+            messages.push(ChatMessage::user(format!(
                 "[User steering update]: {}",
                 steered.text
             )));
@@ -904,7 +904,7 @@ Assistant: {}",
                 "Write a concise 3-6 word title for this conversation, naming its topic.                  Output ONLY the plain title, with no quotes, emoji or trailing punctuation."
                     .into(),
             ),
-            ChatMessage::User(exchange),
+            ChatMessage::user(exchange),
         ];
         let (_tx, mut rx) = watch::channel(false);
         let Ok(resp) = providers::complete_streaming(
@@ -1108,7 +1108,7 @@ pub async fn run_subagent(
 
     let mut messages = vec![
         ChatMessage::System(subagent_system_prompt(&settings, &role, &workspace_str)),
-        ChatMessage::User(prompt),
+        ChatMessage::user(prompt),
     ];
 
     let mut summary = String::new();
@@ -1122,7 +1122,7 @@ pub async fn run_subagent(
         }
         // Pull any direct steering messages from the user
         while let Ok(user_note) = inbox.try_recv() {
-            messages.push(ChatMessage::User(format!(
+            messages.push(ChatMessage::user(format!(
                 "[Direct message from user]: {user_note}"
             )));
             state.push_subagent_message(
@@ -1316,7 +1316,7 @@ pub async fn compact_session(state: Arc<AppState>, session_id: u32) -> Result<()
             match &e.body {
                 EntryKindDto::Said { text, .. } if !text.trim().is_empty() => {
                     char_len += text.len();
-                    msgs.push(ChatMessage::User(text.clone()));
+                    msgs.push(ChatMessage::user(text.clone()));
                 }
                 EntryKindDto::Reply { text } if !text.trim().is_empty() => {
                     char_len += text.len();
@@ -1327,7 +1327,7 @@ pub async fn compact_session(state: Arc<AppState>, session_id: u32) -> Result<()
                     });
                 }
                 EntryKindDto::Note { text } if text.starts_with("Compacted summary:") => {
-                    msgs.push(ChatMessage::User(format!(
+                    msgs.push(ChatMessage::user(format!(
                         "[Previous conversation summary]\n{}",
                         text.trim_start_matches("Compacted summary:").trim()
                     )));
@@ -1373,7 +1373,7 @@ pub async fn compact_session(state: Arc<AppState>, session_id: u32) -> Result<()
          Preserve key decisions, exact file paths, symbol names, completed changes, and open tasks. \
          Omit small talk and redundant logs."
     };
-    append_messages.push(ChatMessage::User(instruction.into()));
+    append_messages.push(ChatMessage::user(instruction.into()));
 
     let (_tx, mut rx) = watch::channel(false);
     let cache_key = format!("nil-agent-s{session_id}");
@@ -1555,7 +1555,7 @@ async fn extract_memory_facts_with_utility(
              quotes or commentary. If nothing is worth keeping, return nothing."
                 .into(),
         ),
-        ChatMessage::User(tools::truncate_str(summary, 12_000)),
+        ChatMessage::user(tools::truncate_str(summary, 12_000)),
     ];
     let (_tx, mut rx) = watch::channel(false);
     match providers::complete_streaming(
@@ -1629,14 +1629,15 @@ fn assemble_turn_messages(
         match &entry.body {
             EntryKindDto::Said { text, files } => {
                 let mut body = text.clone();
-                if !files.is_empty() {
+                let (note, media) = crate::attachments::gather(files);
+                if !note.is_empty() {
                     if !body.is_empty() {
                         body.push_str("\n\n");
                     }
-                    body.push_str(&format!("[Attached files: {}]", files.join(", ")));
+                    body.push_str(&note);
                 }
-                if !body.trim().is_empty() {
-                    msgs.push(ChatMessage::User(body));
+                if !body.trim().is_empty() || !media.is_empty() {
+                    msgs.push(ChatMessage::User(body, media));
                 }
             }
             EntryKindDto::Reply { text } => {
@@ -1649,7 +1650,7 @@ fn assemble_turn_messages(
                             .and_then(|bid| all_bots.iter().find(|b| b.id == bid))
                             .map(|b| b.name.as_str())
                             .unwrap_or("Teammate");
-                        msgs.push(ChatMessage::User(format!("[{speaker}]: {text}")));
+                        msgs.push(ChatMessage::user(format!("[{speaker}]: {text}")));
                     } else {
                         msgs.push(ChatMessage::Assistant {
                             text: text.clone(),
@@ -1661,7 +1662,7 @@ fn assemble_turn_messages(
                 }
             }
             EntryKindDto::Note { text } if text.starts_with("Compacted summary:") => {
-                msgs.push(ChatMessage::User(format!(
+                msgs.push(ChatMessage::user(format!(
                     "[Previous conversation summary]\n{}",
                     text.trim_start_matches("Compacted summary:").trim()
                 )));
@@ -1870,7 +1871,7 @@ mod tests {
     #[test]
     fn pruner_protects_recent_tool_outputs_and_prunes_stale_bloat() {
         let mut msgs = vec![
-            ChatMessage::User("inspect repo".into()),
+            ChatMessage::user("inspect repo".into()),
             ChatMessage::Tool {
                 tool_call_id: "1".into(),
                 name: "read_file".into(),
@@ -1937,7 +1938,7 @@ mod tests {
         let joined: String = active
             .iter()
             .filter_map(|m| match m {
-                ChatMessage::User(s) => Some(s.as_str()),
+                ChatMessage::User(s, _) => Some(s.as_str()),
                 _ => None,
             })
             .collect::<Vec<_>>()
@@ -2033,7 +2034,7 @@ mod tests {
             &[],
         );
         assert!(msgs.iter().any(
-            |m| matches!(m, ChatMessage::User(s) if s == "[Atlas]: Atlas here: tests look clean.")
+            |m| matches!(m, ChatMessage::User(s, _) if s == "[Atlas]: Atlas here: tests look clean.")
         ));
         assert!(msgs
             .iter()

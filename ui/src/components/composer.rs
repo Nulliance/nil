@@ -1,6 +1,12 @@
 //! The composer: where the person tells the agent what to do.
 
-use leptos::{ev, html, prelude::*};
+use leptos::{
+    ev, html,
+    leptos_dom::helpers::WindowListenerHandle,
+    prelude::*,
+    wasm_bindgen::{JsCast, JsValue},
+};
+use web_sys::js_sys::{Array, Reflect};
 
 use crate::{
     backend::{self, BusySendMode},
@@ -8,7 +14,8 @@ use crate::{
 };
 
 use super::{
-    light::follow_pointer, Button, Chip, EmojiPicker, Glyph, MarkdownLine, Menu, ModelChoice, ModelPicker,
+    is_image, light::follow_pointer, Button, Chip, EmojiPicker, Glyph, MarkdownLine, Menu,
+    ModelChoice, Picture, ModelPicker,
     Size, Tone,
 };
 
@@ -41,6 +48,22 @@ enum Voice {
 /// A count of seconds as minutes and seconds: 0:07.
 fn clock(seconds: u32) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+/// Keeps a pasted or dropped file on disk through the desktop app, and says
+/// where, so it is attached like a picked one.
+async fn keep_file(file: web_sys::File, name: String) -> Result<String, String> {
+    use base64::Engine;
+    let buffer = wasm_bindgen_futures::JsFuture::from(file.array_buffer())
+        .await
+        .map_err(|_| "The file could not be read.".to_string())?;
+    let bytes = web_sys::js_sys::Uint8Array::new(&buffer).to_vec();
+    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+    backend::invoke::<_, String>(
+        backend::commands::SAVE_ATTACHMENT,
+        &serde_json::json!({ "name": name, "data": data }),
+    )
+    .await
 }
 
 /// How wide the emoji menu is, so that it can be set against its button.
@@ -543,65 +566,106 @@ pub fn Composer(
     let on_dragleave = move |_event: ev::DragEvent| {
         dropping.set(false);
     };
+    let add_paths = move |paths: Vec<String>| {
+        files.update(|existing| {
+            for path in paths {
+                if !path.trim().is_empty() && !existing.contains(&path) {
+                    existing.push(path);
+                }
+            }
+        });
+    };
+    // Files handed to the page itself, by a paste or a drop. The desktop app
+    // keeps each on disk, so it can be attached; the browser preview can only
+    // name them.
+    let take_files = move |list: web_sys::FileList| {
+        let picked: Vec<web_sys::File> = (0..list.length()).filter_map(|i| list.get(i)).collect();
+        for file in picked {
+            let raw = file.name();
+            // A pasted screenshot comes without a name of its own
+            let name = if raw.trim().is_empty() || raw == "image.png" {
+                "pasted-image.png".to_string()
+            } else {
+                raw
+            };
+            if backend::is_tauri() {
+                wasm_bindgen_futures::spawn_local(async move {
+                    if let Ok(path) = keep_file(file, name).await {
+                        add_paths(vec![path]);
+                    }
+                });
+            } else {
+                add_paths(vec![name]);
+            }
+        }
+        focus_input();
+    };
     let on_drop = move |event: ev::DragEvent| {
         event.prevent_default();
         dropping.set(false);
-        if let Some(dt) = event.data_transfer() {
-            if let Some(list) = dt.files() {
-                files.update(|names| {
-                    for file in (0..list.length()).filter_map(|i| list.get(i)) {
-                        let name = file.name();
-                        if !names.contains(&name) {
-                            names.push(name);
-                        }
-                    }
-                });
-                focus_input();
-            }
+        if let Some(list) = event.data_transfer().and_then(|dt| dt.files()) {
+            take_files(list);
         }
     };
-
-    let pasted_index = StoredValue::new(0u32);
     let on_paste = move |event: ev::ClipboardEvent| {
-        let Some(dt) = event.clipboard_data() else {
-            return;
-        };
-        let Some(list) = dt.files() else {
+        let Some(list) = event.clipboard_data().and_then(|dt| dt.files()) else {
             return;
         };
         if list.length() == 0 {
             return;
         }
         event.prevent_default();
-        files.update(|names| {
-            for file in (0..list.length()).filter_map(|i| list.get(i)) {
-                let raw_name = file.name();
-                let name = if raw_name.trim().is_empty() || raw_name == "image.png" {
-                    pasted_index.update_value(|n| *n += 1);
-                    format!("pasted-image-{}.png", pasted_index.get_value())
-                } else {
-                    raw_name
-                };
-                if !names.contains(&name) {
-                    names.push(name);
-                }
-            }
-        });
+        take_files(list);
     };
+
+    // The desktop window takes dropped files itself, with their real paths. A
+    // drop goes to the composer it lands on, or to the only one there is.
+    let root = NodeRef::<html::Div>::new();
+    let lands_here = move |detail: &JsValue| -> bool {
+        let only = document()
+            .query_selector_all(".composer")
+            .map_or(true, |all| all.length() <= 1);
+        if only {
+            return true;
+        }
+        let read = |key: &str| Reflect::get(detail, &key.into()).ok().and_then(|v| v.as_f64());
+        let (Some(x), Some(y), Some(el)) = (read("x"), read("y"), root.get_untracked()) else {
+            return false;
+        };
+        let rect = el.get_bounding_client_rect();
+        x >= rect.left() && x <= rect.right() && y >= rect.top() && y <= rect.bottom()
+    };
+    let listeners = StoredValue::new_local(Vec::<WindowListenerHandle>::new());
+    if backend::is_tauri() {
+        let hover = window_event_listener_untyped(backend::FILE_HOVER, move |event| {
+            let detail = event.unchecked_ref::<web_sys::CustomEvent>().detail();
+            dropping.set(!detail.is_null() && lands_here(&detail));
+        });
+        let drop = window_event_listener_untyped(backend::FILE_DROP, move |event| {
+            let detail = event.unchecked_ref::<web_sys::CustomEvent>().detail();
+            if !lands_here(&detail) {
+                return;
+            }
+            let paths = Reflect::get(&detail, &"paths".into())
+                .ok()
+                .map(|v| Array::from(&v))
+                .map(|all| all.iter().filter_map(|p| p.as_string()).collect())
+                .unwrap_or_default();
+            add_paths(paths);
+            focus_input();
+        });
+        listeners.set_value(vec![hover, drop]);
+    }
+    on_cleanup(move || {
+        listeners.update_value(|all| all.drain(..).for_each(WindowListenerHandle::remove));
+    });
 
     let on_files_picked = move |_| {
         let Some(el) = picker.get_untracked() else {
             return;
         };
         if let Some(list) = el.files() {
-            files.update(|names| {
-                for file in (0..list.length()).filter_map(|i| list.get(i)) {
-                    let name = file.name();
-                    if !names.contains(&name) {
-                        names.push(name);
-                    }
-                }
-            });
+            take_files(list);
         }
         // Reset so that picking the same file again still fires `change`
         el.set_value("");
@@ -620,6 +684,7 @@ pub fn Composer(
     view! {
         <div
             class="composer rimmed spotted"
+            node_ref=root
             class=("composer--compact", compact)
             class:is-working=move || working.get()
             class:is-dropping=move || dropping.get()
@@ -758,16 +823,31 @@ pub fn Composer(
                                 .unwrap_or(&path)
                                 .to_string();
                             let remove_path = path.clone();
+                            let remove = Callback::new(move |()| {
+                                files.update(|names| names.retain(|n| *n != remove_path));
+                                focus_input();
+                            });
+                            // An image on disk shows itself; anything else is named
+                            let shown = is_image(&path) && backend::is_tauri();
                             view! {
-                                <li title=path>
-                                    <Chip
-                                        label=label
-                                        icon=Glyph::File
-                                        on_remove=Callback::new(move |()| {
-                                            files.update(|names| names.retain(|n| *n != remove_path));
-                                            focus_input();
-                                        })
-                                    />
+                                <li title=path.clone() class:composer__thumb=shown>
+                                    {if shown {
+                                        view! {
+                                            <Picture src=path.clone() alt=label small=true />
+                                            <Button
+                                                label="Remove"
+                                                tone=Tone::Secondary
+                                                size=Size::Small
+                                                icon=Glyph::Close
+                                                icon_only=true
+                                                on_press=remove
+                                            />
+                                        }
+                                        .into_any()
+                                    } else {
+                                        view! { <Chip label=label icon=Glyph::File on_remove=remove /> }
+                                            .into_any()
+                                    }}
                                 </li>
                             }
                         }

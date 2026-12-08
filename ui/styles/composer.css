@@ -70,6 +70,17 @@
   min-width: 0;
 }
 
+/* An attached image shows itself, with its remove button on its corner */
+.composer__thumb {
+  position: relative;
+}
+
+.composer__thumb > .button {
+  position: absolute;
+  top: calc(-1 * var(--space-1));
+  right: calc(-1 * var(--space-1));
+}
+
 .composer__grow {
   display: grid;
   max-height: 200px;

@@ -101,7 +101,7 @@ fn resumable(
         .filter(|m| !matches!(m, ChatMessage::System(_)))
         .collect();
     match talk.as_slice() {
-        [.., ChatMessage::Assistant { text, .. }, ChatMessage::User(_)]
+        [.., ChatMessage::Assistant { text, .. }, ChatMessage::User(..)]
             if text.trim() == thread.last_reply.trim() =>
         {
             Some(thread.id)
@@ -138,7 +138,7 @@ fn prompt_for(messages: &[ChatMessage], resuming: bool, include_system: bool) ->
         .iter()
         .rev()
         .find_map(|m| match m {
-            ChatMessage::User(text) => Some(text.clone()),
+            ChatMessage::User(text, _) => Some(text.clone()),
             _ => None,
         })
         .unwrap_or_default();
@@ -156,13 +156,13 @@ fn prompt_for(messages: &[ChatMessage], resuming: bool, include_system: bool) ->
     }
     let talk: Vec<&ChatMessage> = messages
         .iter()
-        .filter(|m| matches!(m, ChatMessage::User(_) | ChatMessage::Assistant { .. }))
+        .filter(|m| matches!(m, ChatMessage::User(..) | ChatMessage::Assistant { .. }))
         .collect();
     if talk.len() > 1 {
         out.push_str("The conversation so far:\n\n");
         for m in &talk[..talk.len() - 1] {
             match m {
-                ChatMessage::User(text) => {
+                ChatMessage::User(text, _) => {
                     out.push_str("User: ");
                     out.push_str(text.trim());
                 }
@@ -1106,7 +1106,7 @@ mod tests {
         let (_tx, mut rx) = watch::channel(false);
         let mut messages = vec![
             ChatMessage::System("ignored for turns".into()),
-            ChatMessage::User("Remember the word lantern. Reply with just: ok".into()),
+            ChatMessage::user("Remember the word lantern. Reply with just: ok".into()),
         ];
         let first = complete(
             &settings,
@@ -1126,7 +1126,7 @@ mod tests {
             reasoning: None,
             tool_calls: Vec::new(),
         });
-        messages.push(ChatMessage::User(
+        messages.push(ChatMessage::user(
             "Which word did I ask you to remember? One word.".into(),
         ));
         assert!(resumable(ProviderKind::ClaudeCode, Some("live-test"), &messages).is_some());
@@ -1155,13 +1155,13 @@ mod tests {
         remember(ProviderKind::Codex, key, Some("t9".into()), "Hello there");
         let carry_on = vec![
             ChatMessage::System("sys".into()),
-            ChatMessage::User("hi".into()),
+            ChatMessage::user("hi".into()),
             ChatMessage::Assistant {
                 text: "Hello there".into(),
                 reasoning: None,
                 tool_calls: Vec::new(),
             },
-            ChatMessage::User("next".into()),
+            ChatMessage::user("next".into()),
         ];
         assert_eq!(
             resumable(ProviderKind::Codex, key, &carry_on).as_deref(),
@@ -1169,7 +1169,7 @@ mod tests {
         );
         assert_eq!(prompt_for(&carry_on, true, false), "next");
 
-        let edited = vec![ChatMessage::User("hi again".into())];
+        let edited = vec![ChatMessage::user("hi again".into())];
         assert!(resumable(ProviderKind::Codex, key, &edited).is_none());
         let fresh = prompt_for(&carry_on, false, false);
         assert!(fresh.contains("User: hi") && fresh.ends_with("next") && !fresh.contains("sys"));

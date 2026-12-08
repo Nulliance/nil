@@ -207,6 +207,7 @@
   --lamp-long: 14px;
   --lamp-thick: 4px;
   --mark-lg: 16px; /* a count on an icon */
+  --thumb: 64px; /* an attached image, as a thumbnail */
   --mark-sm: 8px; /* a dot on an icon */
 
   /* ---------- Measure ---------- */

@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod agent;
+mod attachments;
 mod cli_agents;
 mod commands;
 mod mcp;
@@ -79,6 +80,8 @@ fn main() {
             commands::pick_folder,
             commands::pick_files,
             commands::transcribe,
+            commands::save_attachment,
+            commands::read_image,
             commands::open_data_dir,
             commands::open_file,
             commands::create_chat,

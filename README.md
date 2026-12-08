@@ -122,6 +122,16 @@ runs next, or, if you choose **Steer** in Settings, it is slipped in ahead of
 the queue so the agent can change course. **Esc** in the message box stops the
 current run.
 
+**Images and files.** Attach files with the paperclip, drop them on the
+message box, or paste a screenshot. Images (PNG, JPEG, GIF, WebP) and PDFs go
+to the model as they are, for it to look at. Small text files are written into
+the message, and anything else is named with its path so the agent can open it
+with its tools. Pasted images are kept in the `attachments` folder inside the
+data folder. Click an image in a conversation to see it full size. PDFs go to
+Anthropic, OpenAI and Google models; other models are told a PDF was attached
+and read it with their tools if they can. A model that cannot see images will
+say so, or its provider will refuse the request.
+
 **Voice input.** Press the microphone beside **Attach files**, speak, and press
 it again when you are done. What you said is written into the message box for
 you to check before sending; **Esc** or the close button throws the recording
@@ -453,6 +463,8 @@ analytics and no telemetry.
   machine. Read the provider's privacy terms for the rest.
 - **Web searches and fetched URLs** go to the search service and to the sites
   involved.
+- **Attachments** go to the model provider with your message, and again with
+  later messages in the same conversation, as the conversation so far does.
 - **Voice input** recordings go to the speech service you chose. The
   microphone is only on while you are speaking into the message box.
 - **Updates** go to the chat app or webhook you configured, if any.

@@ -89,6 +89,71 @@ where
     true
 }
 
+/// The page event a file drop on the desktop window becomes. Its detail is
+/// `{ paths, x, y }`, with the place in page pixels.
+pub const FILE_DROP: &str = "nil-file-drop";
+/// The page event for files carried over the window, with `{ x, y }`, or with
+/// nothing once they leave.
+pub const FILE_HOVER: &str = "nil-file-hover";
+
+/// Passes the desktop window's file drops on to the page. The window takes
+/// files dropped on it itself, which keeps their real paths, so the page never
+/// sees them as a drop of its own.
+pub fn forward_file_drops() {
+    let Some(event_api) = tauri_event() else {
+        return;
+    };
+    let Some(listen_fn) = Reflect::get(&event_api, &"listen".into())
+        .ok()
+        .and_then(|v| v.dyn_into::<Function>().ok())
+    else {
+        return;
+    };
+    // The window reports places in device pixels
+    let place = |payload: &JsValue| -> Option<(f64, f64)> {
+        let at = Reflect::get(payload, &"position".into()).ok()?;
+        let x = Reflect::get(&at, &"x".into()).ok()?.as_f64()?;
+        let y = Reflect::get(&at, &"y".into()).ok()?.as_f64()?;
+        let ratio = window().device_pixel_ratio().max(1.0);
+        Some((x / ratio, y / ratio))
+    };
+    let tell = |name: &str, detail: &JsValue| {
+        let init = web_sys::CustomEventInit::new();
+        init.set_detail(detail);
+        if let Ok(event) = web_sys::CustomEvent::new_with_event_init_dict(name, &init) {
+            let _ = window().dispatch_event(&event);
+        }
+    };
+    for (source, dropped) in [
+        ("tauri://drag-enter", false),
+        ("tauri://drag-over", false),
+        ("tauri://drag-drop", true),
+        ("tauri://drag-leave", false),
+    ] {
+        let leaving = source.ends_with("leave");
+        let cb = Closure::<dyn FnMut(JsValue)>::new(move |envelope: JsValue| {
+            let payload = Reflect::get(&envelope, &"payload".into()).unwrap_or(JsValue::NULL);
+            let detail = web_sys::js_sys::Object::new();
+            if let Some((x, y)) = place(&payload).filter(|_| !leaving) {
+                let _ = Reflect::set(&detail, &"x".into(), &x.into());
+                let _ = Reflect::set(&detail, &"y".into(), &y.into());
+            }
+            if dropped {
+                let paths = Reflect::get(&payload, &"paths".into()).unwrap_or(JsValue::NULL);
+                let _ = Reflect::set(&detail, &"paths".into(), &paths);
+                tell(FILE_HOVER, &JsValue::NULL);
+                tell(FILE_DROP, &detail);
+            } else if leaving {
+                tell(FILE_HOVER, &JsValue::NULL);
+            } else {
+                tell(FILE_HOVER, &detail);
+            }
+        });
+        let _ = listen_fn.call2(&event_api, &source.into(), cb.as_ref().unchecked_ref());
+        cb.forget();
+    }
+}
+
 fn tauri_core() -> Option<JsValue> {
     let tauri = Reflect::get(&window(), &"__TAURI__".into()).ok()?;
     if tauri.is_undefined() || tauri.is_null() {
@@ -1346,6 +1411,8 @@ pub mod commands {
     pub const PICK_FOLDER: &str = "pick_folder";
     pub const PICK_FILES: &str = "pick_files";
     pub const TRANSCRIBE: &str = "transcribe";
+    pub const SAVE_ATTACHMENT: &str = "save_attachment";
+    pub const READ_IMAGE: &str = "read_image";
     pub const OPEN_DATA_DIR: &str = "open_data_dir";
     pub const OPEN_FILE: &str = "open_file";
 

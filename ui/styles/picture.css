@@ -1,0 +1,80 @@
+/* ---------- Pictures: images in messages, replies and the composer ---------- */
+
+.picture {
+  display: block;
+  max-width: min(100%, 360px);
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--radius-md);
+  corner-shape: var(--corner);
+  background: var(--fill-well);
+  box-shadow: var(--edge-cap);
+  cursor: zoom-in;
+}
+
+.picture img {
+  display: block;
+  max-width: 100%;
+  max-height: 320px;
+  object-fit: contain;
+}
+
+/* An attachment, at the size of a thumbnail */
+.picture--small {
+  width: var(--thumb);
+  height: var(--thumb);
+}
+
+.picture--small img {
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  object-fit: cover;
+}
+
+/* Room kept while it loads, so nothing jumps once it has */
+.picture--waiting {
+  width: var(--thumb);
+  height: var(--thumb);
+  cursor: default;
+}
+
+.picture:focus-visible {
+  outline: 2px solid rgb(var(--key));
+  outline-offset: 2px;
+}
+
+/* ---------- Viewer: one image shown whole ---------- */
+
+.viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-6);
+  background: rgb(var(--black) / 0.8);
+  cursor: zoom-out;
+  animation: viewer-in var(--quick) var(--ease);
+}
+
+.viewer:focus {
+  outline: none;
+}
+
+.viewer img {
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: var(--radius-md);
+  corner-shape: var(--corner);
+  box-shadow: var(--lift-3);
+  object-fit: contain;
+}
+
+@keyframes viewer-in {
+  from {
+    opacity: 0;
+  }
+}
