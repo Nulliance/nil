@@ -67,7 +67,7 @@ pub fn Panel(
             on:click=move |_| select()
             on:keydown=on_keydown
         >
-            <span class="panel__strip" aria-hidden="true"></span>
+            <span class="panel__strip edge-light" aria-hidden="true"></span>
             {has_head.then(|| view! {
                 <header class="panel__head">
                     <div class="panel__titles">

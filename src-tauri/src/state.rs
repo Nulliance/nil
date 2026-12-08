@@ -377,14 +377,24 @@ impl AppState {
     }
 
     pub fn emit(&self, event: BackendEvent) {
+        // Asking the window whether it is in front waits on the thread that
+        // draws it. Only the few events that can notify ask, so a streaming
+        // reply's tokens never wait on a busy window and arrive in bursts.
+        let may_notify = matches!(
+            event,
+            BackendEvent::PermissionRequested { .. }
+                | BackendEvent::RunFault { .. }
+                | BackendEvent::ScheduleStatus { .. }
+        );
         let mut window_unfocused = false;
         if let Ok(guard) = self.emitter.lock() {
             if let Some(handle) = guard.as_ref() {
                 let _ = handle.emit(BACKEND_EVENT_CHANNEL, &event);
-                window_unfocused = handle
-                    .get_webview_window("main")
-                    .map(|w| !w.is_visible().unwrap_or(true) || !w.is_focused().unwrap_or(true))
-                    .unwrap_or(false);
+                window_unfocused = may_notify
+                    && handle
+                        .get_webview_window("main")
+                        .map(|w| !w.is_visible().unwrap_or(true) || !w.is_focused().unwrap_or(true))
+                        .unwrap_or(false);
             }
         }
         if window_unfocused {

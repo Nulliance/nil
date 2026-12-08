@@ -106,6 +106,12 @@
   margin-bottom: 0;
 }
 
+/* While streaming, each finished block is its own .md; a heading that opens
+   a later one keeps the room it has in the finished reply */
+.stream > .md ~ .md > :is(.md__h1, .md__h2, .md__h3):first-child {
+  margin-top: var(--space-1);
+}
+
 .md__h1,
 .md__h2,
 .md__h3 {

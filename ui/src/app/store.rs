@@ -2084,6 +2084,18 @@ impl Store {
 
     // ---------- Conversations ----------
 
+    /// Looks at one entry without telling anything that watches the sessions.
+    fn find_entry<T>(&self, session: u32, entry: u32, pick: impl FnOnce(&Kind) -> Option<T>) -> Option<T> {
+        self.sessions.with_untracked(|all| {
+            all.iter()
+                .find(|s| s.id == session)?
+                .entries
+                .iter()
+                .find(|e| e.id == entry)
+                .and_then(|e| pick(&e.kind))
+        })
+    }
+
     fn edit(&self, id: u32, f: impl FnOnce(&mut Session)) {
         self.sessions.update(|all| {
             if let Some(session) = all.iter_mut().find(|s| s.id == id) {
@@ -3021,13 +3033,17 @@ impl Store {
                 chunk,
                 bot_id,
             } => {
+                // Most chunks join a thought already showing: that thought
+                // changes, and nothing else needs to look again
+                let showing = self.find_entry(session_id, entry_id, |kind| match kind {
+                    Kind::Thinking(block) => Some(*block),
+                    _ => None,
+                });
+                if let Some(block) = showing {
+                    block.push(chunk);
+                    return;
+                }
                 self.edit(session_id, |s| {
-                    if let Some(entry) = s.entries.iter().find(|e| e.id == entry_id) {
-                        if let Kind::Thinking(block) = &entry.kind {
-                            block.push(chunk);
-                            return;
-                        }
-                    }
                     let block = store.owner.get_value().with(ThinkingStream::new);
                     block.push(chunk);
                     let mut entry = Entry::new(entry_id, Kind::Thinking(block));
@@ -3054,13 +3070,17 @@ impl Store {
                 chunk,
                 bot_id,
             } => {
+                // Most chunks join a reply already being written: that reply
+                // changes, and nothing else needs to look again
+                let showing = self.find_entry(session_id, entry_id, |kind| match kind {
+                    Kind::Streaming(stream) => Some(*stream),
+                    _ => None,
+                });
+                if let Some(stream) = showing {
+                    stream.push(chunk);
+                    return;
+                }
                 self.edit(session_id, |s| {
-                    if let Some(entry) = s.entries.iter().find(|e| e.id == entry_id) {
-                        if let Kind::Streaming(stream) = &entry.kind {
-                            stream.push(chunk);
-                            return;
-                        }
-                    }
                     let stream = store.owner.get_value().with(TextStream::new);
                     stream.push(chunk);
                     let mut entry = Entry::new(entry_id, Kind::Streaming(stream));
@@ -3088,15 +3108,25 @@ impl Store {
                     }
                     if let Some(entry) = s.entries.iter_mut().find(|e| e.id == entry_id) {
                         if let Kind::Streaming(stream) = entry.kind {
-                            stream.finish();
-                            let final_text = if text.is_empty() {
-                                stream.text()
-                            } else {
-                                text
-                            };
                             entry.from = bot_id.or(entry.from).or(s.bot);
-                            entry.kind = Kind::Reply(final_text);
-                            entry.revision += 1;
+                            // The words still coming in finish at their own pace;
+                            // only then does the finished reply take their place
+                            stream.finish_then(move || {
+                                let final_text = if text.is_empty() {
+                                    stream.text()
+                                } else {
+                                    text
+                                };
+                                store.edit(session_id, |s| {
+                                    let Some(entry) = s.entries.iter_mut().find(|e| e.id == entry_id) else {
+                                        return;
+                                    };
+                                    if matches!(entry.kind, Kind::Streaming(_)) {
+                                        entry.kind = Kind::Reply(final_text);
+                                        entry.revision += 1;
+                                    }
+                                });
+                            });
                             return;
                         }
                     }

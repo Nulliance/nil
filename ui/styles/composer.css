@@ -38,25 +38,13 @@
   --lit: 1;
 }
 
+/* Drawn as .edge-light, around the lower corners */
 .composer__strip {
-  position: absolute;
-  right: var(--radius-lg);
-  bottom: 0;
-  left: var(--radius-lg);
-  z-index: 1;
-  height: 1px;
-  overflow: hidden;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--calm) var(--ease);
-}
+  --edge-light: var(--tint);
 
-.composer__strip::after {
-  content: "";
-  display: block;
-  width: 100%;
-  height: 100%;
-  background: linear-gradient(90deg, transparent, rgb(var(--tint)) 50%, transparent);
+  z-index: 1;
+  opacity: 0;
+  transition: opacity var(--calm) var(--ease);
 }
 
 .composer:focus-within .composer__strip,

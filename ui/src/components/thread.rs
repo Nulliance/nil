@@ -1,6 +1,6 @@
 //! The parts of a conversation. Looks are defined in `thread.css`.
 
-use leptos::prelude::*;
+use leptos::{leptos_dom::helpers::set_timeout, prelude::*};
 
 use super::{light::follow_pointer, Button, Disclose, Chip, Glyph, Icon, Lamp, Markdown, Size, State, Tone};
 
@@ -49,12 +49,35 @@ pub struct StyledChunk {
 /// A live-streaming reply for chats: chunks arrive in order, each new piece
 /// blurs quickly into focus without re-animating what has already landed,
 /// and inline `**bold**` / `` `code` `` styles resolve live without raw markers.
+///
+/// Models send text in uneven bursts, so what arrives waits in a short queue
+/// and is let out a few characters each frame, faster the more is waiting. The
+/// words then come in at an even pace and never fall far behind.
 #[derive(Clone, Copy)]
 pub struct TextStream {
     chunks: RwSignal<Vec<(u32, String)>>,
     streaming: RwSignal<bool>,
     stopped: RwSignal<bool>,
+    pace: StoredValue<Pace>,
 }
+
+/// Text waiting to be shown, and what to do once it all has been.
+#[derive(Default)]
+struct Pace {
+    waiting: String,
+    /// Characters that may be let out, built up over time.
+    budget: f64,
+    /// When the queue was last let out from (milliseconds).
+    last: f64,
+    running: bool,
+    done: bool,
+    then: Vec<Box<dyn FnOnce() + Send + Sync>>,
+}
+
+/// The slowest the queue is let out, in characters a second.
+const PACE_FLOOR: f64 = 60.0;
+/// However much is waiting, it is all shown within about this many seconds.
+const PACE_CATCH_UP: f64 = 0.35;
 
 impl TextStream {
     pub fn new() -> Self {
@@ -62,6 +85,7 @@ impl TextStream {
             chunks: RwSignal::new(Vec::new()),
             streaming: RwSignal::new(true),
             stopped: RwSignal::new(false),
+            pace: StoredValue::new(Pace::default()),
         }
     }
 
@@ -70,19 +94,137 @@ impl TextStream {
         if piece.is_empty() {
             return;
         }
-        self.chunks.update(|all| {
+        let start = self
+            .pace
+            .try_update_value(|pace| {
+                pace.waiting.push_str(&piece);
+                !std::mem::replace(&mut pace.running, true)
+            })
+            .unwrap_or(false);
+        if start {
+            self.pace.update_value(|pace| pace.last = now_ms());
+            self.next_frame();
+        }
+    }
+
+    /// Ends the stream once everything that arrived has been shown.
+    pub fn finish(&self) {
+        self.finish_then(|| {});
+    }
+
+    /// Ends the stream once everything that arrived has been shown, then runs
+    /// `then` (as when the finished reply takes the stream's place).
+    pub fn finish_then(&self, then: impl FnOnce() + Send + Sync + 'static) {
+        // Resting with a word half-arrived: what is left can now all go out
+        let wake = self.pace.try_update_value(|pace| {
+            pace.done = true;
+            pace.then.push(Box::new(then));
+            if pace.running || pace.waiting.is_empty() {
+                return Some(pace.running);
+            }
+            pace.running = true;
+            pace.last = now_ms();
+            None
+        });
+        match wake {
+            Some(Some(false)) | None => self.settle(),
+            Some(Some(true)) => {}
+            Some(None) => self.next_frame(),
+        }
+    }
+
+    /// Stops at once: whatever has arrived is shown, and nothing more comes.
+    pub fn stop(&self) {
+        let rest = self
+            .pace
+            .try_update_value(|pace| {
+                pace.done = true;
+                pace.running = false;
+                std::mem::take(&mut pace.waiting)
+            })
+            .unwrap_or_default();
+        self.show(rest);
+        self.stopped.set(true);
+        self.settle();
+    }
+
+    fn settle(&self) {
+        self.streaming.try_set(false);
+        let then = self
+            .pace
+            .try_update_value(|pace| std::mem::take(&mut pace.then))
+            .unwrap_or_default();
+        if then.is_empty() {
+            return;
+        }
+        // Never inside the change that finished the stream, which may still
+        // hold what these go on to change
+        set_timeout(
+            move || {
+                for run in then {
+                    run();
+                }
+            },
+            std::time::Duration::ZERO,
+        );
+    }
+
+    fn show(&self, text: String) {
+        if text.is_empty() {
+            return;
+        }
+        self.chunks.try_update(|all| {
             let next = all.len() as u32;
-            all.push((next, piece));
+            all.push((next, text));
         });
     }
 
-    pub fn finish(&self) {
-        self.streaming.set(false);
+    fn next_frame(self) {
+        // A hidden window draws no frames, so it is let out on a timer instead
+        if document().hidden() {
+            set_timeout(move || self.tick(), std::time::Duration::from_millis(100));
+        } else {
+            request_animation_frame(move || self.tick());
+        }
     }
 
-    pub fn stop(&self) {
-        self.stopped.set(true);
-        self.streaming.set(false);
+    /// Lets out what this frame may show, ending on a piece boundary.
+    fn tick(self) {
+        let now = now_ms();
+        let Some((out, more, drained)) = self.pace.try_update_value(|pace| {
+            let seconds = ((now - pace.last) / 1000.0).clamp(0.0, 1.0);
+            pace.last = now;
+            let waiting = pace.waiting.chars().count() as f64;
+            let rate = (waiting / PACE_CATCH_UP).max(PACE_FLOOR);
+            pace.budget = (pace.budget + rate * seconds).min(waiting);
+            let mut cut = 0;
+            while let Some(len) = next_piece(&pace.waiting[cut..], pace.done) {
+                let chars = pace.waiting[cut..cut + len].chars().count() as f64;
+                if chars > pace.budget {
+                    break;
+                }
+                pace.budget -= chars;
+                cut += len;
+            }
+            let out: String = pace.waiting.drain(..cut).collect();
+            if pace.waiting.is_empty() {
+                pace.budget = 0.0;
+            }
+            // Keeps going while a whole piece waits. A last word with no end
+            // yet rests until the rest of it comes, or the stream finishes
+            let more = next_piece(&pace.waiting, pace.done).is_some();
+            let drained = pace.done && pace.waiting.is_empty();
+            pace.running = more;
+            (out, more, drained)
+        }) else {
+            return;
+        };
+        self.show(out);
+        if more {
+            self.next_frame();
+        } else if drained {
+            self.settle();
+        }
     }
 
     pub fn is_streaming(&self) -> bool {
@@ -103,34 +245,49 @@ impl TextStream {
         self.chunks.with(|all| split_settled(all))
     }
 
+    /// Everything that has arrived, shown yet or not.
     pub fn text(&self) -> String {
-        self.chunks
-            .with(|all| all.iter().map(|(_, s)| s.as_str()).collect())
+        let mut text: String = self
+            .chunks
+            .with(|all| all.iter().map(|(_, s)| s.as_str()).collect());
+        if let Some(waiting) = self.pace.try_with_value(|pace| pace.waiting.clone()) {
+            text.push_str(&waiting);
+        }
+        text
     }
 
     /// Splits text into smooth 2-4 character pieces for token-style streaming.
     pub fn split_tokens(text: &str) -> Vec<String> {
         let mut pieces = Vec::new();
-        let mut current = String::new();
-        let mut count = 0usize;
-
-        for ch in text.chars() {
-            current.push(ch);
-            count += 1;
-            let break_after = ch == '\n'
-                || (ch.is_whitespace() && count >= 2)
-                || (matches!(ch, '.' | ',' | ';' | ':' | '!' | '?') && count >= 2)
-                || count >= 3;
-            if break_after {
-                pieces.push(std::mem::take(&mut current));
-                count = 0;
-            }
-        }
-        if !current.is_empty() {
-            pieces.push(current);
+        let mut rest = text;
+        while let Some(len) = next_piece(rest, true) {
+            pieces.push(rest[..len].to_string());
+            rest = &rest[len..];
         }
         pieces
     }
+}
+
+/// The length in bytes of the first 1-3 character piece of `text`, cut after a
+/// line break, a space or a stop. Without such an end the piece is only taken
+/// when `last` says nothing more will follow it.
+fn next_piece(text: &str, last: bool) -> Option<usize> {
+    let mut count = 0usize;
+    for (at, ch) in text.char_indices() {
+        count += 1;
+        let ends = ch == '\n'
+            || (ch.is_whitespace() && count >= 2)
+            || (matches!(ch, '.' | ',' | ';' | ':' | '!' | '?') && count >= 2)
+            || count >= 3;
+        if ends {
+            return Some(at + ch.len_utf8());
+        }
+    }
+    (last && !text.is_empty()).then_some(text.len())
+}
+
+fn now_ms() -> f64 {
+    web_sys::js_sys::Date::now()
 }
 
 /// Live-updating reasoning trace emitted by models with extended thinking.
@@ -424,6 +581,48 @@ pub fn settled_boundary(text: &str) -> usize {
     boundary
 }
 
+/// The settled text cut into its blocks, each with the place it starts. Text
+/// only grows, so a block keeps its start, and its key, for the whole reply.
+pub fn settled_blocks(text: &str) -> Vec<(usize, String)> {
+    let mut blocks = Vec::new();
+    let mut start = 0;
+    while start < text.len() {
+        let end = start + settled_boundary_after(&text[start..]);
+        if end == start {
+            break;
+        }
+        let block = &text[start..end];
+        if !block.trim().is_empty() {
+            blocks.push((start, block.to_string()));
+        }
+        start = end;
+    }
+    blocks
+}
+
+/// Where the first finished block of `text` ends: after its first blank line,
+/// or after a closing code fence, whichever comes first.
+fn settled_boundary_after(text: &str) -> usize {
+    let mut in_fence = false;
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        if !line.ends_with('\n') {
+            break;
+        }
+        offset += line.len();
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") {
+            in_fence = !in_fence;
+            if !in_fence {
+                return offset;
+            }
+        } else if !in_fence && trimmed.is_empty() {
+            return offset;
+        }
+    }
+    0
+}
+
 /// Splits streamed chunks into the settled text and the chunks after it. A
 /// chunk that straddles the boundary keeps its id for the part after it.
 pub fn split_settled(chunks: &[(u32, String)]) -> (String, Vec<(u32, String)>) {
@@ -479,10 +678,14 @@ pub fn StreamingText(stream: TextStream) -> impl IntoView {
 
     view! {
         <div class="stream">
-            {move || {
-                let text = settled.get();
-                (!text.trim().is_empty()).then(|| view! { <Markdown text=text /> })
-            }}
+            // Each finished block keeps its place; a new one is only added
+            <For
+                each=move || settled.with(|text| settled_blocks(text))
+                key=|(start, _)| *start
+                let:block
+            >
+                <Markdown text=block.1 />
+            </For>
             {move || {
                 if structured.get() {
                     view! { <Markdown text=tail_text.get() /> }.into_any()
@@ -929,9 +1132,38 @@ pub fn Change(
 #[cfg(test)]
 mod tests {
     use super::{
-        is_structured_block, settled_boundary, split_settled, steps_summary,
+        is_structured_block, next_piece, settled_blocks, settled_boundary, split_settled,
+        steps_summary,
         style_streaming_chunks, ChunkStyle, State, Step, TextStream,
     };
+
+    #[test]
+    fn settled_blocks_keep_their_place_as_the_text_grows() {
+        let early = "One.\n\nTwo.\n\n";
+        let later = "One.\n\nTwo.\n\n```rs\nlet a = 1;\n\nlet b = 2;\n```\nThree.\n\n";
+        let a = settled_blocks(early);
+        let b = settled_blocks(later);
+        assert_eq!(a, vec![(0, "One.\n\n".into()), (6, "Two.\n\n".into())]);
+        assert_eq!(&b[..2], &a[..]);
+        // A blank line inside a code block does not end it
+        assert_eq!(b[2].1, "```rs\nlet a = 1;\n\nlet b = 2;\n```\n");
+        assert_eq!(b[3].1, "Three.\n\n");
+        // Joined back, the blocks are the settled text itself
+        let joined: String = b.iter().map(|(_, t)| t.as_str()).collect();
+        assert_eq!(joined, later);
+    }
+
+    #[test]
+    fn a_half_arrived_word_waits_until_the_stream_ends() {
+        // Whole pieces go out; the trailing "w" may still be the start of a word
+        assert_eq!(next_piece("Hello", false), Some(3));
+        assert_eq!(next_piece("o w", false), Some(2));
+        assert_eq!(next_piece("w", false), None);
+        assert_eq!(next_piece("w", true), Some(1));
+        assert_eq!(next_piece("", true), None);
+        // Cuts land on character boundaries, never inside one
+        assert_eq!(next_piece("é漢字x", false), Some("é漢字".len()));
+    }
 
     #[test]
     fn split_tokens_preserves_text_and_unicode() {

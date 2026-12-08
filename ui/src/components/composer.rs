@@ -501,7 +501,7 @@ pub fn Composer(
             on:dragleave=on_dragleave
             on:drop=on_drop
         >
-            <span class="composer__strip" aria-hidden="true"></span>
+            <span class="composer__strip edge-light" aria-hidden="true"></span>
             <Show when=move || !suggested_cmds.with(Vec::is_empty)>
                 <div class="composer__mentions rimmed" role="listbox" aria-label="Commands">
                     {move || {

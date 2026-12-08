@@ -90,6 +90,38 @@ textarea {
   opacity: 1;
 }
 
+/* Light along a surface's lower rim. It follows the rim around the bend of
+   each lower corner and fades as it rises, so a travelling length enters and
+   leaves through the curves instead of stopping short of them. Its color is
+   --edge-light; the length itself is ::after */
+.edge-light {
+  position: absolute;
+  inset: 0;
+  padding: 1px;
+  overflow: hidden;
+  border-radius: inherit;
+  corner-shape: inherit;
+  pointer-events: none;
+  -webkit-mask:
+    linear-gradient(to top, var(--mask-solid) calc(var(--radius-lg) / 3), transparent var(--radius-lg)),
+    linear-gradient(var(--mask-solid) 0 0) content-box,
+    linear-gradient(var(--mask-solid) 0 0);
+  -webkit-mask-composite: source-in, xor;
+  mask:
+    linear-gradient(to top, var(--mask-solid) calc(var(--radius-lg) / 3), transparent var(--radius-lg)),
+    linear-gradient(var(--mask-solid) 0 0) content-box,
+    linear-gradient(var(--mask-solid) 0 0);
+  mask-composite: intersect, exclude;
+}
+
+.edge-light::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 100%;
+  background: linear-gradient(90deg, transparent, rgb(var(--edge-light)) 50%, transparent);
+}
+
 /* The working light: a length 45% of its track, travelling end to end */
 @keyframes light-sweep {
   from { transform: translateX(-100%); }
