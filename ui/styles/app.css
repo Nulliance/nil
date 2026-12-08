@@ -7,29 +7,29 @@
 /* ---------- Window: the app's own title bar over whatever is shown ---------- */
 
 .window {
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
+  --titlebar: calc(var(--control-md) + var(--space-2));
+
+  position: relative;
   height: 100%;
 }
 
 .window__body {
-  min-height: 0;
+  height: 100%;
   overflow-y: auto;
 }
 
-/* The top edge to hold and drag; its buttons sit to the right */
+/* The top edge to hold and drag, laid over the top of the window so the rail
+   can run up beside it; its buttons sit to the right */
 .titlebar {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 1;
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  height: calc(var(--control-sm) + var(--space-2));
-  padding: 0 var(--space-2);
+  height: var(--titlebar);
+  padding: 0 var(--space-1);
   user-select: none;
-}
-
-/* A Mac keeps its own traffic lights at the left */
-.titlebar--mac {
-  padding-left: 76px;
 }
 
 .titlebar__controls {
@@ -50,9 +50,21 @@
   display: grid;
   grid-template-rows: minmax(0, 1fr);
   grid-template-columns: var(--rail-actual) minmax(0, 1fr);
+  --app-pad: var(--space-2);
+
   gap: var(--space-2);
   height: 100%;
-  padding: 0 var(--space-2) var(--space-2);
+  padding: var(--app-pad);
+}
+
+/* The rail reaches the top edge; only the plate makes room for the title bar */
+.app > .rail {
+  position: relative;
+  z-index: 2;
+}
+
+.app > .main {
+  margin-top: calc(var(--titlebar) - var(--app-pad));
 }
 
 /* ---------- Sidebar resize handles ---------- */
@@ -130,6 +142,12 @@
 
 .rail > :not(.rail__body) {
   flex: none;
+}
+
+/* On a Mac the window's traffic lights sit here, above the logo, and the
+   space around them still drags the window */
+.rail__lights {
+  height: calc(var(--titlebar) - var(--space-2));
 }
 
 .rail > .logo {
@@ -1386,8 +1404,9 @@
 @media (max-width: 560px) {
   .app {
     grid-template-columns: 48px minmax(0, 1fr);
+    --app-pad: var(--space-1);
+
     gap: var(--space-1);
-    padding: 0 var(--space-1) var(--space-1);
   }
 
   .rail {

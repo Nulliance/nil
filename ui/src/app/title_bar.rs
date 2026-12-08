@@ -1,13 +1,13 @@
 //! The window's own top edge, drawn by the app in place of the system's: a
 //! strip to drag the window by, and its minimize, maximize and close buttons.
-//! On a Mac the system's traffic lights stay, so only room is left for them.
+//! On a Mac the system's traffic lights stay, at the top of the rail.
 //! Its looks are defined in `app.css`.
 
 use leptos::{ev, prelude::*, task::spawn_local};
 
 use crate::{
     backend::{on_mac, window_action, window_is_maximized, WindowAction},
-    components::{Button, Glyph, Size, Tone},
+    components::{Button, Glyph, Tone},
 };
 
 #[component]
@@ -26,7 +26,7 @@ pub fn TitleBar() -> impl IntoView {
     let press = |action| Callback::new(move |()| window_action(action));
 
     view! {
-        <header class="titlebar" class:titlebar--mac=mac data-tauri-drag-region="">
+        <header class="titlebar" data-tauri-drag-region="">
             {(!mac).then(|| view! {
                 <div class="titlebar__controls">
                     <Button
@@ -34,7 +34,6 @@ pub fn TitleBar() -> impl IntoView {
                         icon=Glyph::Minimize
                         icon_only=true
                         tone=Tone::Quiet
-                        size=Size::Small
                         on_press=press(WindowAction::Minimize)
                     />
                     {move || {
@@ -49,7 +48,6 @@ pub fn TitleBar() -> impl IntoView {
                                 icon=glyph
                                 icon_only=true
                                 tone=Tone::Quiet
-                                size=Size::Small
                                 on_press=press(WindowAction::ToggleMaximize)
                             />
                         }
@@ -60,7 +58,6 @@ pub fn TitleBar() -> impl IntoView {
                             icon=Glyph::Close
                             icon_only=true
                             tone=Tone::Quiet
-                            size=Size::Small
                             on_press=press(WindowAction::Close)
                         />
                     </span>

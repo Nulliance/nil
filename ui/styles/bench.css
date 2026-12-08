@@ -6,6 +6,7 @@
   grid-template-columns: minmax(0, 1fr);
   min-height: 100%;
   padding: var(--space-5);
+  padding-top: calc(var(--titlebar) + var(--space-3));
 }
 
 .bench__bar {

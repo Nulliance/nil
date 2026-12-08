@@ -4,6 +4,7 @@
 use leptos::prelude::*;
 
 use super::{settings::SettingsTab, store::Store, Frame, View};
+use crate::backend::on_mac;
 use crate::components::{
     Button, Glyph, Logo, Mark, Menu, MenuItem, MenuSeparator, Row, Size, State, TextField, Tone,
 };
@@ -128,6 +129,7 @@ pub fn Rail(store: Store, frame: Frame) -> impl IntoView {
 
     view! {
         <nav class="rail" aria-label="Places">
+            {on_mac().then(|| view! { <div class="rail__lights" data-tauri-drag-region=""></div> })}
             <Logo on_press=Callback::new(move |()| frame.go(View::Dashboard)) />
             <Row
                 title="Find"
