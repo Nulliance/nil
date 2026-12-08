@@ -18,9 +18,10 @@ choose.
   on schedules, even when you are not looking.
 - **Groups**: put several bots in one conversation. They see each other's
   replies and can hand work to one another.
-- **Any model**: Anthropic, OpenAI, Google Gemini, an OpenCode Go plan, any
-  OpenAI-compatible endpoint, or a local server such as Ollama, LM Studio, vLLM or llama.cpp.
-  Local models are discovered automatically.
+- **Any model**: Anthropic, OpenAI, Google Gemini, an OpenCode Go plan, your
+  Claude or ChatGPT plan through the Claude Code or Codex app, any
+  OpenAI-compatible endpoint, or a local server such as Ollama, LM Studio, vLLM
+  or llama.cpp. Local models are discovered automatically.
 - **Native and small**: one Rust application (a Leptos interface compiled to
   WebAssembly inside a Tauri 2 shell). No Electron, no account, no database, no
   telemetry.
@@ -41,6 +42,7 @@ Installers are built for Windows, macOS (Apple Silicon) and Linux from the
 | Build it from source | [Build from source](#build-from-source) |
 | Fix a problem | [Troubleshooting](#troubleshooting) |
 | Understand what stays on my computer | [How your data is handled](#how-your-data-is-handled) |
+| Set your name and instructions for every chat and bot | [Personalization](#personalization) |
 | Look up settings, tools, shortcuts or the architecture | [Reference](#reference) |
 | Report a security problem | [Security](#security): email, never a public issue |
 | Contribute | [Contributing](#contributing) |
@@ -76,7 +78,7 @@ needed.
 ## Using Nil Agent
 
 The rail on the left holds everything: **Dashboard**, **Chats**, **Bots**,
-**Schedules**, **Agent capabilities**, **Memory** and **Settings**. Press
+**Schedules**, **Capabilities**, **Memory** and **Settings**. Press
 **Ctrl+K** (**Cmd+K** on macOS) from anywhere to jump to any chat, bot, group,
 page or settings section.
 
@@ -97,6 +99,19 @@ A chat is a one-off conversation with the agent in a folder you choose.
    conversation, and a desktop notification if the window is in the
    background. Answer it and the agent carries on.
 
+Type **/** at the start of the message box for a command:
+
+| Command | What it does |
+|---|---|
+| `/compact` | Summarise earlier turns to free up context. |
+| `/new` | Start a fresh chat. |
+| `/stop` | Stop the current reply. |
+| `/memory` | Open **Memory**. |
+| `/settings` | Open **Settings**. |
+
+In a bot's or a group's conversation, only `/compact` and `/stop` are offered.
+Use the arrow keys to choose, **Enter** to run and **Tab** to complete.
+
 If you send a message while the agent is still working, it is **queued** and
 runs next, or, if you choose **Steer** in Settings, it is slipped in ahead of
 the queue so the agent can change course. **Esc** in the message box stops the
@@ -115,7 +130,7 @@ from **New bot** and give it:
 |---|---|
 | **Name and colour** | How it appears in the sidebar and in groups. |
 | **Job** | One line that says what it is for. It is part of the bot's prompt. |
-| **Instructions** | Standing instructions, on top of your global ones. |
+| **Instructions** | Standing instructions, on top of your [personal ones](#personalization). |
 | **Workspace** | The folder it works in. |
 | **Model** | Its own model, independent of the app default. |
 | **Permissions** | Whether it may edit files, run commands and use the web without asking. |
@@ -134,6 +149,8 @@ bot sees what its teammates said, labelled by who said it, and answers as
 itself. A bot can **hand off** a task to another bot, which arrives in that
 bot's own conversation with a note saying where it came from.
 
+Type **@** and a bot's name to address one bot, or **@all** for everyone.
+
 ### Schedules
 
 A schedule runs a bot's task at times you set, using a standard five-field
@@ -145,7 +162,8 @@ switch schedules itself.
   interrupt what you are doing. At most **2** run at once by default.
 - With **Run schedules while app is in tray**, the app keeps working after you
   close the window. Quit it from the tray icon to stop everything.
-- **Quiet hours** (22:00 to 08:00 by default) pause schedules overnight.
+- **Quiet hours**, when switched on (22:00 to 08:00 by default), pause
+  schedules overnight.
 - **Catch up missed schedules on launch** runs, once, anything that came due
   while the app was closed.
 - You are notified when a schedule finishes or fails.
@@ -181,13 +199,14 @@ Open **Settings → Providers & API keys**.
 | **OpenAI** | An API key from the OpenAI platform. |
 | **Google** | A Gemini API key from Google AI Studio. |
 | **OpenCode Go** | An OpenCode API key covered by your Go plan (your personal key or a service account key). The base URL is `https://opencode.ai/inference/go`. **Test connection** checks the key and loads Go's chat models into the picker; they also load at startup once a key is saved. Go replies count toward your plan's 5-hour, weekly and monthly limits, and output is capped at 64K tokens per reply so every Go model accepts it. |
+| **Claude Code** or **Codex** | Nothing. Install the official `claude` or `codex` program and sign in once by running it in a terminal; the app finds it by itself, or you can give its path. Replies then come from your Claude or ChatGPT plan. The program runs each turn with its own tools in the chat's folder, under the chat's permissions. It cannot stop to ask, so anything that would need asking is declined. Nil Agent never reads or copies its sign-in. Both are switched off until you turn them on. |
 | **Custom endpoint** | Any OpenAI-compatible base URL and key (OpenRouter, a company gateway, and so on). Switched off until you fill it in. |
 | **Local server** | Nothing, if it is on the default port. Ollama is expected at `http://localhost:11434`. Choose **OpenAI-compatible** to use LM Studio, vLLM or llama.cpp instead. |
 
 Each provider has a **Test connection** button that checks the key and lists
-the models it can see, with the response time. With **Discover local models on
-startup** on, models installed on your local server show up in the picker by
-themselves.
+the models it can see, with the response time. With **Look for local models
+when the app starts** on, models installed on your local server show up in the
+picker by themselves.
 
 Then in **Settings → Models & generation**:
 
@@ -196,8 +215,9 @@ Then in **Settings → Models & generation**:
   Star favourites to keep them at the top of the picker.
 - **Reasoning**: Off, Low, Medium (default) or High.
 - **Response style**: Focused, Balanced (default) or Creative.
-- **Context and output limits**: 256K and 32K tokens by default. Lower them
-  for models with smaller windows.
+- **Context window**: each model's own window, as its provider reports it.
+  **Context window when unknown** (256K by default) covers models whose
+  provider does not say. **Output limit** is 32K tokens by default.
 - **Custom models** for names the app does not know yet.
 
 Models are routed to the provider that matches their name. For example, a
@@ -211,27 +231,33 @@ to Go, even when Anthropic or OpenAI sell a model of the same name.
 An agent that can edit files and run commands needs limits. Nil Agent's
 defaults are cautious, and you can loosen them per bot.
 
+In **Settings → Permissions & safety**, **Without asking** offers three modes
+for chats and new bots: **Ask first** (the default), **Edit freely** and
+**Full auto**, or your own mix of the switches below. Each bot can be changed
+on its own page.
+
 | Action | Default | Setting |
 |---|---|---|
-| Edit or create files | **Ask** | `Edit freely` |
-| Run commands | **Ask**, except the allow-list | `Run freely` |
-| Search and read the web | Allowed | `Web freely` |
-| Send messages to a chat app or webhook | **Ask** | `Send external messages without asking` |
-| Touch files outside the workspace | **Blocked** | `Keep file edits inside allowed folders` |
+| Edit or create files | **Ask** | **Edit files** |
+| Run commands | **Ask**, except the always-allowed list | **Run commands** |
+| Search and read the web | Allowed | **Search and read the web** |
+| Send messages to a chat app or webhook | **Ask** | **Send messages to people without asking** |
+| Touch files outside the workspace | **Blocked** | **Keep edits inside allowed folders** |
 
 - **Workspace only.** File tools stay inside the workspace and any extra
   allowed folders you add. Paths matching the ignore list (`.git`,
   `node_modules`, `target`, `.env` by default) are skipped.
-- **Command allow-list.** A command that **starts with** `git status`,
+- **Always allowed.** A command that **starts with** `git status`,
   `git diff`, `cargo test` or `cargo check` runs without asking. Add your own,
   and keep them narrow: the match is on the start of the command line, so
   a short prefix such as `git` or `npm` would let anything after it run
   unprompted.
-- **Command block-list.** A command that **contains** `rm -rf`, `sudo` or
-  `format` anywhere is refused outright. Add your own. It is a safety net,
+- **Never run.** A command that **contains** `rm -rf`, `sudo` or
+  `format` anywhere is refused outright, even in **Full auto**. Add your own. It is a safety net,
   not a sandbox: it cannot recognise every dangerous command.
-- **Limits.** At most **25** steps per turn and **120 s** per command by
-  default (5 to 600 s allowed), so a runaway agent stops by itself.
+- **Limits.** The agent checks in with you after **25** steps and stops a
+  command after **120 s** by default (at most 600 s), so a runaway agent stops
+  by itself.
 - **MCP tools are not covered** by these rules; see [MCP servers](#mcp-servers).
 - **Subagents** inherit the permissions of the agent that started them. If you
   turn inheritance off, they ask for approval for everything.
@@ -288,7 +314,14 @@ Tools & MCP servers**: a desktop notification (default), **Slack**, **Discord**
 or **Telegram**, or any **webhook** URL that accepts a JSON `POST`. Slack,
 Discord and webhooks need a URL; Telegram needs a bot token and a chat ID.
 Sending to anything other than the desktop asks first, unless you turn on
-**Send external messages without asking**.
+**Send messages to people without asking**.
+
+## Personalization
+
+In **Settings → General & appearance → Personalization**, give your name and
+**Instructions for everything**: how you like things done, in your own words.
+They apply to every chat, every bot and every subagent, and a bot's own
+instructions come on top of them.
 
 ## Appearance, tray and shortcuts
 
@@ -305,6 +338,9 @@ Sending to anything other than the desktop asks first, unless you turn on
 | **Ctrl/Cmd + Shift + N** | New group |
 | **Ctrl/Cmd + ,** | Settings |
 | **Enter** | Send (or **Ctrl/Cmd + Enter**, if you turn off **Send on Enter**) |
+| **Shift + Enter** | New line in the message |
+| **/** | Commands, at the start of a message (see [Chats](#chats)) |
+| **@** | Address a bot in a group (see [Groups](#groups)) |
 | **Esc** | Stop the current run, or close a menu |
 
 ## Build from source
@@ -372,9 +408,9 @@ without a tag.
 | A provider says "unauthorized" or lists no models | Open **Settings → Providers & API keys**, paste the key again and press **Test connection**. Check that the provider is switched on. |
 | No local models appear | Start the server first. For Ollama, check that `http://localhost:11434` opens in a browser. For LM Studio or vLLM, choose the **OpenAI-compatible** protocol and enter the server's address. Then restart the app or press **Test connection**. |
 | A model name is not recognised | Add it under **Custom models** and choose its provider. |
-| The agent says a command was blocked | It matched the block-list (`rm -rf`, `sudo`, `format` by default). Edit the list in **Settings → Permissions & safety**, or run the command yourself. |
-| The agent says a path is outside the workspace | Add the folder under allowed folders, or change the chat's workspace. |
-| The agent stopped after many steps | It hit the per-turn step limit (25 by default). Say "continue", or raise the limit. |
+| The agent says a command was blocked | It matched the **Never run** list (`rm -rf`, `sudo`, `format` by default). Edit the list in **Settings → Permissions & safety**, or run the command yourself. |
+| The agent says a path is outside the workspace | Add the folder under **Additional allowed folders** in **Settings → Workspace & shell**, or change the chat's workspace. |
+| The agent stopped after many steps | It reached **Steps before checking in** (25 by default). Say "continue", or raise the limit. |
 | Closing the window did not quit the app | It is running in the system tray so schedules can run. Quit from the tray icon, or turn off **Keep running in system tray**. |
 | A schedule did not run | Check that its bot is switched on, that the app is running (or in the tray), and that **Quiet hours** are not active. Enable **Catch up missed schedules on launch** to run ones missed while closed. |
 | `link.exe not found` or a linker error when building | Install the Visual Studio C++ build tools (see [Build from source](#build-from-source)). |
@@ -450,19 +486,22 @@ Tools from MCP servers appear alongside these, named
 | General | While the agent is busy | Queue |
 | General | Stream replies, show token usage | On |
 | General | Notifications (permissions, schedules, faults) | On |
-| General | Launch at login | Off |
+| General | Launch Nil Agent at login | Off |
 | General | Keep running in tray | On |
 | Models | Reasoning | Medium |
 | Models | Response style (temperature) | Balanced (0.6); Focused 0.2, Creative 1.0 |
-| Models | Context window / output limit | 256,000 / 32,768 tokens |
+| General | Your name, instructions for everything | Empty |
+| Models | Context window | Each model's own; 256,000 tokens when unknown |
+| Models | Output limit | 32,768 tokens |
 | Workspace | Shell | System default (or PowerShell, Bash, Zsh) |
 | Workspace | Ignored patterns | `.git`, `node_modules`, `target`, `.env` |
-| Permissions | Edit, run, external messages without asking | Off |
-| Permissions | Web without asking | On |
-| Permissions | Workspace only | On |
-| Permissions | Max steps per turn / command timeout | 25 / 120 s (5 to 600 s) |
-| Permissions | Allowed commands | `git status`, `git diff`, `cargo test`, `cargo check` |
-| Permissions | Blocked commands | `rm -rf`, `sudo`, `format` |
+| Permissions | Mode | Ask first |
+| Permissions | Edit files, run commands, send messages without asking | Off |
+| Permissions | Search and read the web without asking | On |
+| Permissions | Keep edits inside allowed folders | On |
+| Permissions | Steps before checking in / command time limit | 25 / 120 s (5 to 600 s) |
+| Permissions | Always allowed | `git status`, `git diff`, `cargo test`, `cargo check` |
+| Permissions | Never run | `rm -rf`, `sudo`, `format` |
 | Memory | Global memory, remember from chats and bots, daily work log | On |
 | Memory | Most remembered facts | 500 |
 | Schedules | Run in background / catch up missed / quiet hours | On / Off / Off (22:00 to 08:00) |
@@ -499,7 +538,7 @@ Copy the folder to back up or move your installation. Quit the app first.
 |---|---|
 | Interface | [Leptos](https://leptos.dev/) 0.8 (client-side rendering), compiled to WebAssembly and built by [Trunk](https://trunkrs.dev/). Component kit, motion and markdown renderer are in-repo. |
 | Desktop shell | [Tauri](https://tauri.app/) 2, with a single `main` window, a system tray and an embedded copy of the built interface. |
-| Backend | Async Rust on Tokio, with `reqwest` for HTTP. Streaming clients for Anthropic, OpenAI, Google Gemini and OpenAI-compatible (including OpenCode Go) or Ollama endpoints. |
+| Backend | Async Rust on Tokio, with `reqwest` for HTTP. Streaming clients for Anthropic, OpenAI, Google Gemini and OpenAI-compatible (including OpenCode Go) or Ollama endpoints, and the `claude` and `codex` programs driven in non-interactive mode. |
 | Agent loop | Tool-calling loop with a step budget, context pruning that protects recent tool output, checkpoint-based compaction, and provider prompt caching (cache breakpoints for Anthropic, cache keys for OpenAI-compatible APIs). |
 | Tools | In-process workspace, shell, web and browser tools, plus an MCP client for stdio and HTTP/SSE servers. |
 | Scheduler | Dependency-free five-field cron parser, checked every 30 seconds, with quiet hours, a background queue and missed-run catch-up. |
@@ -517,12 +556,12 @@ Repository layout:
 ```text
 ui/             Leptos frontend (components, app screens, styles, fonts, logos)
 src-tauri/      Tauri backend (agent, providers, tools, MCP, scheduler, state)
-DESIGN.md       Visual and token rules
 .github/        CI and release workflows
 ```
 
-[`DESIGN.md`](DESIGN.md) holds the visual and token rules, which a test
-(`ui/tests/consistency.rs`) enforces: stylesheets may only use design tokens.
+Stylesheets may only use the design tokens in
+[`ui/styles/tokens.css`](ui/styles/tokens.css), which a test
+(`ui/tests/consistency.rs`) enforces.
 
 </details>
 
@@ -564,8 +603,9 @@ Bug reports and pull requests are welcome. Before you open a pull request:
 
 - Run `cargo test --workspace` and `cargo check --target wasm32-unknown-unknown -p nil-ui`.
   Both must pass.
-- Follow [`DESIGN.md`](DESIGN.md) for anything visual: use the design tokens,
-  never raw colours or sizes in a stylesheet.
+- For anything visual, use the design tokens in
+  [`ui/styles/tokens.css`](ui/styles/tokens.css), never raw colours or sizes
+  in a stylesheet.
 - Keep the permission model strict. A change that makes the agent act without
   asking needs a clear reason, in the pull request description.
 - Never commit API keys, real conversations or personal data.
@@ -577,6 +617,8 @@ Copyright (c) 2026 Nulliance. Nil Agent is free software under the
 
 Bundled third-party material keeps its own license: the model maker logos in
 `ui/logos/` come from [Lobe Icons](https://github.com/lobehub/lobe-icons) (MIT)
-and remain their owners' trademarks, and the interface fonts (Geist, Geist
+and the opencode logo from [opencode](https://github.com/anomalyco/opencode)
+(MIT), and all remain their owners' trademarks (see
+[`ui/logos/README.md`](ui/logos/README.md)). The interface fonts (Geist, Geist
 Mono, Instrument Sans and Damion) are open fonts distributed under their own
-licenses. Rust and JavaScript dependencies are listed in `Cargo.lock`.
+licenses. Rust dependencies are listed in `Cargo.lock`.
