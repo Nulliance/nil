@@ -1418,6 +1418,7 @@ pub mod commands {
 
     pub const CREATE_CHAT: &str = "create_chat";
     pub const RENAME_CHAT: &str = "rename_chat";
+    pub const BRANCH_CHAT: &str = "branch_chat";
     pub const SET_CHAT_WORKSPACE: &str = "set_chat_workspace";
     pub const PIN_CHAT: &str = "pin_chat";
     pub const SET_CHAT_CATEGORY: &str = "set_chat_category";

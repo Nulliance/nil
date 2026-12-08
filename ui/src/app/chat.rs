@@ -298,6 +298,11 @@ pub fn ChatView(store: Store, frame: Frame, id: u32) -> impl IntoView {
     let stop = Callback::new(move |()| store.stop(id));
     let retry = Callback::new(move |()| store.retry(id));
     let regenerate = Callback::new(move |entry: u32| store.regenerate(id, entry));
+    let branch = Callback::new(move |entry: u32| {
+        if let Some(branch) = store.branch(id, entry) {
+            frame.open_chat(store, branch);
+        }
+    });
 
     // Keeps the newest part of the conversation in view unless the user scrolled up
     let scroll = NodeRef::<html::Div>::new();
@@ -636,6 +641,7 @@ pub fn ChatView(store: Store, frame: Frame, id: u32) -> impl IntoView {
                         on_reply=answer_to
                         on_edit=edit_entry
                         on_regenerate=regenerate
+                        on_branch=branch
                         deleting=true
                         on_close=close
                     />

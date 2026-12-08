@@ -153,6 +153,11 @@ input**. **Automatic** uses the first one already set up: your OpenAI key, then
 your Google key, then the custom endpoint, then a local server that speaks
 OpenAI's API (such as a Whisper server; Ollama has no speech models).
 
+**Branch in new chat.** Right-click a message in a chat (or select it and
+press **Enter**) and choose **Branch in new chat** to start a new chat holding
+the conversation up to that message, to take it another way without losing the
+original.
+
 Chats keep their usage (tokens in and out, tokens served from the provider's
 cache, and time) so you can see what a conversation cost. Chats can be pinned,
 filed into categories and renamed from the sidebar's right-click menu.

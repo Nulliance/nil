@@ -85,6 +85,7 @@ fn main() {
             commands::open_data_dir,
             commands::open_file,
             commands::create_chat,
+            commands::branch_chat,
             commands::rename_chat,
             commands::set_chat_workspace,
             commands::pin_chat,

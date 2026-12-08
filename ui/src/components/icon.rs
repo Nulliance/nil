@@ -37,6 +37,7 @@ pub enum Glyph {
     Key,
     Plug,
     Refresh,
+    Branch,
     Download,
     Upload,
     Terminal,
@@ -97,6 +98,9 @@ pub fn Icon(glyph: Glyph) -> impl IntoView {
         Glyph::Key => line("M14.5 9.5a4 4 0 1 1-8 0 4 4 0 0 1 8 0zM13.5 12.5l6.5 6.5M17 16l2-2M19 18l1.5-1.5"),
         Glyph::Plug => line("M9 3.5v5M15 3.5v5M6.5 8.5h11v3a5.5 5.5 0 0 1-11 0v-3zM12 17v3.5"),
         Glyph::Refresh => line("M19.5 12a7.5 7.5 0 1 1-2.2-5.3L19.5 9M19.5 4.5V9H15"),
+        Glyph::Branch => line(
+            "M7 8.5a2.5 2.5 0 1 1 0-5 2.5 2.5 0 0 1 0 5zM7 20.5a2.5 2.5 0 1 1 0-5 2.5 2.5 0 0 1 0 5zM17 8.5a2.5 2.5 0 1 1 0-5 2.5 2.5 0 0 1 0 5zM7 8.5v7M17 8.5a6 6 0 0 1-6 6H9",
+        ),
         Glyph::Download => line("M12 4.5v10.5M7.5 11l4.5 4.5L16.5 11M5 19.5h14"),
         Glyph::Upload => line("M12 15.5V5M7.5 9.5 12 5l4.5 4.5M5 19.5h14"),
         Glyph::Terminal => line("M4.5 6.5h15a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1zM7.5 10.5l2.5 2-2.5 2M12.5 14.5h4"),

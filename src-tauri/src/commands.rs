@@ -226,6 +226,51 @@ pub fn create_chat(
     Ok(())
 }
 
+/// Starts a chat with a copy of another, up to and including one message, so
+/// the conversation can go another way from there.
+#[tauri::command(rename_all = "snake_case")]
+pub fn branch_chat(
+    state: State<'_, Shared>,
+    session_id: u32,
+    entry_id: u32,
+    id: u32,
+    title: String,
+) -> Result<(), String> {
+    {
+        let mut guard = state.data.lock().expect("state mutex poisoned");
+        if guard.bootstrap.sessions.iter().any(|s| s.id == id) {
+            return Ok(());
+        }
+        let from = guard
+            .bootstrap
+            .sessions
+            .iter()
+            .find(|s| s.id == session_id)
+            .ok_or_else(|| format!("Chat {session_id} not found"))?;
+        let upto = from
+            .entries
+            .iter()
+            .position(|e| e.id == entry_id)
+            .ok_or_else(|| format!("Message {entry_id} not found"))?;
+        let branch = SessionDto {
+            id,
+            title,
+            when: "Just now".into(),
+            entries: from.entries[..=upto].to_vec(),
+            plan: Vec::new(),
+            subagents: Vec::new(),
+            fault: None,
+            usage: None,
+            pinned: false,
+            ..from.clone()
+        };
+        guard.bootstrap.sessions.insert(0, branch);
+        guard.next_id = guard.next_id.max(id.saturating_add(1));
+    }
+    state.save();
+    Ok(())
+}
+
 #[tauri::command(rename_all = "snake_case")]
 pub fn rename_chat(state: State<'_, Shared>, id: u32, title: String) -> Result<(), String> {
     {

@@ -2225,6 +2225,35 @@ impl Store {
         id
     }
 
+    /// Starts a chat holding a copy of another up to and including one
+    /// message, so the conversation can go another way from there, and
+    /// returns it.
+    pub fn branch(&self, id: u32, entry_id: u32) -> Option<u32> {
+        let from = untrack(|| self.sessions.with(|all| all.iter().find(|s| s.id == id).cloned()))?;
+        if !from.is_chat() {
+            return None;
+        }
+        let upto = from.entries.iter().position(|e| e.id == entry_id)?;
+        let branch_id = self.next_id();
+        let title = format!("{} (branch)", from.title);
+        let mut branch = blank(branch_id, None, &from.workspace);
+        branch.title = title.clone();
+        branch.files = from.files.clone();
+        branch.category = from.category.clone();
+        branch.entries = from.entries[..=upto].to_vec();
+        self.sessions.update(|all| all.insert(0, branch));
+        self.dispatch(
+            commands::BRANCH_CHAT,
+            serde_json::json!({
+                "session_id": id,
+                "entry_id": entry_id,
+                "id": branch_id,
+                "title": title,
+            }),
+        );
+        Some(branch_id)
+    }
+
     pub fn rename_chat(&self, id: u32, title: String) {
         let trimmed = title.trim();
         if trimmed.is_empty() {

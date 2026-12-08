@@ -117,6 +117,9 @@ pub fn MessageMenu(
     /// Offered on assistant replies, to re-run with the active model.
     #[prop(optional)]
     on_regenerate: Option<Callback<u32>>,
+    /// Offered on what was said, to go another way from there in a new chat.
+    #[prop(optional)]
+    on_branch: Option<Callback<u32>>,
     #[prop(optional)] deleting: bool,
     on_close: Callback<()>,
 ) -> impl IntoView {
@@ -179,6 +182,13 @@ pub fn MessageMenu(
             on_regen.run(entry);
         })
     });
+    let said = mine || assistant_reply;
+    let branch = on_branch.filter(|_| said).map(|on_branch| {
+        Callback::new(move |()| {
+            on_close.run(());
+            on_branch.run(entry);
+        })
+    });
     let delete = Callback::new(move |()| {
         if sure.get_untracked() {
             on_close.run(());
@@ -236,6 +246,9 @@ pub fn MessageMenu(
                     <MenuItem label="Copy" icon=Glyph::Copy on_press=copy />
                     {regenerate.map(|regen| view! { <MenuItem label="Regenerate" icon=Glyph::Refresh on_press=regen /> })}
                     {edit.map(|edit| view! { <MenuItem label="Edit" icon=Glyph::Edit on_press=edit /> })}
+                    {branch.map(|branch| view! {
+                        <MenuItem label="Branch in new chat" icon=Glyph::Branch on_press=branch />
+                    })}
                     {deleting.then(|| view! {
                         <MenuItem
                             label=Signal::derive(move || {
