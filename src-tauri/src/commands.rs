@@ -95,6 +95,7 @@ pub async fn test_messaging(
             models: Vec::new(),
             latency_ms: Some(started.elapsed().as_millis() as u64),
             named_models: Vec::new(),
+            windows: Default::default(),
         }),
         Err(err) => Ok(ConnectionCheck {
             ok: false,
@@ -102,6 +103,7 @@ pub async fn test_messaging(
             models: Vec::new(),
             latency_ms: Some(started.elapsed().as_millis() as u64),
             named_models: Vec::new(),
+            windows: Default::default(),
         }),
     }
 }

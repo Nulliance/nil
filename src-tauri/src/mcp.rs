@@ -47,6 +47,7 @@ pub async fn test_mcp_server(http: &reqwest::Client, server: &McpServerConfig) -
                 models: names,
                 latency_ms,
                 named_models: Vec::new(),
+                windows: Default::default(),
             }
         }
         Err(err) => ConnectionCheck {
@@ -55,6 +56,7 @@ pub async fn test_mcp_server(http: &reqwest::Client, server: &McpServerConfig) -
             models: Vec::new(),
             latency_ms: None,
             named_models: Vec::new(),
+            windows: Default::default(),
         },
     }
 }

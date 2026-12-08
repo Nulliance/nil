@@ -62,7 +62,7 @@ pub fn ChatView(store: Store, frame: Frame, id: u32) -> impl IntoView {
 
     let title = Signal::derive(move || store.read(id, |s| s.title.clone()));
     let context_info = Memo::new(move |_| {
-        let max_ctx = store.settings.with(|s| s.max_context_tokens).max(1);
+        let max_ctx = store.context_window(&store.chat_access.model.get());
         store.read(id, |s| {
             s.usage.as_ref().map(|u| {
                 let used = u.input_tokens.saturating_add(u.output_tokens);
@@ -83,14 +83,14 @@ pub fn ChatView(store: Store, frame: Frame, id: u32) -> impl IntoView {
             if let Some((model, used, max_ctx, pct, cache_pct)) = context_info.get() {
                 return match cache_pct {
                     Some(cp) => format!(
-                        "{ws} · {model} · {:.1}k / {}k ({pct}% · {cp}% cached)",
+                        "{ws} · {model} · {:.1}k / {} ({pct}% · {cp}% cached)",
                         used as f64 / 1000.0,
-                        max_ctx / 1000
+                        super::store::short_tokens(max_ctx)
                     ),
                     None => format!(
-                        "{ws} · {model} · {:.1}k / {}k ({pct}%)",
+                        "{ws} · {model} · {:.1}k / {} ({pct}%)",
                         used as f64 / 1000.0,
-                        max_ctx / 1000
+                        super::store::short_tokens(max_ctx)
                     ),
                 };
             }
@@ -373,9 +373,9 @@ pub fn ChatView(store: Store, frame: Frame, id: u32) -> impl IntoView {
                     </div>
                     {move || context_info.get().map(|(_, used, max_ctx, pct, cache_pct)| {
                         let size = format!(
-                            "{:.1}k of {}k · {pct}%",
+                            "{:.1}k of {} · {pct}%",
                             used as f64 / 1000.0,
-                            max_ctx / 1000
+                            super::store::short_tokens(max_ctx)
                         );
                         view! {
                             <div class="chat-details__context">

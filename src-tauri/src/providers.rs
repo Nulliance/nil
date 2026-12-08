@@ -978,6 +978,7 @@ pub async fn test_provider(
             models: Vec::new(),
             latency_ms: None,
             named_models: Vec::new(),
+            windows: Default::default(),
         };
     }
     let base = provider.base_url.trim().trim_end_matches('/');
@@ -988,6 +989,7 @@ pub async fn test_provider(
             models: Vec::new(),
             latency_ms: None,
             named_models: Vec::new(),
+            windows: Default::default(),
         };
     }
 
@@ -1031,6 +1033,7 @@ pub async fn test_provider(
                     models,
                     latency_ms,
                     named_models: Vec::new(),
+                    windows: parse_model_windows(&text, ""),
                 }
             } else {
                 ConnectionCheck {
@@ -1039,6 +1042,7 @@ pub async fn test_provider(
                     models: Vec::new(),
                     latency_ms,
                     named_models: Vec::new(),
+                    windows: Default::default(),
                 }
             }
         }
@@ -1048,6 +1052,7 @@ pub async fn test_provider(
             models: Vec::new(),
             latency_ms: None,
             named_models: Vec::new(),
+            windows: Default::default(),
         },
     }
 }
@@ -1061,6 +1066,7 @@ async fn test_opencode_go(http: &reqwest::Client, api_key: &str, base: &str) -> 
         models: Vec::new(),
         latency_ms,
         named_models: Vec::new(),
+        windows: Default::default(),
     };
     let started = Instant::now();
     let usage = http
@@ -1089,9 +1095,13 @@ async fn test_opencode_go(http: &reqwest::Client, api_key: &str, base: &str) -> 
         .timeout(Duration::from_secs(12))
         .send()
         .await;
-    let named_models = match listed {
+    let (named_models, windows) = match listed {
         Ok(resp) if resp.status().is_success() => {
-            parse_opencode_go_models(&resp.text().await.unwrap_or_default())
+            let text = resp.text().await.unwrap_or_default();
+            (
+                parse_opencode_go_models(&text),
+                parse_model_windows(&text, GO_MODEL_PREFIX),
+            )
         }
         Ok(resp) => {
             return failed(
@@ -1110,6 +1120,7 @@ async fn test_opencode_go(http: &reqwest::Client, api_key: &str, base: &str) -> 
         models: named_models.iter().map(|m| m.id.clone()).collect(),
         latency_ms,
         named_models,
+        windows,
     }
 }
 
@@ -1125,6 +1136,7 @@ pub async fn discover_local_models(
             models: Vec::new(),
             latency_ms: None,
             named_models: Vec::new(),
+            windows: Default::default(),
         };
     }
 
@@ -1151,6 +1163,7 @@ pub async fn discover_local_models(
                 let latency_ms = Some(started.elapsed().as_millis() as u64);
                 let text = resp.text().await.unwrap_or_default();
                 let models = parse_models_list(&text);
+                let windows = parse_model_windows(&text, "");
                 let msg = if models.is_empty() {
                     "Connected · no models loaded".into()
                 } else {
@@ -1162,6 +1175,7 @@ pub async fn discover_local_models(
                     models,
                     latency_ms,
                     named_models: Vec::new(),
+                    windows,
                 };
             }
             Ok(resp) => {
@@ -1183,7 +1197,59 @@ pub async fn discover_local_models(
         models: Vec::new(),
         latency_ms: None,
         named_models: Vec::new(),
+        windows: Default::default(),
     }
+}
+
+/// Go's models are known in the picker by this prefix (the interface's
+/// `OPENCODE_GO_PREFIX`), so the same model sold directly keeps its own window.
+const GO_MODEL_PREFIX: &str = "opencode-go/";
+
+/// Each listed model's context window, from whichever field its provider uses:
+/// `limit.context` (OpenCode), `context_length` (OpenRouter and others),
+/// `context_window`, `loaded_context_length` or `max_context_length` (LM
+/// Studio), `inputTokenLimit` (Google) or `max_input_tokens`. Models that give
+/// none are left out, and take the fallback from Settings.
+fn parse_model_windows(raw: &str, prefix: &str) -> std::collections::BTreeMap<String, u32> {
+    let mut out = std::collections::BTreeMap::new();
+    let Ok(v) = serde_json::from_str::<Value>(raw) else {
+        return out;
+    };
+    let items = v
+        .get("data")
+        .and_then(Value::as_array)
+        .into_iter()
+        .chain(v.get("models").and_then(Value::as_array))
+        .flatten();
+    for item in items {
+        let Some(id) = item
+            .get("id")
+            .or_else(|| item.get("name"))
+            .and_then(Value::as_str)
+            .map(|id| id.strip_prefix("models/").unwrap_or(id).trim())
+            .filter(|id| !id.is_empty())
+        else {
+            continue;
+        };
+        let window = [
+            "/limit/context",
+            "/loaded_context_length",
+            "/context_length",
+            "/context_window",
+            "/max_context_length",
+            "/inputTokenLimit",
+            "/max_input_tokens",
+            "/top_provider/context_length",
+        ]
+        .iter()
+        .find_map(|at| item.pointer(at).and_then(Value::as_u64))
+        .filter(|tokens| *tokens > 0)
+        .map(|tokens| tokens.min(u64::from(u32::MAX)) as u32);
+        if let Some(tokens) = window {
+            out.insert(format!("{prefix}{id}"), tokens);
+        }
+    }
+    out
 }
 
 fn parse_models_list(raw: &str) -> Vec<String> {
@@ -1551,6 +1617,41 @@ fn build_anthropic_payload(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_windows_come_from_each_providers_own_field() {
+        // OpenCode Go: models.dev-style limits, known in the picker by a prefix
+        let go = r#"{"data":[{"id":"deepseek-v4.1-flash","limit":{"context":1000000,"output":384000}},{"id":"no-limit"}]}"#;
+        let windows = parse_model_windows(go, GO_MODEL_PREFIX);
+        assert_eq!(windows.get("opencode-go/deepseek-v4.1-flash"), Some(&1_000_000));
+        assert_eq!(windows.len(), 1, "a model with no window is left to the fallback");
+
+        // OpenRouter-style lists and LM Studio, where what is loaded wins
+        let open = r#"{"data":[{"id":"a","context_length":131072},{"id":"b","loaded_context_length":8192,"max_context_length":32768}]}"#;
+        let windows = parse_model_windows(open, "");
+        assert_eq!(windows.get("a"), Some(&131_072));
+        assert_eq!(windows.get("b"), Some(&8_192));
+
+        // Google names its models "models/…" and calls the window inputTokenLimit
+        let google = r#"{"models":[{"name":"models/gemini-4-neon","inputTokenLimit":2000000}]}"#;
+        assert_eq!(parse_model_windows(google, "").get("gemini-4-neon"), Some(&2_000_000));
+
+        // OpenAI says nothing about windows
+        assert!(parse_model_windows(r#"{"data":[{"id":"gpt-6-luna"}]}"#, "").is_empty());
+    }
+
+    #[test]
+    fn a_models_window_falls_back_to_the_setting() {
+        let mut settings = AppSettings {
+            max_context_tokens: 128_000,
+            ..AppSettings::default()
+        };
+        settings
+            .model_windows
+            .insert("opencode-go/deepseek-v4.1-flash".into(), 1_000_000);
+        assert_eq!(settings.context_window("opencode-go/deepseek-v4.1-flash"), 1_000_000);
+        assert_eq!(settings.context_window("gpt-6-luna"), 128_000);
+    }
 
     #[test]
     fn splits_inline_think_tags_cleanly() {

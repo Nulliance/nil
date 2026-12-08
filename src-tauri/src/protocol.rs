@@ -384,7 +384,12 @@ pub struct AppSettings {
     pub utility_model: String,
     pub reasoning: ReasoningEffort,
     pub response_style: ResponseStyle,
+    /// The context window for models whose provider does not say how large
+    /// theirs is. Models that do are in `model_windows`.
     pub max_context_tokens: u32,
+    /// Each model's context window, in tokens, as its provider reported it when
+    /// its models were last listed. Keyed by the model's id in the picker.
+    pub model_windows: std::collections::BTreeMap<String, u32>,
     pub max_output_tokens: u32,
     pub default_workspace: String,
     pub allowed_folders: Vec<String>,
@@ -483,6 +488,7 @@ impl Default for AppSettings {
             reasoning: ReasoningEffort::Medium,
             response_style: ResponseStyle::Balanced,
             max_context_tokens: 256_000,
+            model_windows: std::collections::BTreeMap::new(),
             max_output_tokens: 32_768,
             default_workspace: default_user_workspace(),
             allowed_folders: Vec::new(),
@@ -506,6 +512,17 @@ impl Default for AppSettings {
 }
 
 impl AppSettings {
+    /// How many tokens `model` can hold: what its provider reported, or the
+    /// fallback for models whose provider does not say.
+    pub fn context_window(&self, model: &str) -> u32 {
+        self.model_windows
+            .get(model)
+            .copied()
+            .filter(|tokens| *tokens > 0)
+            .unwrap_or(self.max_context_tokens)
+            .max(1)
+    }
+
     /// Appends built-in providers added after these settings were saved (e.g. OpenCode Go),
     /// keeping the user's own entries and their order untouched.
     pub fn add_missing_providers(&mut self) {
@@ -549,6 +566,9 @@ pub struct ConnectionCheck {
     /// Display names for `models`, when the provider's list carries them (OpenCode Go).
     #[serde(default)]
     pub named_models: Vec<NamedModel>,
+    /// Context windows the provider reported, keyed by the model's picker id.
+    #[serde(default)]
+    pub windows: std::collections::BTreeMap<String, u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

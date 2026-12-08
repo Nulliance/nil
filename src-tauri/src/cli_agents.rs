@@ -285,6 +285,7 @@ pub async fn test(provider: &ProviderConfig) -> ConnectionCheck {
         models: Vec::new(),
         latency_ms: None,
         named_models: Vec::new(),
+        windows: Default::default(),
     };
     let Some(program) = find_program(provider) else {
         return failed(missing(provider).to_string());
@@ -320,6 +321,7 @@ pub async fn test(provider: &ProviderConfig) -> ConnectionCheck {
             models: Vec::new(),
             latency_ms,
             named_models: Vec::new(),
+            windows: Default::default(),
         },
     }
 }

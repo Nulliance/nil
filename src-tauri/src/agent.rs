@@ -513,7 +513,7 @@ async fn run_single_turn(
 
     // Auto-compact cleanly when context approaches 80% of window limit, then re-assemble
     // from the new checkpoint so this turn immediately uses the compacted window.
-    let auto_compact_threshold = ((settings.max_context_tokens as u64 * 80) / 100) as u32;
+    let auto_compact_threshold = ((settings.context_window(&model_id) as u64 * 80) / 100) as u32;
     if providers::estimate_messages_tokens(&messages) >= auto_compact_threshold
         && compact_session(state.clone(), session_id).await.is_ok()
     {

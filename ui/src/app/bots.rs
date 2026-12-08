@@ -180,7 +180,7 @@ fn Details(store: Store, frame: Frame, bot: Bot) -> impl IntoView {
     let subagents = Memo::new(move |_| store.read(session, |s| s.subagents.clone()));
     let state = Signal::derive(move || store.bot_state(id));
     let context_info = Memo::new(move |_| {
-        let max_ctx = store.settings.with(|s| s.max_context_tokens).max(1);
+        let max_ctx = store.context_window(&store.access(Some(id)).model.get());
         store.read(session, |s| {
             s.usage.as_ref().map(|u| {
                 let used = u.input_tokens.saturating_add(u.output_tokens);
@@ -315,14 +315,14 @@ fn Details(store: Store, frame: Frame, bot: Bot) -> impl IntoView {
                         let width = format!("{pct}%");
                         let readout = match cache_pct {
                             Some(cp) => format!(
-                                "{:.1}k / {}k ({pct}% · {cp}% cached)",
+                                "{:.1}k / {} ({pct}% · {cp}% cached)",
                                 used as f64 / 1000.0,
-                                max_ctx / 1000
+                                super::store::short_tokens(max_ctx)
                             ),
                             None => format!(
-                                "{:.1}k / {}k ({pct}%)",
+                                "{:.1}k / {} ({pct}%)",
                                 used as f64 / 1000.0,
-                                max_ctx / 1000
+                                super::store::short_tokens(max_ctx)
                             ),
                         };
                         view! {

@@ -1272,6 +1272,25 @@ impl Store {
         self.auto_load_go_models();
     }
 
+    /// Keeps the context windows a provider reported for its models, so each
+    /// chat's meter and compaction measure against its own model's window.
+    fn learn_windows(&self, windows: std::collections::BTreeMap<String, u32>) {
+        let new = self.settings.with_untracked(|s| {
+            windows
+                .iter()
+                .any(|(model, tokens)| s.model_windows.get(model) != Some(tokens))
+        });
+        if new {
+            self.settings.update(|s| s.model_windows.extend(windows));
+        }
+    }
+
+    /// How many tokens `model` can hold: what its provider reported, or the
+    /// fallback from Settings.
+    pub fn context_window(&self, model: &str) -> u32 {
+        self.settings.with(|s| s.context_window(model))
+    }
+
     /// Quietly loads OpenCode Go's model list on startup when its key is set.
     fn auto_load_go_models(&self) {
         if !backend::is_tauri() {
@@ -1295,6 +1314,7 @@ impl Store {
             {
                 if res.ok {
                     store.go_models.set(res.named_models);
+                    store.learn_windows(res.windows);
                     store.set_check(OPENCODE_GO_ID, State::Idle, res.message);
                 }
             }
@@ -1321,6 +1341,7 @@ impl Store {
                 if res.ok {
                     let count = res.models.len();
                     store.discovered_local_models.set(res.models);
+                    store.learn_windows(res.windows);
                     let msg = if count > 0 {
                         format!("Connected · {count} models available")
                     } else {
@@ -1456,6 +1477,7 @@ impl Store {
                         if provider_id == OPENCODE_GO_ID {
                             store.go_models.set(res.named_models);
                         }
+                        store.learn_windows(res.windows);
                         let detail = res
                             .latency_ms
                             .map(|ms| format!("{} · {ms} ms", res.message))
@@ -1501,6 +1523,7 @@ impl Store {
                     Ok(res) if res.ok => {
                         let count = res.models.len();
                         store.discovered_local_models.set(res.models);
+                        store.learn_windows(res.windows);
                         let msg = if count > 0 {
                             format!("Connected · {count} models available")
                         } else {
@@ -4020,10 +4043,22 @@ pub fn acts(run: &[Entry]) -> Vec<Act> {
 #[cfg(test)]
 mod tests {
     use super::{
-        folded, insert_queued, plan_for_task, pop_next_queued, reprioritize_queued, BusySendMode,
-        Entry, Kind, QueuedMessage,
+        folded, insert_queued, plan_for_task, pop_next_queued, reprioritize_queued, short_tokens,
+        BusySendMode, Entry, Kind, QueuedMessage,
     };
     use crate::components::State;
+
+    #[test]
+    fn token_counts_read_short() {
+        assert_eq!(short_tokens(900), "900");
+        assert_eq!(short_tokens(8_192), "8k");
+        assert_eq!(short_tokens(32_768), "32k");
+        assert_eq!(short_tokens(128_000), "128k");
+        assert_eq!(short_tokens(131_072), "131k");
+        assert_eq!(short_tokens(1_000_000), "1M");
+        assert_eq!(short_tokens(1_048_576), "1.05M");
+        assert_eq!(short_tokens(2_000_000), "2M");
+    }
 
     fn steps(id: u32, titles: &[&str]) -> Entry {
         Entry::new(
@@ -4717,4 +4752,16 @@ fn sample_log() -> Vec<Work> {
         work(CHIEF, "Monday", "17:40", "Set up the morning summary"),
         work(WATCH, "Sunday", "19:12", "Set up the nightly report"),
     ]
+}
+
+/// A token count as a meter shows it: 8k, 128k, 1M, 1.05M.
+pub fn short_tokens(tokens: u32) -> String {
+    if tokens >= 1_000_000 {
+        let millions = format!("{:.2}", f64::from(tokens) / 1_000_000.0);
+        format!("{}M", millions.trim_end_matches('0').trim_end_matches('.'))
+    } else if tokens >= 1_000 {
+        format!("{}k", tokens / 1_000)
+    } else {
+        tokens.to_string()
+    }
 }

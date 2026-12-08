@@ -1026,15 +1026,25 @@ fn ModelsSection(store: Store) -> impl IntoView {
                 </div>
             </Panel>
 
-            <Panel title="Token limits" subtitle="Context budget per request">
+            <Panel title="Token limits" subtitle="How much each request can hold">
                 <div class="form">
                     <TextField
-                        label="Max context tokens"
+                        label="Context window when unknown"
                         value=max_context
                         error=context_err
                         mono=true
-                        hint="Auto-compacts around 80% of this budget. Frontier models support 1M+; 256K avoids long-context surcharges."
+                        hint="Each model uses the window its provider reports (OpenCode Go, OpenRouter, Google and LM Studio say). This is for models whose provider does not, like OpenAI's. Chats compact around 80% of the window."
                     />
+                    <p class="field__note">{move || {
+                        let model = store.chat_access.model.get();
+                        let name = store.model_name(&model);
+                        let window = super::store::short_tokens(store.context_window(&model));
+                        if store.settings.with(|s| s.model_windows.contains_key(&model)) {
+                            format!("Chats use {name}, which holds {window}, as its provider reports.")
+                        } else {
+                            format!("Chats use {name}, whose provider does not say, so it gets {window}.")
+                        }
+                    }}</p>
                     <TextField
                         label="Max output tokens"
                         value=max_output
