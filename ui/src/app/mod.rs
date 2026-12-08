@@ -133,7 +133,11 @@ pub fn App() -> impl IntoView {
     // Lives as long as the app does
     let _shortcut = window_event_listener(ev::keydown, move |event| {
         let accel = event.ctrl_key() || event.meta_key();
-        if accel && event.key().eq_ignore_ascii_case("k") {
+        if accel && event.key().eq_ignore_ascii_case("f") {
+            // Finding a message is finding, wherever you are
+            event.prevent_default();
+            frame.finding.set(true);
+        } else if accel && event.key().eq_ignore_ascii_case("k") {
             event.prevent_default();
             frame.finding.update(|finding| *finding = !*finding);
         } else if accel && event.key() == "," {

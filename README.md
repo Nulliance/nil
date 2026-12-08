@@ -85,7 +85,9 @@ needed.
 The rail on the left holds everything: **Dashboard**, **Chats**, **Bots**,
 **Schedules**, **Capabilities**, **Memory** and **Settings**. Press
 **Ctrl+K** (**Cmd+K** on macOS) from anywhere to jump to any chat, bot, group,
-page or settings section.
+page or settings section. It also finds words in your messages and the agent's
+replies, in every conversation, starting with the one you have open; choose a
+message to go to it. **Ctrl+F** opens the same finder.
 
 ### Chats
 
