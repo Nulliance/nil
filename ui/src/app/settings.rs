@@ -339,20 +339,20 @@ fn GeneralSection(store: Store, appearance: Appearance) -> impl IntoView {
                 </div>
             </Panel>
 
-            <Panel title="Profile & global instructions" subtitle="Shared across chats and bots">
+            <Panel title="Personalization" subtitle="Who you are, and how you like things done">
                 <div class="form">
                     <TextField
                         label="Your name"
                         value=user_name
-                        placeholder="How bots should address you"
+                        placeholder="How Nil Agent and your bots should address you"
                         clearable=true
                     />
                     <TextField
-                        label="Global instructions"
+                        label="Instructions for everything"
                         value=global_instructions
                         multiline=true
                         placeholder="Prefer concise answers, idiomatic Rust, and run tests before finishing."
-                        hint="Appended to every chat and bot system prompt."
+                        hint="Every chat, bot and group follows these, and so do the helpers they start. A bot's own instructions add to them."
                     />
                 </div>
             </Panel>

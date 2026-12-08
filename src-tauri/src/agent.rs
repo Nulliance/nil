@@ -1104,10 +1104,7 @@ pub async fn run_subagent(
     };
 
     let mut messages = vec![
-        ChatMessage::System(format!(
-            "You are a focused subagent with role '{role}' working in workspace '{workspace_str}'. \
-             Complete the delegated task accurately using tools when needed, then return a concise, factual summary."
-        )),
+        ChatMessage::System(subagent_system_prompt(&settings, &role, &workspace_str)),
         ChatMessage::User(prompt),
     ];
 
@@ -1720,6 +1717,33 @@ pub fn prune_stale_tool_outputs(messages: &mut [ChatMessage]) -> usize {
 
 // ---------- Cache-Stable Prompt Assembly Helpers ----------
 
+/// Who the person is and how they want things done, from Settings →
+/// Personalization. Every chat, bot, group and subagent works under it.
+fn personalization(settings: &AppSettings) -> Vec<String> {
+    let mut parts = Vec::new();
+    if !settings.user_name.trim().is_empty() {
+        parts.push(format!("User: {}", settings.user_name.trim()));
+    }
+    if !settings.global_instructions.trim().is_empty() {
+        parts.push(format!(
+            "Global instructions:\n{}",
+            settings.global_instructions.trim()
+        ));
+    }
+    parts
+}
+
+/// A subagent's brief: its role and workspace, under the same personalization
+/// as the chat that started it.
+fn subagent_system_prompt(settings: &AppSettings, role: &str, workspace: &str) -> String {
+    let mut parts = vec![format!(
+        "You are a focused subagent with role '{role}' working in workspace '{workspace}'. \
+         Complete the delegated task accurately using tools when needed, then return a concise, factual summary."
+    )];
+    parts.extend(personalization(settings));
+    parts.join("\n\n")
+}
+
 /// Splits system context into two cache-friendly layers:
 /// 1. Static prefix (identity, instructions, workspace, date-only — stable all day)
 /// 2. Semi-static memory & work-log layer (only changes when facts/work log update)
@@ -1750,15 +1774,7 @@ fn build_system_prompts(
         );
     }
 
-    if !settings.user_name.trim().is_empty() {
-        static_parts.push(format!("User: {}", settings.user_name.trim()));
-    }
-    if !settings.global_instructions.trim().is_empty() {
-        static_parts.push(format!(
-            "Global instructions:\n{}",
-            settings.global_instructions.trim()
-        ));
-    }
+    static_parts.extend(personalization(settings));
     static_parts.push(format!("Date: {today}\nWorkspace: {workspace}"));
 
     // Layer 2: Semi-static durable memory & bot work log
@@ -1822,6 +1838,23 @@ fn derive_title(prompt: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subagents_work_under_the_same_personalization() {
+        let mut settings = AppSettings::default();
+        let bare = subagent_system_prompt(&settings, "Test Runner", "/repo");
+        assert!(!bare.contains("Global instructions"));
+
+        settings.user_name = "Sam".into();
+        settings.global_instructions = "Never edit files under vendor/.".into();
+        let prompt = subagent_system_prompt(&settings, "Test Runner", "/repo");
+        assert!(prompt.contains("role 'Test Runner'"));
+        assert!(prompt.contains("User: Sam"));
+        assert!(prompt.contains("Never edit files under vendor/."));
+
+        let (chat, _) = build_system_prompts(&settings, None, &[], "/repo", &[], &[]);
+        assert!(chat.contains("User: Sam") && chat.contains("Never edit files under vendor/."));
+    }
 
     #[test]
     fn system_prompt_omits_volatile_minute_timestamp() {

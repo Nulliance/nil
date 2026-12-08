@@ -27,8 +27,9 @@ const PLACES: [(View, &str); 10] = [
     (View::Settings, "Settings"),
 ];
 
-const SETTING_SECTIONS: [(SettingsTab, &str); 8] = [
+const SETTING_SECTIONS: [(SettingsTab, &str); 9] = [
     (SettingsTab::General, "Settings · General & appearance"),
+    (SettingsTab::General, "Settings · Personalization & your instructions"),
     (SettingsTab::Providers, "Settings · Providers & API keys"),
     (SettingsTab::Models, "Settings · Models & generation"),
     (SettingsTab::Workspace, "Settings · Workspace & shell"),
