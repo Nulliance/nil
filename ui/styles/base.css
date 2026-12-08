@@ -34,8 +34,8 @@ textarea {
 /* One quiet scrollbar everywhere: a thumb, no track and no arrows. The
    standard scrollbar properties would switch these rules off, so use only these */
 ::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: var(--scrollbar);
+  height: var(--scrollbar);
 }
 
 ::-webkit-scrollbar-thumb {

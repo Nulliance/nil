@@ -266,8 +266,6 @@
 
 /* ---------- Shared arrangements ---------- */
 
-/* Every page shares one width, and keeps room for a scrollbar whether or not it
-   needs one, so that edges stay put from tab to tab */
 /* Holds whichever page is shown. Named, so a page change fades only the page
    and leaves the plate around it standing */
 .main__view {
@@ -307,6 +305,8 @@
   }
 }
 
+/* Every page shares one width, and keeps room for a scrollbar whether or not it
+   needs one, so that edges stay put from tab to tab */
 .page {
   display: flex;
   flex: 1;
@@ -528,7 +528,9 @@
   min-height: 0;
 }
 
-/* Reversed, so that the view rests on the newest line by itself */
+/* Reversed, so that the view rests on the newest line by itself. Room for a
+   scrollbar is kept on both sides, so one coming or going never shifts a
+   message, and the column stays in line with the composer below */
 .thread {
   display: flex;
   flex: 1;
@@ -536,6 +538,7 @@
   min-height: 0;
   padding: var(--space-4);
   overflow-y: auto;
+  scrollbar-gutter: stable both-edges;
 }
 
 .thread__column {
@@ -552,11 +555,15 @@
   flex: none;
 }
 
+/* Inset exactly as the thread's column is (its padding and the room kept for
+   a scrollbar), so the composer's edges are the conversation's edges */
 .dock {
+  --dock-inset: calc(var(--space-4) + var(--scrollbar));
+
   position: relative;
-  width: min(var(--width-read) + 2 * var(--space-3), 100%);
+  width: min(var(--width-read) + 2 * var(--dock-inset), 100%);
   margin: 0 auto;
-  padding: 0 var(--space-3) var(--space-3);
+  padding: 0 var(--dock-inset) var(--space-3);
 }
 
 .pointer {
@@ -717,12 +724,9 @@
 }
 
 /* Going back to the newest message is a movement too */
-/* The room for a bar is kept on both sides, so that one coming or going never
-   shifts a message, and the column stays in line with the composer */
 .thread--messages {
   overflow-x: hidden;
   scroll-behavior: smooth;
-  scrollbar-gutter: stable both-edges;
 }
 
 @media (prefers-reduced-motion: reduce) {
