@@ -16,6 +16,8 @@ pub const GPT: Brand = brand("openai", true);
 pub const META: Brand = brand("meta-color", false);
 pub const QWEN_MARK: Brand = brand("qwen-color", false);
 pub const OPENCODE: Brand = brand("opencode", true);
+pub const CLAUDE_CODE: Brand = brand("claudecode-color", false);
+pub const CODEX: Brand = brand("codex-color", false);
 
 pub const QWEN: &str = "qwen4-35b";
 pub const SONNET: &str = "claude-sonnet-5-5";
@@ -39,6 +41,14 @@ pub const CODEX_PREFIX: &str = "codex/";
 /// sold directly (Go also serves `claude-haiku-5-5`, `gpt-6-luna`…). The backend strips it.
 pub const OPENCODE_GO_PREFIX: &str = "opencode-go/";
 
+/// Codex's current line, shown until Codex's own list for the plan has loaded.
+const CODEX_LINE: [(&str, &str); 4] = [
+    ("gpt-6.2-sol", "GPT-6.2 Sol"),
+    ("gpt-6.2-astra", "GPT-6.2 Astra"),
+    ("gpt-6.1-terra", "GPT-6.1 Terra"),
+    ("gpt-6-luna", "GPT-6 Luna"),
+];
+
 fn provider(name: &str, brand: Option<Brand>) -> Provider {
     Provider {
         name: name.into(),
@@ -53,8 +63,8 @@ fn provider_by_name(name: &str) -> Provider {
         OPENAI_PROVIDER => provider(OPENAI_PROVIDER, Some(GPT)),
         GOOGLE_PROVIDER => provider(GOOGLE_PROVIDER, Some(GEMINI)),
         OPENCODE_GO_PROVIDER => provider(OPENCODE_GO_PROVIDER, Some(OPENCODE)),
-        CLAUDE_CODE_PROVIDER => provider(CLAUDE_CODE_PROVIDER, Some(CLAUDE)),
-        CODEX_PROVIDER => provider(CODEX_PROVIDER, Some(GPT)),
+        CLAUDE_CODE_PROVIDER => provider(CLAUDE_CODE_PROVIDER, Some(CLAUDE_CODE)),
+        CODEX_PROVIDER => provider(CODEX_PROVIDER, Some(CODEX)),
         other => provider(other, None),
     }
 }
@@ -84,6 +94,7 @@ fn builtin(id: &str, name: &str, maker: Brand, prov: &str) -> Model {
 pub fn catalog(
     discovered_local: &[String],
     go_models: &[NamedModel],
+    codex_models: &[NamedModel],
     custom: &[CustomModelConfig],
 ) -> Vec<Model> {
     let mut all = vec![
@@ -109,11 +120,30 @@ pub fn catalog(
             GEMINI,
             GOOGLE_PROVIDER,
         ),
-        builtin("claude-code/opus", "Opus in Claude Code", CLAUDE, CLAUDE_CODE_PROVIDER),
-        builtin("claude-code/sonnet", "Sonnet in Claude Code", CLAUDE, CLAUDE_CODE_PROVIDER),
-        builtin("claude-code/haiku", "Haiku in Claude Code", CLAUDE, CLAUDE_CODE_PROVIDER),
-        builtin("codex/default", "Codex", GPT, CODEX_PROVIDER),
+        // Claude Code runs these by their full names
+        builtin("claude-code/claude-opus-5-5", "Claude Opus 5.5", CLAUDE_CODE, CLAUDE_CODE_PROVIDER),
+        builtin("claude-code/claude-sonnet-5-5", "Claude Sonnet 5.5", CLAUDE_CODE, CLAUDE_CODE_PROVIDER),
+        builtin("claude-code/claude-haiku-5-5", "Claude Haiku 5.5", CLAUDE_CODE, CLAUDE_CODE_PROVIDER),
     ];
+
+    // Codex's models are the ones Codex lists for the signed-in plan; until that
+    // list has loaded, the current line stands in for it
+    let codex: Vec<(String, String)> = if codex_models.is_empty() {
+        CODEX_LINE
+            .iter()
+            .map(|(id, name)| (format!("{CODEX_PREFIX}{id}"), (*name).to_string()))
+            .collect()
+    } else {
+        codex_models.iter().map(|m| (m.id.clone(), m.name.clone())).collect()
+    };
+    for (id, name) in codex {
+        all.push(Model {
+            id,
+            name,
+            maker: Some(CODEX),
+            provider: provider_by_name(CODEX_PROVIDER),
+        });
+    }
 
     for local_id in discovered_local {
         if !all.iter().any(|m| m.id == *local_id) {

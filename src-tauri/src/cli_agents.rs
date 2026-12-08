@@ -10,7 +10,7 @@
 //! to ask in this mode, so anything that would need asking is refused instead.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
@@ -30,13 +30,13 @@ use tokio::{
 
 use crate::{
     protocol::{
-        AppSettings, ConnectionCheck, PermissionDefaults, ProviderConfig, ProviderKind,
-        ReasoningEffort, UsageStats,
+        AppSettings, ConnectionCheck, NamedModel, PermissionDefaults, ProviderConfig,
+        ProviderKind, ReasoningEffort, UsageStats,
     },
     providers::{ChatMessage, ModelResponse, StreamDelta},
 };
 
-/// Model ids for Claude Code start with this, then the model alias it is given.
+/// Model ids for Claude Code start with this, then the model it is given.
 pub const CLAUDE_CODE_PREFIX: &str = "claude-code/";
 /// Model ids for Codex start with this, then the model it is given, or `default`.
 pub const CODEX_PREFIX: &str = "codex/";
@@ -275,6 +275,162 @@ fn missing(provider: &ProviderConfig) -> anyhow::Error {
     }
 }
 
+// ---------- Models ----------
+
+/// The Claude models Claude Code runs, by their full names, so the picker shows
+/// the model rather than an alias whose meaning changes underneath it.
+const CLAUDE_CODE_MODELS: [(&str, &str); 3] = [
+    ("claude-opus-5-5", "Claude Opus 5.5"),
+    ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
+    ("claude-haiku-5-5", "Claude Haiku 5.5"),
+];
+
+/// Where Codex keeps its settings and the model list it fetched for this plan.
+fn codex_home() -> Option<PathBuf> {
+    std::env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .or_else(|| home_dir().map(|home| home.join(".codex")))
+}
+
+/// The models each program offers, as picker IDs with their names, and the
+/// windows of those it reports one for. Claude Code's are fixed; Codex's come
+/// from the list Codex itself keeps for the signed-in plan, falling back to the
+/// model set in its own config.
+pub fn program_models(kind: ProviderKind) -> (Vec<NamedModel>, BTreeMap<String, u32>) {
+    match kind {
+        ProviderKind::ClaudeCode => (
+            CLAUDE_CODE_MODELS
+                .iter()
+                .map(|(id, name)| NamedModel {
+                    id: format!("{CLAUDE_CODE_PREFIX}{id}"),
+                    name: (*name).to_string(),
+                })
+                .collect(),
+            BTreeMap::new(),
+        ),
+        _ => {
+            let home = codex_home();
+            let cached = home
+                .as_ref()
+                .and_then(|home| std::fs::read_to_string(home.join("models_cache.json")).ok())
+                .map(|raw| parse_codex_models(&raw))
+                .unwrap_or_default();
+            if !cached.0.is_empty() {
+                return cached;
+            }
+            let configured = home
+                .and_then(|home| std::fs::read_to_string(home.join("config.toml")).ok())
+                .and_then(|raw| codex_configured_model(&raw));
+            let models = configured
+                .map(|slug| NamedModel {
+                    id: format!("{CODEX_PREFIX}{slug}"),
+                    name: tidy_codex_name(&slug),
+                })
+                .into_iter()
+                .collect();
+            (models, BTreeMap::new())
+        }
+    }
+}
+
+/// The models in Codex's `models_cache.json` that Codex itself lists, in its order.
+fn parse_codex_models(raw: &str) -> (Vec<NamedModel>, BTreeMap<String, u32>) {
+    let mut models = Vec::new();
+    let mut windows = BTreeMap::new();
+    let Ok(v) = serde_json::from_str::<Value>(raw) else {
+        return (models, windows);
+    };
+    let mut listed: Vec<&Value> = v
+        .get("models")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|m| m.get("visibility").and_then(Value::as_str) == Some("list"))
+        .collect();
+    listed.sort_by_key(|m| m.get("priority").and_then(Value::as_i64).unwrap_or(i64::MAX));
+    for model in listed {
+        let Some(slug) = model.get("slug").and_then(Value::as_str) else {
+            continue;
+        };
+        let id = format!("{CODEX_PREFIX}{slug}");
+        let name = model
+            .get("display_name")
+            .and_then(Value::as_str)
+            .map_or_else(|| tidy_codex_name(slug), tidy_codex_name);
+        if let Some(window) = model.get("context_window").and_then(Value::as_u64) {
+            windows.insert(id.clone(), window.min(u64::from(u32::MAX)) as u32);
+        }
+        models.push(NamedModel { id, name });
+    }
+    (models, windows)
+}
+
+/// The `model = "…"` line of Codex's `config.toml`, outside any table.
+fn codex_configured_model(raw: &str) -> Option<String> {
+    for line in raw.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            break;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if key.trim() == "model" {
+            let value = value.trim().trim_matches('"').trim();
+            if !value.is_empty() {
+                return Some(value.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Names a model the way the rest of the picker does: "GPT-6.2-Sol" and
+/// "gpt-6.2-sol" both become "GPT-6.2 Sol".
+fn tidy_codex_name(raw: &str) -> String {
+    let mut words: Vec<String> = Vec::new();
+    for (at, part) in raw.split(['-', ' ']).filter(|p| !p.is_empty()).enumerate() {
+        let lower = part.to_ascii_lowercase();
+        let starts_number = part.starts_with(|c: char| c.is_ascii_digit());
+        if at == 0 && lower == "gpt" {
+            words.push("GPT".into());
+        } else if starts_number && words.last().is_some_and(|w| w == "GPT") {
+            // The version joins the family: GPT-6.2
+            let family = words.pop().unwrap_or_default();
+            words.push(format!("{family}-{part}"));
+        } else {
+            let mut chars = part.chars();
+            let first = chars.next().map(|c| c.to_ascii_uppercase());
+            words.push(first.into_iter().chain(chars).collect());
+        }
+    }
+    words.join(" ")
+}
+
+/// Picker IDs saved before the programs' models were listed by name: Claude
+/// Code's aliases, and Codex's "whatever it defaults to". Each becomes the model
+/// it stood for, so saved chats, bots and settings keep working and show it.
+pub fn upgrade_saved_models(raw: &str) -> String {
+    if !raw.contains(CLAUDE_CODE_PREFIX) && !raw.contains(CODEX_PREFIX) {
+        return raw.to_string();
+    }
+    let mut out = raw.to_string();
+    for (alias, (id, _)) in ["opus", "sonnet", "haiku"].iter().zip(CLAUDE_CODE_MODELS) {
+        out = out.replace(
+            &format!("\"{CLAUDE_CODE_PREFIX}{alias}\""),
+            &format!("\"{CLAUDE_CODE_PREFIX}{id}\""),
+        );
+    }
+    let old_codex = format!("\"{CODEX_PREFIX}default\"");
+    if out.contains(&old_codex) {
+        let (listed, _) = program_models(ProviderKind::Codex);
+        if let Some(first) = listed.first() {
+            out = out.replace(&old_codex, &format!("\"{}\"", first.id));
+        }
+    }
+    out
+}
+
 // ---------- Checking ----------
 
 /// Whether the program is there and signed in, from its own status commands.
@@ -315,14 +471,17 @@ pub async fn test(provider: &ProviderConfig) -> ConnectionCheck {
                 program_name(provider.kind)
             ))
         },
-        _ => ConnectionCheck {
-            ok: true,
-            message: format!("Ready · {version}"),
-            models: Vec::new(),
-            latency_ms,
-            named_models: Vec::new(),
-            windows: Default::default(),
-        },
+        _ => {
+            let (named_models, windows) = program_models(provider.kind);
+            ConnectionCheck {
+                ok: true,
+                message: format!("Ready · {version}"),
+                models: named_models.iter().map(|m| m.id.clone()).collect(),
+                latency_ms,
+                named_models,
+                windows,
+            }
+        }
     }
 }
 
@@ -831,6 +990,44 @@ fn claude_step(name: &str, input: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn programs_list_their_models_by_name() {
+        let (claude, _) = program_models(ProviderKind::ClaudeCode);
+        assert_eq!(claude[0].id, "claude-code/claude-opus-5-5");
+        assert_eq!(claude[0].name, "Claude Opus 5.5");
+
+        let cache = r#"{"models":[
+            {"slug":"gpt-6.2-astra","display_name":"GPT-6.2-Astra","visibility":"list","priority":2,"context_window":272000},
+            {"slug":"gpt-reserve","display_name":"GPT-Reserve","visibility":"hide","priority":4},
+            {"slug":"gpt-6.2-sol","display_name":"GPT-6.2-Sol","visibility":"list","priority":1,"context_window":500000}
+        ]}"#;
+        let (codex, windows) = parse_codex_models(cache);
+        let names: Vec<_> = codex.iter().map(|m| (m.id.as_str(), m.name.as_str())).collect();
+        assert_eq!(
+            names,
+            [("codex/gpt-6.2-sol", "GPT-6.2 Sol"), ("codex/gpt-6.2-astra", "GPT-6.2 Astra")]
+        );
+        assert_eq!(windows.get("codex/gpt-6.2-astra"), Some(&272_000));
+
+        assert_eq!(tidy_codex_name("gpt-6.1-terra"), "GPT-6.1 Terra");
+        assert_eq!(tidy_codex_name("GPT-6.1 Terra"), "GPT-6.1 Terra");
+        assert_eq!(
+            codex_configured_model("model = \"gpt-6.2-astra\"\n[profiles.x]\nmodel = \"other\""),
+            Some("gpt-6.2-astra".into())
+        );
+    }
+
+    #[test]
+    fn saved_aliases_become_the_models_they_stood_for() {
+        let saved = r#"{"default_model":"claude-code/opus","favorites":["claude-code/haiku","qwen4-35b"]}"#;
+        let upgraded = upgrade_saved_models(saved);
+        assert!(upgraded.contains(r#""claude-code/claude-opus-5-5""#));
+        assert!(upgraded.contains(r#""claude-code/claude-haiku-5-5""#));
+        assert!(upgraded.contains(r#""qwen4-35b""#));
+        // Nothing to upgrade, nothing touched
+        assert_eq!(upgrade_saved_models(r#"{"a":"b"}"#), r#"{"a":"b"}"#);
+    }
 
     fn collect(kind: ProviderKind, lines: &[&str]) -> Run {
         let mut run = Run::default();

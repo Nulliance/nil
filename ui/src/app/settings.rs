@@ -18,7 +18,8 @@ use crate::{
         MessagingProvider, ProviderConfig, ProviderKind, WebSearchProvider, BUSY_SEND_MODES,
         LocalProtocol, COMMAND_SECONDS, LOCAL_PROTOCOLS, LOG_LEVELS, MAKER_BRANDS, MCP_TRANSPORTS,
         MESSAGING_PROVIDERS, STEP_LIMITS,
-        REASONING_EFFORTS, RESPONSE_STYLES, SHELL_KINDS, WEB_SEARCH_PROVIDERS,
+        REASONING_EFFORTS, RESPONSE_STYLES, SHELL_KINDS, VOICE_PROVIDERS, VoiceProvider,
+        WEB_SEARCH_PROVIDERS,
     },
     components::{
         choices, icon_choices, transition, Brand, Disclose, BrandMark, Button, Chip, Glyph, Icon, Panel, Size, State,
@@ -154,7 +155,7 @@ fn bind_u32_text(
 pub fn Settings(store: Store, frame: Frame, appearance: Appearance) -> impl IntoView {
     let tab = frame.settings_tab;
     let subtitle = Signal::derive(move || match tab.get() {
-        SettingsTab::General => "Looks, you and your instructions, the composer and notifications",
+        SettingsTab::General => "Looks, you and your instructions, the composer, voice and notifications",
         SettingsTab::Providers => "Model servers, apps you are signed in to, and API keys",
         SettingsTab::Models => "Default models, reasoning depth and custom entries",
         SettingsTab::Workspace => "Default project folder, allowed paths and shell",
@@ -248,6 +249,16 @@ fn GeneralSection(store: Store, appearance: Appearance) -> impl IntoView {
         |s| s.busy_chat_mode,
         |s, v| s.busy_chat_mode = v,
     );
+    let voice_provider = bind_copy(
+        store.settings,
+        |s| s.voice.provider,
+        |s, v| s.voice.provider = v,
+    );
+    let voice_model = bind_string(
+        store.settings,
+        |s| s.voice.model.clone(),
+        |s, v| s.voice.model = v,
+    );
     let stream_replies = bind_bool(
         store.settings,
         |s| s.stream_replies,
@@ -340,6 +351,49 @@ fn GeneralSection(store: Store, appearance: Appearance) -> impl IntoView {
                 </div>
             </Panel>
 
+            <Panel title="Voice input" subtitle="Speaking into the composer, written down by a speech service">
+                <div class="form">
+                    <div class="choice-row" role="group" aria-label="Speech service">
+                        {choices(&VOICE_PROVIDERS, voice_provider)}
+                    </div>
+                    {move || {
+                        let (note, usual) = match voice_provider.get() {
+                            VoiceProvider::Auto => (
+                                "Uses the first service already set up: your OpenAI key, then your Google key, then the custom endpoint, then a local server that speaks OpenAI's API.",
+                                "The service's usual model",
+                            ),
+                            VoiceProvider::OpenAi => (
+                                "Sent to OpenAI with your key from Providers.",
+                                "gpt-4o-mini-transcribe",
+                            ),
+                            VoiceProvider::Google => (
+                                "Sent to Gemini with your Google key from Providers.",
+                                "gemini-4-neon",
+                            ),
+                            VoiceProvider::Custom => (
+                                "Sent to the custom endpoint from Providers, which needs an /audio/transcriptions route, as Whisper servers have.",
+                                "whisper-1",
+                            ),
+                            VoiceProvider::Local => (
+                                "Sent to your local server, which needs an /audio/transcriptions route, as Whisper servers have. Ollama has none.",
+                                "whisper-1",
+                            ),
+                        };
+                        view! {
+                            <p>{note}</p>
+                            <TextField
+                                label="Speech model"
+                                value=voice_model
+                                placeholder=usual
+                                hint="Leave blank for the service's usual model."
+                                mono=true
+                                clearable=true
+                            />
+                        }
+                    }}
+                </div>
+            </Panel>
+
             <Panel title="Personalization" subtitle="Who you are, and how you like things done">
                 <div class="form">
                     <TextField
@@ -392,8 +446,10 @@ fn reach_of(kind: ProviderKind) -> Reach {
 /// The logo for a provider, if it has one.
 fn brand_of(kind: ProviderKind) -> Option<Brand> {
     match kind {
-        ProviderKind::Anthropic | ProviderKind::ClaudeCode => Some(models::CLAUDE),
-        ProviderKind::OpenAi | ProviderKind::Codex => Some(models::GPT),
+        ProviderKind::Anthropic => Some(models::CLAUDE),
+        ProviderKind::ClaudeCode => Some(models::CLAUDE_CODE),
+        ProviderKind::OpenAi => Some(models::GPT),
+        ProviderKind::Codex => Some(models::CODEX),
         ProviderKind::Google => Some(models::GEMINI),
         ProviderKind::OpenCodeGo => Some(models::OPENCODE),
         ProviderKind::OpenAiCompatible => None,

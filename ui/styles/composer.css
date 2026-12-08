@@ -116,26 +116,26 @@
 .composer__bar {
   display: flex;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-1);
   min-width: 0;
 }
 
-.composer__hint {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  margin-left: auto;
-  color: var(--ink-3);
-  font-size: var(--size-sm);
-  white-space: nowrap;
-}
-
-.composer__attach,
 .composer__emoji,
 .composer__send {
   display: flex;
   flex: none;
   gap: var(--space-1);
+}
+
+/* The tools sit shoulder to shoulder, as one group */
+.composer__attach {
+  display: flex;
+  flex: none;
+}
+
+/* Send sits at the far end of the bar */
+.composer__send {
+  margin-left: auto;
 }
 
 /* What the next message answers or changes */
@@ -150,6 +150,29 @@
   background:
     linear-gradient(rgb(var(--key) / 0.7), rgb(var(--key) / 0.7)) left / 2px 100% no-repeat,
     rgb(var(--key) / 0.07);
+}
+
+/* Speaking into the composer: the dot swells with the voice it hears */
+.composer__level {
+  flex: none;
+  width: var(--mark-sm);
+  height: var(--mark-sm);
+  margin-left: var(--space-1);
+  border-radius: var(--radius-round);
+  background: rgb(var(--key));
+  box-shadow: 0 0 0 calc(var(--level, 0) * var(--space-2)) rgb(var(--key) / 0.28);
+  transition: box-shadow var(--quick) var(--ease);
+}
+
+.composer__voice.is-fault {
+  background:
+    linear-gradient(rgb(var(--fault) / 0.7), rgb(var(--fault) / 0.7)) left / 2px 100% no-repeat,
+    rgb(var(--fault) / 0.07);
+}
+
+/* A fault is read whole */
+.composer__voice.is-fault .composer__line {
+  white-space: normal;
 }
 
 .composer__quoted {
@@ -226,15 +249,7 @@
   white-space: nowrap;
 }
 
-/* A narrow box drops the key hint first, then the reading beside the model */
-@container composer (max-width: 480px) {
-  .composer__hint {
-    width: 0;
-    overflow: hidden;
-    visibility: hidden;
-  }
-}
-
+/* A narrow box drops the reading beside the model */
 @container composer (max-width: 340px) {
   .composer__detail {
     display: none;
@@ -255,8 +270,12 @@
   margin-bottom: var(--space-1);
 }
 
-.composer--compact .composer__files {
+.composer--compact .composer__voice {
   grid-area: 2 / 1 / auto / -1;
+}
+
+.composer--compact .composer__files {
+  grid-area: 3 / 1 / auto / -1;
   margin-bottom: var(--space-1);
 }
 
@@ -266,23 +285,22 @@
 
 /* Attach, the line being written, emoji and send share one row */
 .composer--compact .composer__attach {
-  grid-area: 3 / 1;
+  grid-area: 4 / 1;
 }
 
 .composer--compact .composer__grow {
-  grid-area: 3 / 2;
+  grid-area: 4 / 2;
 }
 
 .composer--compact .composer__emoji {
-  grid-area: 3 / 3;
+  grid-area: 4 / 3;
 }
 
 .composer--compact .composer__send {
-  grid-area: 3 / 4;
+  grid-area: 4 / 4;
 }
 
-.composer--compact .composer__detail,
-.composer--compact .composer__hint {
+.composer--compact .composer__detail {
   display: none;
 }
 

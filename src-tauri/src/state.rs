@@ -965,14 +965,15 @@ fn load_persisted_state() -> Option<PersistedState> {
     let settings_path = active_dir.join("settings.json");
     let state_path = active_dir.join("state.json");
 
+    let upgrade = crate::cli_agents::upgrade_saved_models;
     let mut persisted = if let Ok(raw) = fs::read_to_string(&state_path) {
-        serde_json::from_str::<PersistedState>(&raw).ok()
+        serde_json::from_str::<PersistedState>(&upgrade(&raw)).ok()
     } else {
         None
     }?;
 
     if let Ok(raw) = fs::read_to_string(&settings_path) {
-        if let Ok(mut settings) = serde_json::from_str::<AppSettings>(&raw) {
+        if let Ok(mut settings) = serde_json::from_str::<AppSettings>(&upgrade(&raw)) {
             upgrade_legacy_data_dir(&mut settings);
             persisted.bootstrap.settings = settings;
         }

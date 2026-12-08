@@ -225,6 +225,12 @@
   padding: 0;
 }
 
+/* An icon alone carries the button, so it is drawn larger */
+.button--icon-only .icon {
+  width: var(--icon-lg);
+  height: var(--icon-lg);
+}
+
 .button--small {
   gap: var(--space-1);
   height: var(--control-sm);

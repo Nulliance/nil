@@ -5,18 +5,25 @@ edition.workspace = true
 
 [dependencies]
 leptos = { version = "0.8", features = ["csr"] }
+base64 = "0.22"
 console_error_panic_hook = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 wasm-bindgen-futures = "0.4"
 send_wrapper = "0.6"
 web-sys = { version = "0.3", features = [
+    "AudioBuffer",
+    "AudioContext",
+    "AudioDestinationNode",
+    "AudioNode",
+    "AudioProcessingEvent",
+    "BaseAudioContext",
     "Clipboard",
     "ClipboardEvent",
     "CssStyleDeclaration",
     "DataTransfer",
-    "DomTokenList",
     "DomRect",
+    "DomTokenList",
     "DragEvent",
     "Element",
     "File",
@@ -25,8 +32,13 @@ web-sys = { version = "0.3", features = [
     "HtmlInputElement",
     "HtmlTextAreaElement",
     "KeyboardEvent",
+    "MediaDevices",
     "MediaQueryList",
     "MediaQueryListEvent",
+    "MediaStream",
+    "MediaStreamAudioSourceNode",
+    "MediaStreamConstraints",
+    "MediaStreamTrack",
     "MutationObserver",
     "MutationObserverInit",
     "Navigator",
@@ -34,6 +46,7 @@ web-sys = { version = "0.3", features = [
     "NodeList",
     "PointerEvent",
     "ResizeObserver",
+    "ScriptProcessorNode",
     "ScrollIntoViewOptions",
     "ScrollLogicalPosition",
     "Selection",

@@ -17,7 +17,7 @@ use super::models;
 use crate::{
     backend::{
         self, commands, AppSettings, BackendEvent, BootstrapState, BusySendMode, ConnectionCheck,
-        EntryKindDto, NamedModel, ReasoningEffort, UsageStats, OPENCODE_GO_ID,
+        EntryKindDto, NamedModel, ReasoningEffort, UsageStats, CODEX_ID, OPENCODE_GO_ID,
     },
     components::{
         Act, LivePlan, Look, Model, ModelChoice, PlanStep, Progress, State, Step, Submission,
@@ -472,6 +472,8 @@ pub struct Store {
     pub discovered_local_models: RwSignal<Vec<String>>,
     /// Chat models listed by OpenCode Go, loaded by its connection test.
     pub go_models: RwSignal<Vec<NamedModel>>,
+    /// The models Codex lists for the signed-in plan, once it has been asked.
+    pub codex_models: RwSignal<Vec<NamedModel>>,
     /// Whether the desktop Tauri shell is attached.
     pub backend_connected: RwSignal<bool>,
     /// Whether the real Rust agent backend answered `bootstrap` and owns live runs.
@@ -580,6 +582,7 @@ impl Store {
             checks: RwSignal::new(Vec::new()),
             discovered_local_models: RwSignal::new(Vec::new()),
             go_models: RwSignal::new(Vec::new()),
+            codex_models: RwSignal::new(Vec::new()),
             backend_connected: RwSignal::new(backend::is_tauri()),
             backend_ready: RwSignal::new(false),
             welcoming: RwSignal::new(welcome_now),
@@ -1291,34 +1294,42 @@ impl Store {
         self.settings.with(|s| s.context_window(model))
     }
 
-    /// Quietly loads OpenCode Go's model list on startup when its key is set.
+    /// Quietly loads the model lists of OpenCode Go and Codex on startup, when
+    /// each is set up, so the picker shows what each actually offers.
     fn auto_load_go_models(&self) {
         if !backend::is_tauri() {
             return;
         }
-        let Some(provider) = self.settings.with_untracked(|s| {
+        let listed = self.settings.with_untracked(|s| {
             s.providers
                 .iter()
-                .find(|p| p.id == OPENCODE_GO_ID && p.is_configured())
+                .filter(|p| {
+                    (p.id == OPENCODE_GO_ID || p.id == CODEX_ID) && p.is_configured()
+                })
                 .cloned()
-        }) else {
-            return;
-        };
-        let store = *self;
-        wasm_bindgen_futures::spawn_local(async move {
-            if let Ok(res) = backend::invoke::<_, ConnectionCheck>(
-                commands::TEST_PROVIDER,
-                &serde_json::json!({ "provider": provider }),
-            )
-            .await
-            {
-                if res.ok {
-                    store.go_models.set(res.named_models);
-                    store.learn_windows(res.windows);
-                    store.set_check(OPENCODE_GO_ID, State::Idle, res.message);
-                }
-            }
+                .collect::<Vec<_>>()
         });
+        for provider in listed {
+            let store = *self;
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Ok(res) = backend::invoke::<_, ConnectionCheck>(
+                    commands::TEST_PROVIDER,
+                    &serde_json::json!({ "provider": provider }),
+                )
+                .await
+                {
+                    if res.ok {
+                        if provider.id == CODEX_ID {
+                            store.codex_models.set(res.named_models);
+                        } else {
+                            store.go_models.set(res.named_models);
+                        }
+                        store.learn_windows(res.windows);
+                        store.set_check(&provider.id, State::Idle, res.message);
+                    }
+                }
+            });
+        }
     }
 
     /// Quietly probes the local model server on startup when `auto_discover` is enabled.
@@ -1383,8 +1394,9 @@ impl Store {
     fn catalog(&self) -> Vec<Model> {
         let local = self.discovered_local_models.get();
         let go = self.go_models.get();
+        let codex = self.codex_models.get();
         let custom = self.settings.with(|s| s.custom_models.clone());
-        models::catalog(&local, &go, &custom)
+        models::catalog(&local, &go, &codex, &custom)
     }
 
     pub fn model_name(&self, id: &str) -> String {
@@ -1482,6 +1494,8 @@ impl Store {
                     Ok(res) if res.ok => {
                         if provider_id == OPENCODE_GO_ID {
                             store.go_models.set(res.named_models);
+                        } else if provider_id == CODEX_ID {
+                            store.codex_models.set(res.named_models);
                         }
                         store.learn_windows(res.windows);
                         let detail = res

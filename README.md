@@ -122,6 +122,14 @@ runs next, or, if you choose **Steer** in Settings, it is slipped in ahead of
 the queue so the agent can change course. **Esc** in the message box stops the
 current run.
 
+**Voice input.** Press the microphone beside **Attach files**, speak, and press
+it again when you are done. What you said is written into the message box for
+you to check before sending; **Esc** or the close button throws the recording
+away. A speech service writes it down, chosen in **Settings → General → Voice
+input**. **Automatic** uses the first one already set up: your OpenAI key, then
+your Google key, then the custom endpoint, then a local server that speaks
+OpenAI's API (such as a Whisper server; Ollama has no speech models).
+
 Chats keep their usage (tokens in and out, tokens served from the provider's
 cache, and time) so you can see what a conversation cost. Chats can be pinned,
 filed into categories and renamed from the sidebar's right-click menu.
@@ -204,7 +212,7 @@ Open **Settings → Providers & API keys**.
 | **OpenAI** | An API key from the OpenAI platform. |
 | **Google** | A Gemini API key from Google AI Studio. |
 | **OpenCode Go** | An OpenCode API key covered by your Go plan (your personal key or a service account key). The base URL is `https://opencode.ai/inference/go`. **Test connection** checks the key and loads Go's chat models into the picker; they also load at startup once a key is saved. Go replies count toward your plan's 5-hour, weekly and monthly limits, and output is capped at 64K tokens per reply so every Go model accepts it. |
-| **Claude Code** or **Codex** | Nothing. Install the official `claude` or `codex` program and sign in once by running it in a terminal; the app finds it by itself, or you can give its path. Replies then come from your Claude or ChatGPT plan. The program runs each turn with its own tools in the chat's folder, under the chat's permissions. It cannot stop to ask, so anything that would need asking is declined. Nil Agent never reads or copies its sign-in. Both are switched off until you turn them on. |
+| **Claude Code** or **Codex** | Nothing. Install the official `claude` or `codex` program and sign in once by running it in a terminal; the app finds it by itself, or you can give its path. Replies then come from your Claude or ChatGPT plan. The picker lists each program's models by name: Claude Opus, Sonnet and Haiku for Claude Code, and the models Codex offers your plan. The program runs each turn with its own tools in the chat's folder, under the chat's permissions. It cannot stop to ask, so anything that would need asking is declined. Nil Agent never reads or copies its sign-in. Both are switched off until you turn them on. |
 | **Custom endpoint** | Any OpenAI-compatible base URL and key (OpenRouter, a company gateway, and so on). Switched off until you fill it in. |
 | **Local server** | Nothing, if it is on the default port. Ollama is expected at `http://localhost:11434`. Choose **OpenAI-compatible** to use LM Studio, vLLM or llama.cpp instead. For Ollama, **Context length** (32K tokens by default) sets how much of a conversation a model holds, never more than its own limit; more needs more memory. |
 
@@ -346,7 +354,7 @@ instructions come on top of them.
 | **Shift + Enter** | New line in the message |
 | **/** | Commands, at the start of a message (see [Chats](#chats)) |
 | **@** | Address a bot in a group (see [Groups](#groups)) |
-| **Esc** | Stop the current run, or close a menu |
+| **Esc** | Stop the current run, throw away a voice recording, or close a menu |
 
 ## Build from source
 
@@ -412,6 +420,8 @@ without a tag.
 | The AppImage does nothing on Linux | Run `chmod +x` on it, and install `libwebkit2gtk-4.1` and FUSE 2 if your distribution does not include them. |
 | A provider says "unauthorized" or lists no models | Open **Settings → Providers & API keys**, paste the key again and press **Test connection**. Check that the provider is switched on. |
 | No local models appear | Start the server first. For Ollama, check that `http://localhost:11434` opens in a browser. For LM Studio or vLLM, choose the **OpenAI-compatible** protocol and enter the server's address. Then restart the app or press **Test connection**. |
+| Voice input says it needs a speech service | Add an OpenAI or Google key in **Settings → Providers & API keys**, or choose a service in **Settings → General → Voice input**. |
+| Voice input says microphone access was turned down | Allow the microphone for Nil Agent in your system's privacy settings (on Windows, **Settings → Privacy & security → Microphone**), then try again. |
 | A model name is not recognised | Add it under **Custom models** and choose its provider. |
 | The agent says a command was blocked | It matched the **Never run** list (`rm -rf`, `sudo`, `format` by default). Edit the list in **Settings → Permissions & safety**, or run the command yourself. |
 | The agent says a path is outside the workspace | Add the folder under **Additional allowed folders** in **Settings → Workspace & shell**, or change the chat's workspace. |
@@ -437,6 +447,8 @@ analytics and no telemetry.
   machine. Read the provider's privacy terms for the rest.
 - **Web searches and fetched URLs** go to the search service and to the sites
   involved.
+- **Voice input** recordings go to the speech service you chose. The
+  microphone is only on while you are speaking into the message box.
 - **Updates** go to the chat app or webhook you configured, if any.
 - **MCP servers** receive whatever the agent sends to their tools.
 
@@ -489,6 +501,7 @@ Tools from MCP servers appear alongside these, named
 |---|---|---|
 | General | Send on Enter | On |
 | General | While the agent is busy | Queue |
+| General | Voice input | Automatic, each service's usual speech model |
 | General | Stream replies, show token usage | On |
 | General | Notifications (permissions, schedules, faults) | On |
 | General | Launch Nil Agent at login | Off |

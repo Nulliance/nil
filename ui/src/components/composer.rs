@@ -2,10 +2,13 @@
 
 use leptos::{ev, html, prelude::*};
 
-use crate::backend::{self, BusySendMode};
+use crate::{
+    backend::{self, BusySendMode},
+    voice::{self, Recorder},
+};
 
 use super::{
-    light::follow_pointer, Button, Chip, EmojiPicker, Glyph, Kbd, Menu, ModelChoice, ModelPicker,
+    light::follow_pointer, Button, Chip, EmojiPicker, Glyph, Menu, ModelChoice, ModelPicker,
     Size, Tone,
 };
 
@@ -21,6 +24,23 @@ pub struct Submission {
 pub struct SlashCommand {
     pub name: &'static str,
     pub description: &'static str,
+}
+
+/// Where speaking into the composer stands.
+#[derive(Clone, PartialEq)]
+enum Voice {
+    Idle,
+    /// Waiting for the microphone to be granted.
+    Asking,
+    Listening,
+    /// The recording is being written down.
+    Writing,
+    Fault(String),
+}
+
+/// A count of seconds as minutes and seconds: 0:07.
+fn clock(seconds: u32) -> String {
+    format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
 /// How wide the emoji menu is, so that it can be set against its button.
@@ -102,6 +122,109 @@ pub fn Composer(
             let _ = el.focus();
         }
     };
+
+    // Speaking: the microphone is recorded, then written down into the draft
+    let voice = RwSignal::new(Voice::Idle);
+    let level = RwSignal::new(0.0f32);
+    let heard_for = RwSignal::new(0u32);
+    let recorder = StoredValue::new_local(None::<Recorder>);
+    let ticker = StoredValue::new(None::<IntervalHandle>);
+    let stop_ticker = move || {
+        if let Some(handle) = ticker.try_update_value(Option::take).flatten() {
+            handle.clear();
+        }
+    };
+    let cancel_voice = move || {
+        stop_ticker();
+        if let Some(recording) = recorder.try_update_value(Option::take).flatten() {
+            recording.release();
+        }
+        level.set(0.0);
+        voice.set(Voice::Idle);
+    };
+    let finish_voice = Callback::new(move |()| {
+        stop_ticker();
+        let Some(recording) = recorder.try_update_value(Option::take).flatten() else {
+            return;
+        };
+        level.set(0.0);
+        let wav = recording.finish();
+        voice.set(Voice::Writing);
+        wasm_bindgen_futures::spawn_local(async move {
+            let heard = if backend::is_tauri() {
+                use base64::Engine;
+                let audio = base64::engine::general_purpose::STANDARD.encode(&wav);
+                backend::invoke::<_, String>(
+                    backend::commands::TRANSCRIBE,
+                    &serde_json::json!({ "audio": audio }),
+                )
+                .await
+            } else {
+                Err("Voice input writes down what you say in the desktop app.".to_string())
+            };
+            // Cancelled while it was being written down
+            if voice.try_get_untracked() != Some(Voice::Writing) {
+                return;
+            }
+            match heard {
+                Ok(text) if text.trim().is_empty() => {
+                    voice.set(Voice::Fault("Nothing was heard.".into()));
+                }
+                Ok(text) => {
+                    draft.update(|draft| {
+                        if !draft.is_empty() && !draft.ends_with(char::is_whitespace) {
+                            draft.push(' ');
+                        }
+                        draft.push_str(text.trim());
+                    });
+                    voice.set(Voice::Idle);
+                    focus_input();
+                }
+                Err(fault) => voice.set(Voice::Fault(fault)),
+            }
+        });
+    });
+    let start_voice = move || {
+        voice.set(Voice::Asking);
+        wasm_bindgen_futures::spawn_local(async move {
+            let started = Recorder::start(move |loud| {
+                let _ = level.try_set(loud);
+            })
+            .await;
+            match started {
+                // Cancelled while the microphone was being asked for
+                Ok(recording) if voice.try_get_untracked() != Some(Voice::Asking) => {
+                    recording.release();
+                }
+                Ok(recording) => {
+                    recorder.set_value(Some(recording));
+                    heard_for.set(0);
+                    voice.set(Voice::Listening);
+                    focus_input();
+                    let handle = set_interval_with_handle(
+                        move || {
+                            heard_for.update(|seconds| *seconds += 1);
+                            if heard_for.get_untracked() >= voice::LONGEST {
+                                finish_voice.run(());
+                            }
+                        },
+                        std::time::Duration::from_secs(1),
+                    )
+                    .ok();
+                    ticker.set_value(handle);
+                }
+                Err(fault) => {
+                    let _ = voice.try_set(Voice::Fault(fault));
+                }
+            }
+        });
+    };
+    let speak = Callback::new(move |()| match voice.get_untracked() {
+        Voice::Listening => finish_voice.run(()),
+        Voice::Asking | Voice::Writing => {}
+        Voice::Idle | Voice::Fault(_) => start_voice(),
+    });
+    on_cleanup(cancel_voice);
 
     // Opening any conversation (a new chat, a chat, a bot or a group) puts the
     // keyboard in the box, so typing can start at once. Each of those views is
@@ -367,6 +490,10 @@ pub fn Composer(
                     submit();
                 }
             }
+            "Escape" if voice.with_untracked(|v| *v != Voice::Idle) => {
+                event.prevent_default();
+                cancel_voice();
+            }
             "Escape" if context.with_untracked(Option::is_some) => {
                 event.prevent_default();
                 dismiss.run(());
@@ -574,6 +701,50 @@ pub fn Composer(
                     />
                 </div>
             </Show>
+            <Show when=move || voice.with(|v| *v != Voice::Idle)>
+                <div
+                    class="composer__context composer__voice"
+                    class:is-fault=move || matches!(voice.get(), Voice::Fault(_))
+                    role="status"
+                >
+                    <Show when=move || voice.get() == Voice::Listening>
+                        <span
+                            class="composer__level"
+                            style=move || format!("--level: {:.2}", level.get())
+                            aria-hidden="true"
+                        ></span>
+                    </Show>
+                    <div class="composer__quoted">
+                        <span class="quote__who">
+                            {move || match voice.get() {
+                                Voice::Listening => format!("Listening {}", clock(heard_for.get())),
+                                Voice::Writing => "Writing it down".to_string(),
+                                _ => "Voice input".to_string(),
+                            }}
+                        </span>
+                        <span class="composer__line">
+                            {move || match voice.get() {
+                                Voice::Asking => "Waiting for the microphone".to_string(),
+                                Voice::Listening => "Press the microphone again when you're done".to_string(),
+                                Voice::Writing => "Turning what you said into text".to_string(),
+                                Voice::Fault(fault) => fault,
+                                Voice::Idle => String::new(),
+                            }}
+                        </span>
+                    </div>
+                    <Button
+                        label="Cancel"
+                        tone=Tone::Quiet
+                        size=Size::Small
+                        icon=Glyph::Close
+                        icon_only=true
+                        on_press=Callback::new(move |()| {
+                            cancel_voice();
+                            focus_input();
+                        })
+                    />
+                </div>
+            </Show>
             <Show when=move || !files.with(Vec::is_empty)>
                 <ul class="composer__files" aria-label="Attached files">
                     <For each=move || files.get() key=|path| path.clone() let:path>
@@ -619,6 +790,9 @@ pub fn Composer(
                     }
                     prop:value=move || draft.get()
                     on:input=move |event| {
+                        if matches!(voice.get_untracked(), Voice::Fault(_)) {
+                            voice.set(Voice::Idle);
+                        }
                         waved.set(false);
                         marked.set(0);
                         draft.set(event_target_value(&event));
@@ -638,29 +812,26 @@ pub fn Composer(
                         icon_only=true
                         on_press=attach
                     />
+                    <Button
+                        label=Signal::derive(move || {
+                            if voice.get() == Voice::Listening { "Finish speaking" } else { "Speak" }
+                                .to_string()
+                        })
+                        tone=Signal::derive(move || {
+                            if voice.get() == Voice::Listening { Tone::Working } else { Tone::Quiet }
+                        })
+                        icon=Glyph::Mic
+                        icon_only=true
+                        disabled=Signal::derive(move || {
+                            matches!(voice.get(), Voice::Asking | Voice::Writing)
+                        })
+                        on_press=speak
+                    />
                 </span>
                 {(!compact).then(|| view! {
                     <ModelPicker choice=model on_close=Callback::new(move |()| focus_input()) />
                 })}
                 <span class="composer__detail">{move || detail.get()}</span>
-                <span class="composer__hint">
-                    {move || {
-                        let key = if send_on_enter.get() { "Enter" } else { "Ctrl Enter" };
-                        if working.get() {
-                            if can_busy_submit && !empty.get() {
-                                let verb = match busy_mode.get() {
-                                    BusySendMode::Queue => " to queue",
-                                    BusySendMode::Steer => " to steer",
-                                };
-                                view! { <Kbd>{key}</Kbd>{verb} }.into_any()
-                            } else {
-                                view! { <Kbd>"Esc"</Kbd>" to stop" }.into_any()
-                            }
-                        } else {
-                            view! { <Kbd>{key}</Kbd>" to send" }.into_any()
-                        }
-                    }}
-                </span>
                 {compact.then(|| view! {
                     <span class="composer__emoji" node_ref=smile>
                         <Button
@@ -680,7 +851,7 @@ pub fn Composer(
                                 label="Send"
                                 tone=Tone::Primary
                                 icon=Glyph::Send
-                                icon_only=compact
+                                icon_only=true
                                 disabled=empty
                                 on_press=send
                             />
@@ -734,7 +905,13 @@ pub fn Composer(
                                 }
                             } else {
                                 view! {
-                                    <Button label="Stop" tone=Tone::Working icon=Glyph::Stop on_press=stop />
+                                    <Button
+                                        label="Stop"
+                                        tone=Tone::Working
+                                        icon=Glyph::Stop
+                                        icon_only=true
+                                        on_press=stop
+                                    />
                                 }
                                 .into_any()
                             }

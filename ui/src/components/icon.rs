@@ -5,6 +5,7 @@ use leptos::prelude::*;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Glyph {
     Attach,
+    Mic,
     Send,
     Stop,
     Close,
@@ -59,6 +60,7 @@ pub fn Icon(glyph: Glyph) -> impl IntoView {
         Glyph::Attach => line(
             "M20 11.5 12.3 19a5 5 0 0 1-7-7l8-7.9a3.4 3.4 0 0 1 4.8 4.8l-8 7.9a1.8 1.8 0 0 1-2.5-2.5l7.3-7.2",
         ),
+        Glyph::Mic => line("M12 3.5a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0v-5a3 3 0 0 1 3-3zM18 11a6 6 0 0 1-12 0M12 17v3.5"),
         Glyph::Send => line("M12 19V5.5M6 11l6-6 6 6"),
         Glyph::Stop => view! {
             <rect class="icon__solid" x="7" y="7" width="10" height="10" rx="1" />

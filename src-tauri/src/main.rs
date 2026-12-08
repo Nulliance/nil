@@ -11,6 +11,7 @@ mod providers;
 mod scheduler;
 mod state;
 mod tools;
+mod voice;
 
 use std::{thread, time::Duration};
 
@@ -77,6 +78,7 @@ fn main() {
             commands::test_messaging,
             commands::pick_folder,
             commands::pick_files,
+            commands::transcribe,
             commands::open_data_dir,
             commands::open_file,
             commands::create_chat,

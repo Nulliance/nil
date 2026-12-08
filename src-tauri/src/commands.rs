@@ -108,6 +108,22 @@ pub async fn test_messaging(
     }
 }
 
+/// Writes down speech recorded in the composer: a base64 WAV recording.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn transcribe(state: State<'_, Shared>, audio: String) -> Result<String, String> {
+    use base64::Engine;
+    let wav = base64::engine::general_purpose::STANDARD
+        .decode(audio.trim())
+        .map_err(|e| format!("The recording could not be read: {e}"))?;
+    let settings = state.settings();
+    crate::voice::transcribe(&state.http, &settings, wav)
+        .await
+        .map_err(|e| {
+            state.log(LogLevel::Warn, "voice", &e.to_string());
+            e.to_string()
+        })
+}
+
 #[tauri::command(rename_all = "snake_case")]
 pub async fn pick_folder() -> Result<Option<String>, String> {
     native_pick_folder().await

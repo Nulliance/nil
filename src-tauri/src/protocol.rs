@@ -243,6 +243,28 @@ impl Default for WebSearchConfig {
     }
 }
 
+/// The speech service that writes down what is said into the composer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceProvider {
+    /// The first one already set up: OpenAI, then Google, then the custom
+    /// endpoint, then an OpenAI-compatible local server.
+    #[default]
+    Auto,
+    OpenAi,
+    Google,
+    Custom,
+    Local,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VoiceConfig {
+    pub provider: VoiceProvider,
+    /// The speech model; empty means the service's usual one.
+    pub model: String,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MessagingProvider {
@@ -418,6 +440,7 @@ pub struct AppSettings {
     pub mcp_servers: Vec<McpServerConfig>,
     pub web_search: WebSearchConfig,
     pub messaging: MessagingConfig,
+    pub voice: VoiceConfig,
     pub memory: MemoryConfig,
     pub schedules: ScheduleConfig,
     pub subagents: SubagentConfig,
@@ -522,6 +545,7 @@ impl Default for AppSettings {
             mcp_servers: Vec::new(),
             web_search: WebSearchConfig::default(),
             messaging: MessagingConfig::default(),
+            voice: VoiceConfig::default(),
             memory: MemoryConfig::default(),
             schedules: ScheduleConfig::default(),
             subagents: SubagentConfig::default(),
