@@ -8,7 +8,7 @@ use leptos::{ev, prelude::*};
 use super::{
     motion::{phase_of, presence, Phase},
     thread::TextStream,
-    Avatar, Changing, Chip, Glyph, Icon, Look, Markdown, StreamingText,
+    Avatar, Changing, Chip, Glyph, Icon, Look, Markdown, MarkdownLine, StreamingText,
 };
 
 fn has_markdown(text: &str) -> bool {
@@ -68,7 +68,7 @@ pub fn Quote(
             }
         >
             <span class="quote__who">{who}</span>
-            <span class="quote__text">{text}</span>
+            <span class="quote__text"><MarkdownLine text=text /></span>
         </button>
     }
 }

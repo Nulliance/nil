@@ -351,6 +351,53 @@ fn render_inlines(text: &str) -> impl IntoView {
         .collect_view()
 }
 
+/// Markdown as one run of text, for a preview that shows only its opening
+/// lines: emphasis and code keep their looks, while headings, lists, quotes and
+/// tables give up their shape. Links show as their words, since a preview
+/// opens the whole message when pressed.
+#[component]
+pub fn MarkdownLine(#[prop(into)] text: Signal<String>) -> impl IntoView {
+    move || {
+        text.with(|text| {
+            parse_inlines(&flatten(text))
+                .into_iter()
+                .map(|node| match node {
+                    Inline::Text(s) => s.into_any(),
+                    Inline::Code(code) => view! { <code class="md__code">{code}</code> }.into_any(),
+                    Inline::Strong(s) => view! { <strong>{s}</strong> }.into_any(),
+                    Inline::Em(s) => view! { <em>{s}</em> }.into_any(),
+                    Inline::Strike(s) => view! { <del class="md__del">{s}</del> }.into_any(),
+                    Inline::Link { label, .. } => label.into_any(),
+                })
+                .collect_view()
+        })
+    }
+}
+
+/// The words of each block, run together into one line of inline Markdown.
+fn flatten(input: &str) -> String {
+    let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    parse_blocks(input)
+        .into_iter()
+        .filter_map(|block| match block {
+            Block::Heading { text, .. } | Block::Paragraph(text) | Block::Quote(text) => {
+                Some(words(&text))
+            }
+            Block::Code { code, .. } => {
+                let code = words(&code);
+                Some(if code.contains('`') { code } else { format!("`{code}`") })
+            }
+            Block::BulletList(items) | Block::OrderedList(items) => Some(
+                items.iter().map(|item| words(item)).collect::<Vec<_>>().join(" · "),
+            ),
+            Block::Table { headers, .. } => Some(headers.join(" · ")),
+            Block::Rule => None,
+        })
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[component]
 fn CodeBlock(lang: String, code: String) -> impl IntoView {
     let copied = RwSignal::new(false);
@@ -464,6 +511,25 @@ pub fn Markdown(#[prop(into)] text: String) -> impl IntoView {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn previews_run_blocks_into_one_line() {
+        let reply = "## Short answer
+
+**Warm on the surface,** hard
+underneath.
+
+- one
+- `two`
+
+---";
+        assert_eq!(
+            flatten(reply),
+            "Short answer **Warm on the surface,** hard underneath. one · `two`"
+        );
+        assert_eq!(flatten(""), "");
+    }
+
     use super::*;
 
     #[test]

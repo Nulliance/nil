@@ -8,7 +8,7 @@ use crate::{
 };
 
 use super::{
-    light::follow_pointer, Button, Chip, EmojiPicker, Glyph, Menu, ModelChoice, ModelPicker,
+    light::follow_pointer, Button, Chip, EmojiPicker, Glyph, MarkdownLine, Menu, ModelChoice, ModelPicker,
     Size, Tone,
 };
 
@@ -688,7 +688,9 @@ pub fn Composer(
                             {move || context.get().map(|c| c.0).unwrap_or_default()}
                         </span>
                         <span class="composer__line">
-                            {move || context.get().map(|c| c.1).unwrap_or_default()}
+                            <MarkdownLine text=Signal::derive(move || {
+                                context.get().map(|c| c.1).unwrap_or_default()
+                            }) />
                         </span>
                     </div>
                     <Button

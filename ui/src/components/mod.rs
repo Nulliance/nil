@@ -36,7 +36,7 @@ pub use glide::glide;
 pub use icon::{Glyph, Icon};
 pub use kbd::Kbd;
 pub use logo::Logo;
-pub use markdown::Markdown;
+pub use markdown::{Markdown, MarkdownLine};
 pub use menu::{Menu, MenuItem, MenuSeparator};
 pub use model_picker::{Brand, BrandMark, Model, ModelChoice, ModelPicker, Provider};
 pub use motion::{leave_behind, phase_of, presence, transition, Changing, Disclose, Phase};

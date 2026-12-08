@@ -9,7 +9,7 @@ use super::{
     Frame,
 };
 use crate::components::{
-    option_cards, Button, Glyph, Mark, ModelChoice, ModelPicker, Panel, Row, Size, State, Switch,
+    option_cards, Button, Glyph, Mark, MarkdownLine, ModelChoice, ModelPicker, Panel, Row, Size, State, Switch,
     Tone,
 };
 
@@ -138,7 +138,7 @@ pub fn SessionCard(store: Store, frame: Frame, id: u32, state: State) -> impl In
             waiting=state == State::Waiting
             fault=state == State::Fault
         >
-            <p class="card__line">{move || standing.get()}</p>
+            <p class="card__line"><MarkdownLine text=standing /></p>
         </Panel>
     }
 }
