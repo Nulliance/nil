@@ -1411,6 +1411,7 @@ pub mod commands {
     pub const PICK_FOLDER: &str = "pick_folder";
     pub const PICK_FILES: &str = "pick_files";
     pub const TRANSCRIBE: &str = "transcribe";
+    pub const SET_ZOOM: &str = "set_zoom";
     pub const SAVE_ATTACHMENT: &str = "save_attachment";
     pub const READ_IMAGE: &str = "read_image";
     pub const OPEN_DATA_DIR: &str = "open_data_dir";

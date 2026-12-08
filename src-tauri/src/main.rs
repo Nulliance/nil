@@ -80,6 +80,7 @@ fn main() {
             commands::pick_folder,
             commands::pick_files,
             commands::transcribe,
+            commands::set_zoom,
             commands::save_attachment,
             commands::read_image,
             commands::open_data_dir,

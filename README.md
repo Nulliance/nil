@@ -380,7 +380,9 @@ instructions come on top of them.
 
 | Shortcut | Action |
 |---|---|
-| **Ctrl/Cmd + K** | Find a chat, bot, group, page or setting |
+| **Ctrl/Cmd + K** or **Ctrl/Cmd + F** | Find a chat, bot, group, page, setting or message |
+| **Ctrl/Cmd + =** / **Ctrl/Cmd + -** | Make the whole interface larger or smaller (remembered) |
+| **Ctrl/Cmd + 0** | Back to normal size |
 | **Ctrl/Cmd + N** | New chat |
 | **Ctrl/Cmd + Shift + N** | New group |
 | **Ctrl/Cmd + ,** | Settings |

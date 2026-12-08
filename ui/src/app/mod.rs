@@ -19,6 +19,7 @@ mod settings;
 mod store;
 mod title_bar;
 mod welcome;
+mod zoom;
 
 use leptos::{ev, prelude::*};
 
@@ -130,10 +131,15 @@ pub fn App() -> impl IntoView {
     };
     let on_bench = Memo::new(move |_| frame.view.get() == View::Components);
 
+    zoom::restore();
+
     // Lives as long as the app does
     let _shortcut = window_event_listener(ev::keydown, move |event| {
         let accel = event.ctrl_key() || event.meta_key();
-        if accel && event.key().eq_ignore_ascii_case("f") {
+        if let Some(how) = zoom::Zoom::from_key(&event.key()).filter(|_| accel) {
+            event.prevent_default();
+            zoom::change(store, how);
+        } else if accel && event.key().eq_ignore_ascii_case("f") {
             // Finding a message is finding, wherever you are
             event.prevent_default();
             frame.finding.set(true);

@@ -135,6 +135,15 @@ pub async fn read_image(path: String) -> Result<String, String> {
         .map_err(|e| e.to_string())?
 }
 
+/// Makes the whole interface larger or smaller, as a browser's zoom does.
+#[tauri::command(rename_all = "snake_case")]
+pub fn set_zoom(window: tauri::WebviewWindow, scale: f64) -> Result<(), String> {
+    if !scale.is_finite() || !(0.25..=5.0).contains(&scale) {
+        return Err(format!("Zoom {scale} is out of range"));
+    }
+    window.set_zoom(scale).map_err(|e| e.to_string())
+}
+
 /// Writes down speech recorded in the composer: a base64 WAV recording.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn transcribe(state: State<'_, Shared>, audio: String) -> Result<String, String> {
