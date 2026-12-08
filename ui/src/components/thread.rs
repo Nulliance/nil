@@ -240,6 +240,24 @@ pub fn Thinking(block: ThinkingStream) -> impl IntoView {
     }
 }
 
+/// The thought before the first word of it has come: the same line a thought
+/// starts as, so the real one takes its place without a change.
+#[component]
+pub fn ThinkingSoon() -> impl IntoView {
+    view! {
+        <div class="thinking thinking--soon rimmed spotted" on:pointermove=follow_pointer>
+            <button type="button" class="step__line" disabled=true aria-expanded="false">
+                <Lamp state=State::Working />
+                <span class="step__title">"Thinking…"</span>
+                <span class="step__detail">"Show"</span>
+                <span class="step__more">
+                    <Icon glyph=Glyph::Chevron />
+                </span>
+            </button>
+        </div>
+    }
+}
+
 /// A thought as one line among the steps of a group.
 #[component]
 fn ThoughtLine(block: ThinkingStream) -> impl IntoView {

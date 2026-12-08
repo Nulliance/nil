@@ -480,3 +480,14 @@
 .md__table tbody tr + tr td {
   background: var(--fill-seam) top / 100% 2px no-repeat;
 }
+
+/* The thought to come fades in, so a quick answer does not flash it */
+.thinking--soon {
+  animation: thinking-soon var(--glide) var(--ease) both;
+}
+
+@keyframes thinking-soon {
+  from {
+    opacity: 0;
+  }
+}

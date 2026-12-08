@@ -49,5 +49,5 @@ pub use switch::Switch;
 pub use text_field::TextField;
 pub use thread::{
     Act, Activity, Change, Reply, Said, Step, Steps, StreamingReply, StreamingText, TextStream,
-    Thinking, ThinkingStream,
+    Thinking, ThinkingSoon, ThinkingStream,
 };

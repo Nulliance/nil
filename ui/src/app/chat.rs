@@ -16,7 +16,7 @@ use crate::{
     components::{
         choices, Activity, Button, Change, Chip, Composer, Glyph, Menu, Note, Panel, Plan, Quote,
         Reply, Said, Size, SlashCommand, State, Status, Steps, StreamingReply, Submission,
-        TextField, Thinking, Tone,
+        TextField, Thinking, ThinkingSoon, Tone,
     },
 };
 
@@ -99,6 +99,12 @@ pub fn ChatView(store: Store, frame: Frame, id: u32) -> impl IntoView {
     });
     let state = Memo::new(move |_| store.read(id, |s| s.state()));
     let working = Signal::derive(move || state.get() == State::Working);
+    let awaiting = Memo::new(move |_| {
+        working.get()
+            && store.read(id, |s| {
+                matches!(s.entries.last().map(|e| &e.kind), Some(Kind::Said { .. }))
+            })
+    });
     let state_label = Signal::derive(move || state_word(state.get()).to_string());
     let has_work = Memo::new(move |_| store.read(id, |s| s.has_work()));
 
@@ -466,6 +472,11 @@ pub fn ChatView(store: Store, frame: Frame, id: u32) -> impl IntoView {
                         >
                             {shown(store, showing, id, menu, run)}
                         </For>
+                        // Something shows the moment a message is sent, before the
+                        // model's first thought or word arrives
+                        <Show when=move || awaiting.get()>
+                            <ThinkingSoon />
+                        </Show>
                         <Show when=move || state.get() == State::Fault>
                             <Panel
                                 title="Connection failed"
