@@ -17,7 +17,7 @@ fn has_markdown(text: &str) -> bool {
         || text.contains("**")
         || text.contains("~~")
         || text.contains('`')
-        || text.contains("](http")
+        || text.contains("](")
         || text.lines().any(|l| {
             let t = l.trim_start();
             t.starts_with("- ")

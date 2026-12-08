@@ -132,6 +132,11 @@ Anthropic, OpenAI and Google models; other models are told a PDF was attached
 and read it with their tools if they can. A model that cannot see images will
 say so, or its provider will refuse the request.
 
+**What the agent shows you.** Replies can hold images, from the web or from
+files on your computer, drawn in the conversation, and links to files that open
+in their own app. The agent can also look at images and PDFs in the workspace
+itself.
+
 **Voice input.** Press the microphone beside **Attach files**, speak, and press
 it again when you are done. What you said is written into the message box for
 you to check before sending; **Esc** or the close button throws the recording

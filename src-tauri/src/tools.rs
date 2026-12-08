@@ -46,7 +46,7 @@ pub fn builtin_tool_definitions(
     if skills_on.files {
         tools.push(ToolDefinition {
             name: "read_file".into(),
-            description: "Read a file inside the workspace. Supports optional 1-based line range.".into(),
+            description: "Read a file inside the workspace. Supports optional 1-based line range. Images (PNG, JPEG, GIF, WebP) and PDFs are shown to you instead.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -760,12 +760,26 @@ async fn require_permission_ext(
 
 // ---------- Built-in Tool Implementations ----------
 
+/// Starts the line of a tool result naming an image or PDF the model is shown
+/// next, by its full path.
+pub const SHOWN: &str = "Shown to you next: ";
+
 fn tool_read_file(ctx: &ToolContext, args: &Value) -> Result<(String, String)> {
     let raw_path = args
         .get("path")
         .and_then(Value::as_str)
         .ok_or_else(|| anyhow!("Missing 'path' argument"))?;
     let (path, display) = resolve_workspace_path(ctx, raw_path, true)?;
+    // An image or PDF is looked at, not read as text
+    if crate::attachments::media_type(&path).is_some() {
+        if !path.is_file() {
+            return Err(anyhow!("Could not read {display}: no such file"));
+        }
+        return Ok((
+            "Looked at it".into(),
+            format!("{display} opened.\n{SHOWN}{}", path.display()),
+        ));
+    }
     let content =
         fs::read_to_string(&path).map_err(|e| anyhow!("Could not read {display}: {e}"))?;
     let lines: Vec<&str> = content.lines().collect();

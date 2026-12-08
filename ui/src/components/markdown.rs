@@ -7,7 +7,22 @@ use std::time::Duration;
 
 use leptos::prelude::*;
 
-use super::{Button, Glyph, Size, Tone};
+use super::{Button, Glyph, Picture, Size, Tone};
+use crate::backend;
+
+/// Opens a file on this computer in the app that opens it.
+fn open_file(path: String) {
+    if !backend::is_tauri() {
+        return;
+    }
+    wasm_bindgen_futures::spawn_local(async move {
+        let _ = backend::invoke::<_, serde_json::Value>(
+            backend::commands::OPEN_FILE,
+            &serde_json::json!({ "workspace": "", "file": path }),
+        )
+        .await;
+    });
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Block {
@@ -32,6 +47,35 @@ pub enum Inline {
     Em(String),
     Strike(String),
     Link { label: String, url: String },
+    /// `![alt](src)`, from the web or a file on this computer.
+    Image { alt: String, src: String },
+    /// A link to a file on this computer, which opens in its own app.
+    File { label: String, path: String },
+}
+
+/// Whether a link points at a file on this computer by its full path.
+fn local_path(target: &str) -> Option<String> {
+    let target = target.trim();
+    let path = target.strip_prefix("file://").unwrap_or(target);
+    let bytes = path.as_bytes();
+    let drive = bytes.len() > 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/');
+    let rooted = path.starts_with('/') || path.starts_with("~/");
+    (drive || rooted).then(|| path.to_string())
+}
+
+/// Where an image may come from: the web, a `data:` image, or a file here.
+fn image_source(target: &str) -> Option<String> {
+    let target = target.trim();
+    if target.starts_with("https://")
+        || target.starts_with("http://")
+        || target.starts_with("data:image/")
+    {
+        return Some(target.to_string());
+    }
+    local_path(target)
 }
 
 /// Parses Markdown text into top-level structural blocks.
@@ -277,13 +321,41 @@ pub fn parse_inlines(input: &str) -> Vec<Inline> {
             }
         }
 
-        // Link: [label](https://...)
+        // Image: ![alt](src)
+        if rest.starts_with("![") {
+            if let Some(close_bracket) = rest[2..].find("](") {
+                let alt = &rest[2..2 + close_bracket];
+                let after = &rest[2 + close_bracket + 2..];
+                if let Some(close_paren) = after.find(')') {
+                    if let Some(src) = image_source(&after[..close_paren]) {
+                        flush(&mut buf, &mut out);
+                        out.push(Inline::Image {
+                            alt: alt.to_string(),
+                            src,
+                        });
+                        i += 2 + close_bracket + 2 + close_paren + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        // Link: [label](https://...), or to a file here by its full path
         if rest.starts_with('[') {
             if let Some(close_bracket) = rest[1..].find("](") {
                 let label = &rest[1..1 + close_bracket];
                 let after = &rest[1 + close_bracket + 2..];
                 if let Some(close_paren) = after.find(')') {
                     let url = after[..close_paren].trim();
+                    if let Some(path) = local_path(url).filter(|_| !label.is_empty()) {
+                        flush(&mut buf, &mut out);
+                        out.push(Inline::File {
+                            label: label.to_string(),
+                            path,
+                        });
+                        i += 1 + close_bracket + 2 + close_paren + 1;
+                        continue;
+                    }
                     if !label.is_empty()
                         && (url.starts_with("https://") || url.starts_with("http://"))
                     {
@@ -347,6 +419,21 @@ fn render_inlines(text: &str) -> impl IntoView {
                 <a class="md__link" href=url target="_blank" rel="noopener noreferrer">{label}</a>
             }
             .into_any(),
+            Inline::Image { alt, src } => view! { <Picture src=src alt=alt /> }.into_any(),
+            Inline::File { label, path } => {
+                let shown = path.clone();
+                view! {
+                    <button
+                        type="button"
+                        class="md__link md__file"
+                        title=shown
+                        on:click=move |_| open_file(path.clone())
+                    >
+                        {label}
+                    </button>
+                }
+                .into_any()
+            }
         })
         .collect_view()
 }
@@ -367,7 +454,10 @@ pub fn MarkdownLine(#[prop(into)] text: Signal<String>) -> impl IntoView {
                     Inline::Strong(s) => view! { <strong>{s}</strong> }.into_any(),
                     Inline::Em(s) => view! { <em>{s}</em> }.into_any(),
                     Inline::Strike(s) => view! { <del class="md__del">{s}</del> }.into_any(),
-                    Inline::Link { label, .. } => label.into_any(),
+                    Inline::Link { label, .. } | Inline::File { label, .. } => label.into_any(),
+                    Inline::Image { alt, .. } => {
+                        if alt.trim().is_empty() { "Image".to_string() } else { alt }.into_any()
+                    }
                 })
                 .collect_view()
         })
@@ -511,6 +601,28 @@ pub fn Markdown(#[prop(into)] text: String) -> impl IntoView {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn images_and_files_here_are_shown_and_opened() {
+        let inlines = parse_inlines(
+            "See ![the chart](C:\\out\\chart.png), ![](https://e.com/a.webp), [the log](/tmp/run.log) and ![x](javascript:alert(1)).",
+        );
+        assert!(inlines.contains(&Inline::Image {
+            alt: "the chart".into(),
+            src: "C:\\out\\chart.png".into(),
+        }));
+        assert!(inlines.contains(&Inline::Image {
+            alt: String::new(),
+            src: "https://e.com/a.webp".into(),
+        }));
+        assert!(inlines.contains(&Inline::File {
+            label: "the log".into(),
+            path: "/tmp/run.log".into(),
+        }));
+        assert!(!inlines.iter().any(|n| matches!(n, Inline::Image { alt, .. } if alt == "x")));
+        assert_eq!(local_path("file:///home/a.txt"), Some("/home/a.txt".into()));
+        assert_eq!(local_path("src/main.rs"), None);
+    }
 
     #[test]
     fn previews_run_blocks_into_one_line() {

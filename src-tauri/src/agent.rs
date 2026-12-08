@@ -696,6 +696,8 @@ async fn run_single_turn(
             reply_entry_id = state.next_id();
         }
 
+        // Images and PDFs the tools opened, shown to the model after the results
+        let mut seen: Vec<crate::providers::Media> = Vec::new();
         for tc in &response.tool_calls {
             if *cancel.borrow() {
                 return Err(anyhow!("Cancelled"));
@@ -716,11 +718,17 @@ async fn run_single_turn(
                 continue;
             }
             let result_text = tools::execute_tool(&tool_ctx, &tc.name, &tc.arguments, cancel).await;
+            if let Some(path) = result_text.lines().find_map(|l| l.strip_prefix(tools::SHOWN)) {
+                seen.extend(crate::attachments::gather(&[path.trim().to_string()]).1);
+            }
             messages.push(ChatMessage::Tool {
                 tool_call_id: tc.id.clone(),
                 name: tc.name.clone(),
                 content: result_text,
             });
+        }
+        if !seen.is_empty() {
+            messages.push(ChatMessage::User("[What read_file opened]".into(), seen));
         }
 
         // Steer check right after tool step boundary!
@@ -1748,6 +1756,10 @@ fn subagent_system_prompt(settings: &AppSettings, role: &str, workspace: &str) -
     parts.join("\n\n")
 }
 
+/// How the agent shows the person images and files: its replies are drawn as
+/// Markdown, and local paths there become pictures and links that open.
+const SHOWING: &str = "Your replies are shown as Markdown. To show the user an image, write ![what it shows](path) with an absolute file path or an https address; it is drawn in the conversation. To point them at a file, write [name](absolute path); they can open it from there. read_file can open images and PDFs for you to look at.";
+
 /// Splits system context into two cache-friendly layers:
 /// 1. Static prefix (identity, instructions, workspace, date-only — stable all day)
 /// 2. Semi-static memory & work-log layer (only changes when facts/work log update)
@@ -1779,6 +1791,7 @@ fn build_system_prompts(
     }
 
     static_parts.extend(personalization(settings));
+    static_parts.push(SHOWING.into());
     static_parts.push(format!("Date: {today}\nWorkspace: {workspace}"));
 
     // Layer 2: Semi-static durable memory & bot work log

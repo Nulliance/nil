@@ -497,3 +497,17 @@
     opacity: 0;
   }
 }
+
+/* A link to a file on this computer, which opens in its own app */
+.md__file {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+}
+
+/* An image in a reply stands on its own line */
+.md .picture {
+  margin: var(--space-2) 0;
+}
