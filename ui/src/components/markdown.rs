@@ -10,6 +10,17 @@ use leptos::prelude::*;
 use super::{Button, Glyph, Picture, Size, Tone};
 use crate::backend;
 
+/// TeX drawn as math by the webview, within a line or set apart.
+fn math(tex: &str, display: bool) -> impl IntoView {
+    let markup = super::tex::to_mathml(tex, display);
+    if display {
+        view! { <div class="md__math md__math--block" title=tex.to_string() inner_html=markup></div> }
+            .into_any()
+    } else {
+        view! { <span class="md__math" title=tex.to_string() inner_html=markup></span> }.into_any()
+    }
+}
+
 /// Opens a file on this computer in the app that opens it.
 fn open_file(path: String) {
     if !backend::is_tauri() {
@@ -33,6 +44,8 @@ pub enum Block {
     OrderedList(Vec<String>),
     Quote(String),
     Rule,
+    /// Math set apart: `$$…$$`, `\[…\]` or a ```math fence, in TeX.
+    Math(String),
     Table {
         headers: Vec<String>,
         rows: Vec<Vec<String>>,
@@ -51,6 +64,46 @@ pub enum Inline {
     Image { alt: String, src: String },
     /// A link to a file on this computer, which opens in its own app.
     File { label: String, path: String },
+    /// Math within a line: `$…$` or `\(…\)`, in TeX.
+    Math(String),
+}
+
+/// Whether a line opens math set apart, and what closes it.
+fn math_opener(line: &str) -> Option<&'static str> {
+    if line.starts_with("$$") {
+        Some("$$")
+    } else if line.starts_with("\\[") {
+        Some("\\]")
+    } else {
+        None
+    }
+}
+
+/// Where the `$` that closes inline math is in `after`, the text following
+/// the opening `$`. Like Pandoc, the math must not begin or end with a space
+/// and the closing `$` must not run into a digit, so prices stay prices.
+fn closing_dollar(after: &str) -> Option<usize> {
+    if after.starts_with(|c: char| c.is_whitespace()) {
+        return None;
+    }
+    let bytes = after.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 1,
+            b'\n' if bytes.get(i + 1) == Some(&b'\n') => return None,
+            b'$' if i > 0 => {
+                let spaced = bytes[i - 1].is_ascii_whitespace();
+                let digit_after = bytes.get(i + 1).is_some_and(u8::is_ascii_digit);
+                if !spaced && !digit_after {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
 }
 
 /// Whether a link points at a file on this computer by its full path.
@@ -93,6 +146,29 @@ pub fn parse_blocks(input: &str) -> Vec<Block> {
             continue;
         }
 
+        // Math set apart: $$…$$ or \[…\], on one line or across several
+        if let Some(close) = math_opener(trimmed) {
+            let after = &trimmed[2..];
+            if let Some(end) = after.find(close) {
+                blocks.push(Block::Math(after[..end].trim().to_string()));
+                i += 1;
+                continue;
+            }
+            let mut tex = vec![after];
+            i += 1;
+            while i < lines.len() {
+                let line = lines[i];
+                i += 1;
+                if let Some(end) = line.find(close) {
+                    tex.push(&line[..end]);
+                    break;
+                }
+                tex.push(line);
+            }
+            blocks.push(Block::Math(tex.join("\n").trim().to_string()));
+            continue;
+        }
+
         // Fenced code block ```lang
         if let Some(rest) = trimmed.strip_prefix("```") {
             let lang = rest.trim().to_string();
@@ -105,10 +181,12 @@ pub fn parse_blocks(input: &str) -> Vec<Block> {
             if i < lines.len() {
                 i += 1; // closing fence
             }
-            blocks.push(Block::Code {
-                lang,
-                code: code_lines.join("\n"),
-            });
+            let code = code_lines.join("\n");
+            if lang.eq_ignore_ascii_case("math") {
+                blocks.push(Block::Math(code.trim().to_string()));
+            } else {
+                blocks.push(Block::Code { lang, code });
+            }
             continue;
         }
 
@@ -204,6 +282,7 @@ pub fn parse_blocks(input: &str) -> Vec<Block> {
             let t = lines[i].trim();
             if t.is_empty()
                 || t.starts_with("```")
+                || math_opener(t).is_some()
                 || is_rule_line(t)
                 || parse_heading(t).is_some()
                 || t.starts_with("> ")
@@ -305,6 +384,38 @@ pub fn parse_inlines(input: &str) -> Vec<Inline> {
                     i += end + 2;
                     continue;
                 }
+            }
+        }
+
+        // A dollar sign meant as one: \$
+        if rest.starts_with("\\$") {
+            buf.push('$');
+            i += 2;
+            continue;
+        }
+
+        // Math: $$…$$ or $…$ within a line, or \(…\)
+        if let Some(after) = rest.strip_prefix("$$") {
+            if let Some(end) = after.find("$$").filter(|&end| end > 0) {
+                flush(&mut buf, &mut out);
+                out.push(Inline::Math(after[..end].trim().to_string()));
+                i += 2 + end + 2;
+                continue;
+            }
+        } else if let Some(after) = rest.strip_prefix('$') {
+            if let Some(end) = closing_dollar(after) {
+                flush(&mut buf, &mut out);
+                out.push(Inline::Math(after[..end].to_string()));
+                i += 1 + end + 1;
+                continue;
+            }
+        }
+        if let Some(after) = rest.strip_prefix("\\(") {
+            if let Some(end) = after.find("\\)") {
+                flush(&mut buf, &mut out);
+                out.push(Inline::Math(after[..end].trim().to_string()));
+                i += 2 + end + 2;
+                continue;
             }
         }
 
@@ -420,6 +531,7 @@ fn render_inlines(text: &str) -> impl IntoView {
             }
             .into_any(),
             Inline::Image { alt, src } => view! { <Picture src=src alt=alt /> }.into_any(),
+            Inline::Math(tex) => math(&tex, false).into_any(),
             Inline::File { label, path } => {
                 let shown = path.clone();
                 view! {
@@ -458,6 +570,7 @@ pub fn MarkdownLine(#[prop(into)] text: Signal<String>) -> impl IntoView {
                     Inline::Image { alt, .. } => {
                         if alt.trim().is_empty() { "Image".to_string() } else { alt }.into_any()
                     }
+                    Inline::Math(tex) => math(&tex, false).into_any(),
                 })
                 .collect_view()
         })
@@ -481,6 +594,7 @@ fn flatten(input: &str) -> String {
                 items.iter().map(|item| words(item)).collect::<Vec<_>>().join(" · "),
             ),
             Block::Table { headers, .. } => Some(headers.join(" · ")),
+            Block::Math(tex) => Some(format!("\\({}\\)", words(&tex))),
             Block::Rule => None,
         })
         .filter(|line| !line.is_empty())
@@ -572,6 +686,7 @@ pub fn Markdown(#[prop(into)] text: String) -> impl IntoView {
                             .into_any()
                     }
                     Block::Rule => view! { <hr class="md__hr" /> }.into_any(),
+                    Block::Math(tex) => math(&tex, true).into_any(),
                     Block::Table { headers, rows } => view! {
                         <div class="md__table-wrap rimmed">
                             <table class="md__table">
@@ -608,6 +723,22 @@ pub fn Markdown(#[prop(into)] text: String) -> impl IntoView {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn math_is_found_in_lines_and_set_apart() {
+        let inlines = parse_inlines(r"Area is $\pi r^2$, it costs $5 or $10, and \(e^x\) grows.");
+        assert!(inlines.contains(&Inline::Math(r"\pi r^2".into())));
+        assert!(inlines.contains(&Inline::Math("e^x".into())));
+        assert!(inlines.contains(&Inline::Text(", it costs $5 or $10, and ".into())));
+        assert_eq!(parse_inlines(r"\$5"), vec![Inline::Text("$5".into())]);
+
+        let blocks = parse_blocks("Euler:\n$$\ne^{i\\pi} + 1 = 0\n$$\nDone.\n\n\\[ x \\]\n\n```math\ny\n```");
+        assert_eq!(blocks[0], Block::Paragraph("Euler:".into()));
+        assert_eq!(blocks[1], Block::Math("e^{i\\pi} + 1 = 0".into()));
+        assert_eq!(blocks[2], Block::Paragraph("Done.".into()));
+        assert_eq!(blocks[3], Block::Math("x".into()));
+        assert_eq!(blocks[4], Block::Math("y".into()));
+    }
 
     #[test]
     fn images_and_files_here_are_shown_and_opened() {

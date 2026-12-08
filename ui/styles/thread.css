@@ -203,6 +203,18 @@
   line-height: 19px;
 }
 
+/* Math, drawn from TeX by the webview's own math font; see tex.rs */
+.md__math {
+  color: var(--ink-bright);
+}
+
+.md__math--block {
+  margin: var(--space-2) 0;
+  padding: var(--space-1) 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
 /* Code colored by what each piece is; see highlight.rs */
 .hl-keyword {
   color: var(--code-keyword);

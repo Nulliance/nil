@@ -140,6 +140,10 @@ in their own app. The agent can also look at images and PDFs in the workspace
 itself. Code blocks are colored by language (Rust, JavaScript and TypeScript,
 Python, C and C++, Java, Kotlin, C#, Go, Swift, Ruby, shell, PowerShell, SQL,
 Lua, HTML, CSS, JSON, YAML and TOML) and have a **Copy** button.
+Math written in TeX is drawn as math: `$…$` or `\(…\)` within a line, and
+`$$…$$`, `\[…\]` or a `math` code block set apart. Fractions, roots, sums
+and integrals, matrices, cases, Greek letters and the usual symbols are
+covered; a dollar amount such as $5 stays as written.
 
 **Voice input.** Press the microphone beside **Attach files**, speak, and press
 it again when you are done. What you said is written into the message box for

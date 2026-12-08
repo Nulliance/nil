@@ -24,6 +24,7 @@ mod plan;
 mod row;
 mod status;
 mod switch;
+mod tex;
 mod text_field;
 mod thread;
 
