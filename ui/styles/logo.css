@@ -1,6 +1,7 @@
 /*
  * The logo: the name in script. It is a mark, not a line of text, so it has its
- * own face in every skin. A light passes across it under the pointer.
+ * own face in every skin. Under the pointer the letters glow, and a light
+ * passes across them once, all the way, however briefly they are pointed at.
  */
 
 .logo {
@@ -12,15 +13,27 @@
   corner-shape: var(--corner);
   background: transparent;
   cursor: pointer;
+  transition: transform var(--glide) var(--ease);
+}
+
+.logo:active {
+  transform: scale(0.97);
+  transition-duration: var(--snap);
 }
 
 .logo__name,
 .logo__initial {
   /* Room for the swing of the letters, which are only filled inside the box */
   padding: var(--space-1) var(--space-3) var(--space-1) var(--space-2);
+  /* The glint waits off to the left, past the end of the letters, over the
+     key color, which is there only as much as the logo is lit */
   background:
-    linear-gradient(105deg, transparent 42%, rgb(var(--key)) 50%, transparent 58%)
-      100% 0 / 300% 100% no-repeat,
+    var(--sheen-logo) 100% 0 / 300% 100% no-repeat,
+    linear-gradient(
+      180deg,
+      rgb(var(--key) / calc(var(--logo-lit) * 0.4)),
+      rgb(var(--key) / var(--logo-lit)) 90%
+    ),
     var(--fill-logo);
   background-clip: text;
   color: transparent;
@@ -30,11 +43,37 @@
   letter-spacing: normal;
   line-height: 1.2;
   white-space: nowrap;
-  transition: background-position var(--calm) var(--ease);
+  filter: var(--glow-logo-off);
+  transition:
+    --logo-lit var(--calm) var(--ease-leave),
+    filter var(--calm) var(--ease-leave);
 }
 
 .logo:is(:hover, :focus-visible) :is(.logo__name, .logo__initial) {
-  background-position: 0 0, 0 0;
+  --logo-lit: 1;
+  filter: var(--glow-logo-on);
+  transition:
+    --logo-lit var(--glide) var(--ease),
+    filter var(--glide) var(--ease);
+}
+
+/* Set from the pointer arriving, and cleared when the pass is over, so it is
+   never cut short or played backwards when the pointer leaves */
+.logo--shine :is(.logo__name, .logo__initial) {
+  animation: logo-shine var(--shine) var(--ease-leave);
+}
+
+@keyframes logo-shine {
+  to {
+    background-position: 0 0, 0 0, 0 0;
+  }
+}
+
+/* How lit the logo is, as a number, so that it can fade */
+@property --logo-lit {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0;
 }
 
 .logo__initial {

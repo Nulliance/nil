@@ -245,6 +245,17 @@
   --eyebrow-gap: 0px;
   /* The logo's lettering, lit from above */
   --fill-logo: linear-gradient(180deg, var(--ink-bright) 42%, rgb(var(--key)) 118%);
+  /* Under the pointer the logo lights up: its letters take on the key color,
+     a glint crosses them once, and they glow */
+  --glint-logo: var(--ink-bright);
+  --sheen-logo: linear-gradient(
+    105deg,
+    transparent 40%,
+    var(--glint-logo) 50%,
+    transparent 60%
+  );
+  --glow-logo-off: drop-shadow(0 0 14px rgb(var(--key) / 0));
+  --glow-logo-on: drop-shadow(0 0 14px rgb(var(--key) / 0.5));
 
   /* ---------- Rows: how the chosen one, or the one reached for, stands ---------- */
   --fill-row: var(--fill-raised);
@@ -266,6 +277,7 @@
   --typing-width: 64px;
   --typing-height: 37px;
   --sweep: 2.4s; /* one pass of the working light */
+  --shine: 1.3s; /* one pass of light across the logo */
   --spin: 0.9s; /* one turn of a live step indicator */
   --pulse: 1.2s; /* one round of the typing dots */
   /* One round of each way a bot's pattern moves, and quicker while it works */
@@ -315,6 +327,8 @@
   --fill-room: linear-gradient(180deg, rgb(var(--white) / 0.85), transparent 44%) var(--void);
 
   --ink-bright: #070b14;
+  --glint-logo: color-mix(in oklab, rgb(var(--key)) 55%, rgb(var(--white)));
+  --glow-logo-on: drop-shadow(0 0 10px rgb(var(--key) / 0.25));
   --ink: #131a28;
   --ink-2: #4a5468;
   --ink-3: #838da2;
