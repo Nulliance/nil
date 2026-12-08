@@ -203,6 +203,28 @@
   line-height: 19px;
 }
 
+/* Code colored by what each piece is; see highlight.rs */
+.hl-keyword {
+  color: var(--code-keyword);
+}
+
+.hl-number {
+  color: var(--code-number);
+}
+
+.hl-comment {
+  color: var(--code-comment);
+  font-style: italic;
+}
+
+.hl-text {
+  color: var(--code-text);
+}
+
+.hl-name {
+  color: var(--code-name);
+}
+
 /* ---------- Thinking / Reasoning ---------- */
 
 .thinking {

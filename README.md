@@ -135,7 +135,9 @@ say so, or its provider will refuse the request.
 **What the agent shows you.** Replies can hold images, from the web or from
 files on your computer, drawn in the conversation, and links to files that open
 in their own app. The agent can also look at images and PDFs in the workspace
-itself.
+itself. Code blocks are colored by language (Rust, JavaScript and TypeScript,
+Python, C and C++, Java, Kotlin, C#, Go, Swift, Ruby, shell, PowerShell, SQL,
+Lua, HTML, CSS, JSON, YAML and TOML) and have a **Copy** button.
 
 **Voice input.** Press the microphone beside **Attach files**, speak, and press
 it again when you are done. What you said is written into the message box for

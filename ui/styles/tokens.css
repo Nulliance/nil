@@ -306,6 +306,13 @@
   --fill-spectrum: conic-gradient(#eb7079, #f0b454, #a3e635, #4fd992, #38bdf8, #b197fc, #f472b6, #eb7079);
   --ink-on-pale: #0b0f17; /* words on a pale bot color */
 
+  /* ---------- Code, colored by what each piece is ---------- */
+  --code-keyword: rgb(var(--key));
+  --code-number: rgb(var(--bounce));
+  --code-comment: var(--ink-3);
+  --code-text: #8fd6a4;
+  --code-name: #c6a8ff;
+
   /* Opaque stop used only to build masks */
   --mask-solid: #000;
 }
@@ -316,6 +323,9 @@
  * ===================================================================== */
 :root[data-theme="light"] {
   color-scheme: light;
+
+  --code-text: #2a7a45;
+  --code-name: #7446c8;
 
   --key: 28 104 214;
   --bounce: 192 108 36;

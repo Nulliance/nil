@@ -22,6 +22,8 @@
   --key: 129 140 248;
   --bounce: 245 158 11;
   --fault: 248 113 113;
+  --code-text: #86efac;
+  --code-name: #c4b5fd;
   --shade: 9 9 11;
 
   /* ---------- Ground and surfaces: neutral obsidian-zinc ladder ---------- */
@@ -148,6 +150,8 @@
   --key: 79 70 229;
   --bounce: 180 83 9;
   --fault: 220 38 38;
+  --code-text: #15803d;
+  --code-name: #6d28d9;
   --shade: 15 23 42;
 
   --void: #f3f4f6;

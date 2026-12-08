@@ -8,6 +8,7 @@ mod choices;
 mod composer;
 mod emoji;
 mod glide;
+mod highlight;
 mod icon;
 mod kbd;
 mod light;

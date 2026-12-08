@@ -497,6 +497,13 @@ fn CodeBlock(lang: String, code: String) -> impl IntoView {
         copied.set(true);
         set_timeout(move || copied.set(false), Duration::from_millis(1600));
     });
+    let pieces = super::highlight::highlight(&lang, &code)
+        .into_iter()
+        .map(|(kind, text)| match kind.class() {
+            Some(class) => view! { <span class=class>{text}</span> }.into_any(),
+            None => text.into_any(),
+        })
+        .collect::<Vec<_>>();
     let label = if lang.is_empty() {
         "Code".to_string()
     } else {
@@ -515,7 +522,7 @@ fn CodeBlock(lang: String, code: String) -> impl IntoView {
                     on_press=copy
                 />
             </figcaption>
-            <pre><code>{code}</code></pre>
+            <pre><code>{pieces}</code></pre>
         </figure>
     }
 }
