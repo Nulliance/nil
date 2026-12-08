@@ -112,8 +112,21 @@ pub fn efforts_for(id: &str, provider: &str) -> &'static [ReasoningEffort] {
         CLAUDE_CODE_PROVIDER | CODEX_PROVIDER => &REASONING,
         ANTHROPIC_PROVIDER if id.starts_with("claude") => &THINKING,
         OPENAI_PROVIDER if openai_reasons(&id) => &REASONING,
+        GOOGLE_PROVIDER if gemini_thinks(&id) => &REASONING,
+        LOCAL_PROVIDER if id.contains("gpt-oss") => &REASONING,
         _ => &[],
     }
+}
+
+/// Gemini models whose thinking can be set: 2.5, and 3 onwards.
+fn gemini_thinks(id: &str) -> bool {
+    let Some(rest) = id.strip_prefix("gemini-") else {
+        return false;
+    };
+    let mut numbers = rest.split(|c: char| !c.is_ascii_digit());
+    let major = numbers.next().and_then(|n| n.parse::<u32>().ok()).unwrap_or(0);
+    let minor = numbers.next().and_then(|n| n.parse::<u32>().ok()).unwrap_or(0);
+    major >= 3 || (major, minor) == (2, 5)
 }
 
 /// OpenAI's reasoning models: the o-series, and GPT-5 onwards.

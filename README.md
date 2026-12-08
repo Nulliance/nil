@@ -259,8 +259,11 @@ Then in **Settings → Models & generation**:
   shows an **Effort** column and the model button shows the effort beside the
   name. Claude through Anthropic's API takes all four. OpenAI's reasoning
   models (the o-series and GPT-5 onwards), Claude Code and Codex always
-  reason, so they take Low to High, and run at Low when it is Off. Other
-  models ignore it, and the picker leaves it out.
+  reason, so they take Low to High, and run at Low when it is Off. Gemini 3
+  and later take it as a thinking level (Gemini 3 Pro has no Medium, so it
+  runs at High), and Gemini 2.5 as a budget of thinking tokens; either way you
+  see a summary of its thinking. Local gpt-oss models through Ollama take Low
+  to High as well. Other models ignore it, and the picker leaves it out.
 - **Response style**: Focused, Balanced (default) or Creative.
 - **Context window**: each model's own window, as its provider reports it.
   **Context window when unknown** (256K by default) covers models whose

@@ -342,6 +342,7 @@ where
                 temperature,
                 max_tokens,
                 ollama_num_ctx(settings, model_id),
+                settings.reasoning,
                 cancel,
                 on_delta,
             )
@@ -369,6 +370,7 @@ where
                 &sorted_tools,
                 temperature,
                 max_tokens,
+                settings.reasoning,
                 cancel,
                 on_delta,
             )
@@ -891,6 +893,7 @@ async fn stream_ollama<F>(
     temperature: f32,
     max_tokens: u32,
     num_ctx: u32,
+    reasoning: ReasoningEffort,
     cancel: &mut watch::Receiver<bool>,
     mut on_delta: F,
 ) -> Result<ModelResponse>
@@ -898,7 +901,10 @@ where
     F: FnMut(StreamDelta) + Send,
 {
     let url = format!("{}/api/chat", ollama_root(&route.base_url));
-    let body = build_ollama_payload(route, messages, tools, temperature, max_tokens, num_ctx);
+    let mut body = build_ollama_payload(route, messages, tools, temperature, max_tokens, num_ctx);
+    if let Some(level) = ollama_think(&route.model, reasoning) {
+        body["think"] = json!(level);
+    }
 
     let mut req = http.post(&url).json(&body);
     if !route.api_key.is_empty() {
@@ -1155,6 +1161,7 @@ async fn stream_gemini<F>(
     tools: &[ToolDefinition],
     temperature: f32,
     max_tokens: u32,
+    reasoning: ReasoningEffort,
     cancel: &mut watch::Receiver<bool>,
     mut on_delta: F,
 ) -> Result<ModelResponse>
@@ -1215,6 +1222,9 @@ where
             "maxOutputTokens": max_tokens,
         }
     });
+    if let Some(thinking) = gemini_thinking(&route.model, reasoning) {
+        body["generationConfig"]["thinkingConfig"] = thinking;
+    }
     if !system_parts.is_empty() {
         body["systemInstruction"] = json!({
             "parts": [{ "text": system_parts.join("\n\n") }]
@@ -1741,6 +1751,58 @@ fn friendly_http_error(route: &ResolvedRoute, err: reqwest::Error) -> anyhow::Er
     } else {
         anyhow!("Request to {} failed: {err}", route.base_url)
     }
+}
+
+/// The major version of a Gemini model, and the minor, from its id.
+fn gemini_version(model: &str) -> Option<(u32, u32)> {
+    let rest = model.to_ascii_lowercase();
+    let rest = rest.rsplit('/').next()?.strip_prefix("gemini-")?.to_string();
+    let mut numbers = rest.split(|c: char| !c.is_ascii_digit());
+    let major = numbers.next()?.parse().ok()?;
+    let minor = numbers.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+    Some((major, minor))
+}
+
+/// How hard a Gemini model thinks. Gemini 3 and later take a level, and
+/// Gemini 2.5 a budget of tokens; both show a summary of their thinking.
+/// Gemini 3 Pro takes only low or high, so medium becomes high there.
+fn gemini_thinking(model: &str, reasoning: ReasoningEffort) -> Option<Value> {
+    let (major, minor) = gemini_version(model)?;
+    if major >= 3 {
+        let pro = model.to_ascii_lowercase().contains("-pro");
+        let level = match reasoning {
+            ReasoningEffort::Low => "low",
+            ReasoningEffort::Medium if pro && major == 3 && minor == 0 => "high",
+            ReasoningEffort::Medium => "medium",
+            ReasoningEffort::High => "high",
+            // Not every Gemini 3 model can stop thinking: leave it to the model
+            ReasoningEffort::Off => return Some(json!({ "includeThoughts": true })),
+        };
+        return Some(json!({ "thinkingLevel": level, "includeThoughts": true }));
+    }
+    if (major, minor) == (2, 5) {
+        let budget = match reasoning {
+            ReasoningEffort::Low => 2_048,
+            ReasoningEffort::Medium => 8_192,
+            ReasoningEffort::High => 24_576,
+            ReasoningEffort::Off => -1,
+        };
+        return Some(json!({ "thinkingBudget": budget, "includeThoughts": true }));
+    }
+    None
+}
+
+/// What Ollama's `think` is set to. Only gpt-oss takes levels; other models
+/// are left to think as they do, since asking one that cannot is an error.
+fn ollama_think(model: &str, reasoning: ReasoningEffort) -> Option<&'static str> {
+    if !model.to_ascii_lowercase().contains("gpt-oss") {
+        return None;
+    }
+    Some(match reasoning {
+        ReasoningEffort::Off | ReasoningEffort::Low => "low",
+        ReasoningEffort::Medium => "medium",
+        ReasoningEffort::High => "high",
+    })
 }
 
 /// OpenAI's reasoning models: the o-series, and GPT-5 onwards.
@@ -2353,6 +2415,27 @@ mod tests {
         assert_eq!(body["stream_options"]["include_usage"], true);
         assert_eq!(opencode_session_id(Some("nil-agent-s7")), "nil-agent-s7");
         assert!(opencode_session_id(None).starts_with("nil-agent-oneshot-"));
+    }
+
+    #[test]
+    fn gemini_and_local_models_get_their_own_effort() {
+        let three = gemini_thinking("gemini-3.8-flash", ReasoningEffort::Medium).unwrap();
+        assert_eq!(three["thinkingLevel"], "medium");
+        assert_eq!(three["includeThoughts"], true);
+        let pro = gemini_thinking("gemini-3-pro-preview", ReasoningEffort::Medium).unwrap();
+        assert_eq!(pro["thinkingLevel"], "high");
+        let newer_pro = gemini_thinking("gemini-3.1-pro-preview", ReasoningEffort::Medium).unwrap();
+        assert_eq!(newer_pro["thinkingLevel"], "medium");
+        let four = gemini_thinking("models/gemini-4-neon", ReasoningEffort::Low).unwrap();
+        assert_eq!(four["thinkingLevel"], "low");
+        assert!(four.get("thinkingBudget").is_none());
+        let old = gemini_thinking("gemini-2.5-flash", ReasoningEffort::High).unwrap();
+        assert_eq!(old["thinkingBudget"], 24_576);
+        assert!(gemini_thinking("gemini-2.0-flash", ReasoningEffort::High).is_none());
+        assert!(gemini_thinking("gemma-3-27b", ReasoningEffort::High).is_none());
+
+        assert_eq!(ollama_think("gpt-oss:20b", ReasoningEffort::High), Some("high"));
+        assert_eq!(ollama_think("qwen3:8b", ReasoningEffort::High), None);
     }
 
     #[test]
