@@ -558,7 +558,10 @@ async fn run_single_turn(
     };
 
     let cache_key = format!("nil-agent-s{session_id}");
-    let max_steps = settings.permissions.max_steps_per_turn.clamp(1, 50) as usize;
+    let max_steps = settings
+        .permissions
+        .max_steps_per_turn
+        .clamp(crate::protocol::STEP_LIMITS.0, crate::protocol::STEP_LIMITS.1) as usize;
     let mut final_reply_text = String::new();
     let mut final_usage = UsageStats::default();
     let mut reply_entry_id = state.next_id();

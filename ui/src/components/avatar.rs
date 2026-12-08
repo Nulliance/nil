@@ -1,6 +1,5 @@
-//! A bot's mark: a five by five pattern of light in its own colors, after the
-//! marks in Nulliance's nullbots. While the bot works, the pattern moves. Looks
-//! are defined in `avatar.css`.
+//! A bot's mark: a five by five pattern of light in its own colors. While the
+//! bot works, the pattern moves. Looks are defined in `avatar.css`.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 

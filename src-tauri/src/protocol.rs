@@ -67,6 +67,18 @@ pub struct LocalServerConfig {
     pub base_url: String,
     pub api_key: String,
     pub auto_discover: bool,
+    /// The most an Ollama model holds at once, sent with every request, since
+    /// a model's full window can need more memory than the computer has.
+    #[serde(default = "default_local_context")]
+    pub context_tokens: u32,
+}
+
+/// What a local model holds unless set otherwise: enough for real work, and
+/// within reach of most graphics cards.
+pub const LOCAL_CONTEXT_DEFAULT: u32 = 32_768;
+
+fn default_local_context() -> u32 {
+    LOCAL_CONTEXT_DEFAULT
 }
 
 impl Default for LocalServerConfig {
@@ -76,6 +88,7 @@ impl Default for LocalServerConfig {
             base_url: "http://localhost:11434".into(),
             api_key: String::new(),
             auto_discover: true,
+            context_tokens: LOCAL_CONTEXT_DEFAULT,
         }
     }
 }
@@ -152,6 +165,12 @@ pub struct PermissionDefaults {
     pub allowed_commands: Vec<String>,
     pub blocked_commands: Vec<String>,
 }
+
+/// The fewest and most steps an agent may take before it checks in, and the
+/// shortest and longest a command may run, in seconds. The settings fields
+/// accept exactly these, and the agent holds to them.
+pub const STEP_LIMITS: (u32, u32) = (1, 50);
+pub const COMMAND_SECONDS: (u32, u32) = (5, 600);
 
 impl Default for PermissionDefaults {
     fn default() -> Self {

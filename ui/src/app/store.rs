@@ -1322,6 +1322,12 @@ impl Store {
     }
 
     /// Quietly probes the local model server on startup when `auto_discover` is enabled.
+    /// Looks at the local models again, quietly, so that their windows follow
+    /// a change to the local context length.
+    pub fn refresh_local_windows(&self) {
+        self.auto_discover_local_models();
+    }
+
     fn auto_discover_local_models(&self) {
         if !backend::is_tauri() {
             return;

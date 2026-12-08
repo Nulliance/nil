@@ -383,6 +383,11 @@
   font-size: var(--size-xs);
 }
 
+/* A cron expression, set like the times beside it */
+.card__note code {
+  font-family: var(--font-mono);
+}
+
 /* Rows inside a panel reach a little into its padding */
 .list {
   display: flex;
@@ -886,6 +891,16 @@
 
 .fact + .fact {
   background: var(--fill-seam) top / 100% 2px no-repeat;
+}
+
+/* Rows keep their room between each other, not at the ends of their list,
+   which their card already gives them */
+:is(.fact, .mcp-item):first-child {
+  padding-top: 0;
+}
+
+:is(.fact, .mcp-item):last-child {
+  padding-bottom: 0;
 }
 
 .fact p {

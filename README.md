@@ -26,6 +26,11 @@ choose.
   WebAssembly inside a Tauri 2 shell). No Electron, no account, no database, no
   telemetry.
 
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshot-light.png">
+  <img src="docs/screenshot-dark.png" alt="The Nil Agent dashboard: chats and bots waiting for an answer, a bot at work, and the bots, schedules and connections on this machine">
+</picture>
+
 Installers are built for Windows, macOS (Apple Silicon) and Linux from the
 [Releases page](https://github.com/Nulliance/nil/releases).
 
@@ -201,7 +206,7 @@ Open **Settings → Providers & API keys**.
 | **OpenCode Go** | An OpenCode API key covered by your Go plan (your personal key or a service account key). The base URL is `https://opencode.ai/inference/go`. **Test connection** checks the key and loads Go's chat models into the picker; they also load at startup once a key is saved. Go replies count toward your plan's 5-hour, weekly and monthly limits, and output is capped at 64K tokens per reply so every Go model accepts it. |
 | **Claude Code** or **Codex** | Nothing. Install the official `claude` or `codex` program and sign in once by running it in a terminal; the app finds it by itself, or you can give its path. Replies then come from your Claude or ChatGPT plan. The program runs each turn with its own tools in the chat's folder, under the chat's permissions. It cannot stop to ask, so anything that would need asking is declined. Nil Agent never reads or copies its sign-in. Both are switched off until you turn them on. |
 | **Custom endpoint** | Any OpenAI-compatible base URL and key (OpenRouter, a company gateway, and so on). Switched off until you fill it in. |
-| **Local server** | Nothing, if it is on the default port. Ollama is expected at `http://localhost:11434`. Choose **OpenAI-compatible** to use LM Studio, vLLM or llama.cpp instead. |
+| **Local server** | Nothing, if it is on the default port. Ollama is expected at `http://localhost:11434`. Choose **OpenAI-compatible** to use LM Studio, vLLM or llama.cpp instead. For Ollama, **Context length** (32K tokens by default) sets how much of a conversation a model holds, never more than its own limit; more needs more memory. |
 
 Each provider has a **Test connection** button that checks the key and lists
 the models it can see, with the response time. With **Look for local models
@@ -493,13 +498,14 @@ Tools from MCP servers appear alongside these, named
 | General | Your name, instructions for everything | Empty |
 | Models | Context window | Each model's own; 256,000 tokens when unknown |
 | Models | Output limit | 32,768 tokens |
+| Models | Local context length (Ollama) | 32,768 tokens |
 | Workspace | Shell | System default (or PowerShell, Bash, Zsh) |
 | Workspace | Ignored patterns | `.git`, `node_modules`, `target`, `.env` |
 | Permissions | Mode | Ask first |
 | Permissions | Edit files, run commands, send messages without asking | Off |
 | Permissions | Search and read the web without asking | On |
 | Permissions | Keep edits inside allowed folders | On |
-| Permissions | Steps before checking in / command time limit | 25 / 120 s (5 to 600 s) |
+| Permissions | Steps before checking in / command time limit | 25 (1 to 50) / 120 s (5 to 600 s) |
 | Permissions | Always allowed | `git status`, `git diff`, `cargo test`, `cargo check` |
 | Permissions | Never run | `rm -rf`, `sudo`, `format` |
 | Memory | Global memory, remember from chats and bots, daily work log | On |
@@ -555,6 +561,7 @@ Repository layout:
 
 ```text
 ui/             Leptos frontend (components, app screens, styles, fonts, logos)
+docs/           Screenshots for this README
 src-tauri/      Tauri backend (agent, providers, tools, MCP, scheduler, state)
 .github/        CI and release workflows
 ```

@@ -253,6 +253,18 @@ pub struct LocalServerConfig {
     pub base_url: String,
     pub api_key: String,
     pub auto_discover: bool,
+    /// The most an Ollama model holds at once, sent with every request, since
+    /// a model's full window can need more memory than the computer has.
+    #[serde(default = "default_local_context")]
+    pub context_tokens: u32,
+}
+
+/// What a local model holds unless set otherwise: enough for real work, and
+/// within reach of most graphics cards.
+pub const LOCAL_CONTEXT_DEFAULT: u32 = 32_768;
+
+fn default_local_context() -> u32 {
+    LOCAL_CONTEXT_DEFAULT
 }
 
 impl Default for LocalServerConfig {
@@ -262,6 +274,7 @@ impl Default for LocalServerConfig {
             base_url: "http://localhost:11434".into(),
             api_key: String::new(),
             auto_discover: true,
+            context_tokens: LOCAL_CONTEXT_DEFAULT,
         }
     }
 }
@@ -367,6 +380,12 @@ pub struct PermissionDefaults {
     pub allowed_commands: Vec<String>,
     pub blocked_commands: Vec<String>,
 }
+
+/// The fewest and most steps an agent may take before it checks in, and the
+/// shortest and longest a command may run, in seconds. The settings fields
+/// accept exactly these, and the agent holds to them.
+pub const STEP_LIMITS: (u32, u32) = (1, 50);
+pub const COMMAND_SECONDS: (u32, u32) = (5, 600);
 
 impl Default for PermissionDefaults {
     fn default() -> Self {
@@ -1355,7 +1374,7 @@ mod tests {
     #[test]
     fn settings_roundtrip_and_redacted_export() {
         let mut settings = AppSettings::default();
-        settings.user_name = "Jacob".into();
+        settings.user_name = "Ada".into();
         settings.providers[0].api_key = "sk-ant-secret".into();
         settings.local_server.api_key = "local-secret".into();
 
@@ -1364,7 +1383,7 @@ mod tests {
         assert!(!exported.contains("local-secret"));
 
         let imported = import_settings_json(&exported, &settings).expect("valid settings JSON");
-        assert_eq!(imported.user_name, "Jacob");
+        assert_eq!(imported.user_name, "Ada");
         // Preserves existing local secrets when redacted export is re-imported
         assert_eq!(imported.providers[0].api_key, "sk-ant-secret");
         assert_eq!(imported.local_server.api_key, "local-secret");

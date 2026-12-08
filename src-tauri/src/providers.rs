@@ -293,7 +293,22 @@ where
     let mut sorted_tools: Vec<ToolDefinition> = tools.to_vec();
     sorted_tools.sort_by(|a, b| a.name.cmp(&b.name));
 
+    let ollama = route.is_local && settings.local_server.protocol == LocalProtocol::Ollama;
     let mut resp = match route.kind {
+        _ if ollama => {
+            stream_ollama(
+                http,
+                &route,
+                messages,
+                &sorted_tools,
+                temperature,
+                max_tokens,
+                ollama_num_ctx(settings, model_id),
+                cancel,
+                on_delta,
+            )
+            .await?
+        }
         ProviderKind::Anthropic => {
             stream_anthropic(
                 http,
@@ -608,6 +623,316 @@ fn route_think_tags<F>(
             break;
         }
     }
+}
+
+// ---------- Ollama's own chat API ----------
+//
+// Ollama is reached through its own `/api/chat` rather than its OpenAI-compatible
+// one, because only its own API takes `num_ctx`: through the other, every model
+// runs at Ollama's small default and quietly loses the start of a long chat.
+
+/// Ollama's own API sits at the server's root, not under `/v1`.
+fn ollama_root(base_url: &str) -> &str {
+    let base = base_url.trim().trim_end_matches('/');
+    base.strip_suffix("/v1").unwrap_or(base)
+}
+
+/// How much an Ollama model is asked to hold: its own window as discovered
+/// (already within the cap), or the cap from Settings when it is not known.
+fn ollama_num_ctx(settings: &AppSettings, model_id: &str) -> u32 {
+    let cap = settings.local_server.context_tokens.max(OLLAMA_MIN_CONTEXT);
+    settings
+        .model_windows
+        .get(model_id)
+        .copied()
+        .filter(|tokens| *tokens > 0)
+        .unwrap_or(cap)
+        .clamp(OLLAMA_MIN_CONTEXT, cap)
+}
+
+/// Below this a model cannot hold even the system prompt and its tools.
+const OLLAMA_MIN_CONTEXT: u32 = 2_048;
+
+fn build_ollama_payload(
+    route: &ResolvedRoute,
+    messages: &[ChatMessage],
+    tools: &[ToolDefinition],
+    temperature: f32,
+    max_tokens: u32,
+    num_ctx: u32,
+) -> Value {
+    let api_messages: Vec<Value> = messages
+        .iter()
+        .map(|m| match m {
+            ChatMessage::System(s) => json!({ "role": "system", "content": s }),
+            ChatMessage::User(s) => json!({ "role": "user", "content": s }),
+            ChatMessage::Assistant {
+                text,
+                reasoning,
+                tool_calls,
+            } => {
+                let mut obj = json!({ "role": "assistant", "content": text });
+                if let Some(thought) = reasoning.as_deref().filter(|r| !r.is_empty()) {
+                    obj["thinking"] = json!(thought);
+                }
+                if !tool_calls.is_empty() {
+                    // Ollama takes the arguments as an object, not as text
+                    let calls: Vec<Value> = tool_calls
+                        .iter()
+                        .map(|tc| {
+                            let arguments = serde_json::from_str::<Value>(&tc.arguments)
+                                .ok()
+                                .filter(Value::is_object)
+                                .unwrap_or_else(|| json!({}));
+                            json!({ "function": { "name": tc.name, "arguments": arguments } })
+                        })
+                        .collect();
+                    obj["tool_calls"] = Value::Array(calls);
+                }
+                obj
+            }
+            ChatMessage::Tool { name, content, .. } => json!({
+                "role": "tool",
+                "tool_name": name,
+                "content": content,
+            }),
+        })
+        .collect();
+
+    let mut body = json!({
+        "model": route.model,
+        "messages": api_messages,
+        "stream": true,
+        "options": {
+            "num_ctx": num_ctx,
+            "num_predict": max_tokens,
+            "temperature": temperature,
+        },
+    });
+    if !tools.is_empty() {
+        let defs: Vec<Value> = tools
+            .iter()
+            .map(|t| {
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": t.name,
+                        "description": t.description,
+                        "parameters": t.parameters,
+                    }
+                })
+            })
+            .collect();
+        body["tools"] = Value::Array(defs);
+    }
+    body
+}
+
+/// A reply from Ollama as it arrives, one JSON object per line.
+#[derive(Default)]
+struct OllamaReply {
+    text: String,
+    thinking: String,
+    tool_calls: Vec<ToolCall>,
+    usage: UsageStats,
+    in_think_tag: bool,
+}
+
+impl OllamaReply {
+    /// Takes in one line of the stream. Returns whether the reply is over.
+    fn feed<F>(&mut self, line: &str, on_delta: &mut F) -> Result<bool>
+    where
+        F: FnMut(StreamDelta),
+    {
+        let line = line.trim();
+        if line.is_empty() {
+            return Ok(false);
+        }
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            return Ok(false);
+        };
+        if let Some(err) = v.get("error").and_then(Value::as_str) {
+            return Err(anyhow!("Ollama: {err}"));
+        }
+        if let Some(message) = v.get("message") {
+            if let Some(thought) = message.get("thinking").and_then(Value::as_str) {
+                if !thought.is_empty() {
+                    self.thinking.push_str(thought);
+                    on_delta(StreamDelta::Thinking(thought.to_string()));
+                }
+            }
+            if let Some(content) = message.get("content").and_then(Value::as_str) {
+                if !content.is_empty() {
+                    route_think_tags(
+                        content,
+                        &mut self.in_think_tag,
+                        &mut self.thinking,
+                        &mut self.text,
+                        on_delta,
+                    );
+                }
+            }
+            for call in message
+                .get("tool_calls")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let Some(function) = call.get("function") else {
+                    continue;
+                };
+                let name = function
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if name.is_empty() {
+                    continue;
+                }
+                let arguments = match function.get("arguments") {
+                    Some(Value::String(text)) => text.clone(),
+                    Some(value) => value.to_string(),
+                    None => "{}".to_string(),
+                };
+                let id = call
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.is_empty())
+                    .map_or_else(
+                        || format!("call_{}", self.tool_calls.len() + 1),
+                        str::to_string,
+                    );
+                self.tool_calls.push(ToolCall {
+                    id,
+                    name: name.to_string(),
+                    arguments,
+                });
+            }
+        }
+        if v.get("done").and_then(Value::as_bool) == Some(true) {
+            if let Some(input) = v.get("prompt_eval_count").and_then(Value::as_u64) {
+                self.usage.input_tokens = input as u32;
+            }
+            if let Some(output) = v.get("eval_count").and_then(Value::as_u64) {
+                self.usage.output_tokens = output as u32;
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn finish(self) -> ModelResponse {
+        ModelResponse {
+            text: self.text,
+            thinking: self.thinking,
+            tool_calls: self.tool_calls,
+            usage: self.usage,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn stream_ollama<F>(
+    http: &reqwest::Client,
+    route: &ResolvedRoute,
+    messages: &[ChatMessage],
+    tools: &[ToolDefinition],
+    temperature: f32,
+    max_tokens: u32,
+    num_ctx: u32,
+    cancel: &mut watch::Receiver<bool>,
+    mut on_delta: F,
+) -> Result<ModelResponse>
+where
+    F: FnMut(StreamDelta) + Send,
+{
+    let url = format!("{}/api/chat", ollama_root(&route.base_url));
+    let body = build_ollama_payload(route, messages, tools, temperature, max_tokens, num_ctx);
+
+    let mut req = http.post(&url).json(&body);
+    if !route.api_key.is_empty() {
+        req = req.bearer_auth(&route.api_key);
+    }
+    let response = tokio::select! {
+        res = req.send() => res.map_err(|e| friendly_http_error(route, e))?,
+        _ = cancel.changed() => return Err(anyhow!("Cancelled")),
+    };
+    if !response.status().is_success() {
+        let status = response.status();
+        let err_body = response.text().await.unwrap_or_default();
+        return Err(anyhow!(
+            "Model API returned {status}: {}",
+            extract_api_error(&err_body)
+        ));
+    }
+
+    let mut reply = OllamaReply::default();
+    let mut buf = String::new();
+    let mut stream = response.bytes_stream();
+    'read: loop {
+        let next_chunk = tokio::select! {
+            chunk = stream.next() => chunk,
+            _ = cancel.changed() => return Err(anyhow!("Cancelled")),
+        };
+        let Some(item) = next_chunk else {
+            break;
+        };
+        let bytes = item.map_err(|e| anyhow!("Stream read error: {e}"))?;
+        buf.push_str(&String::from_utf8_lossy(&bytes));
+        while let Some(pos) = buf.find('\n') {
+            let line = buf[..pos].to_string();
+            buf.drain(..=pos);
+            if reply.feed(&line, &mut on_delta)? {
+                break 'read;
+            }
+        }
+    }
+    // A last line the server did not end with a newline
+    reply.feed(&buf, &mut on_delta)?;
+    Ok(reply.finish())
+}
+
+/// Each Ollama model's window: its own context length from `/api/show`, within
+/// the cap from Settings, or the cap itself when the model does not say. This
+/// is the very number each request asks for, so the context meter is true.
+async fn ollama_windows(
+    http: &reqwest::Client,
+    config: &LocalServerConfig,
+    models: &[String],
+) -> std::collections::BTreeMap<String, u32> {
+    let root = ollama_root(&config.base_url).to_string();
+    let cap = config.context_tokens.max(OLLAMA_MIN_CONTEXT);
+    let looks = models.iter().map(|model| {
+        let mut req = http
+            .post(format!("{root}/api/show"))
+            .timeout(Duration::from_secs(6))
+            .json(&json!({ "model": model }));
+        if !config.api_key.trim().is_empty() {
+            req = req.bearer_auth(config.api_key.trim());
+        }
+        async move {
+            let own = match req.send().await {
+                Ok(resp) if resp.status().is_success() => resp
+                    .text()
+                    .await
+                    .ok()
+                    .and_then(|text| parse_ollama_window(&text)),
+                _ => None,
+            };
+            let window = own.map_or(cap, |own| own.min(cap)).max(OLLAMA_MIN_CONTEXT);
+            (model.clone(), window)
+        }
+    });
+    futures::future::join_all(looks).await.into_iter().collect()
+}
+
+/// The `<architecture>.context_length` in an `/api/show` answer's `model_info`.
+fn parse_ollama_window(raw: &str) -> Option<u32> {
+    let v = serde_json::from_str::<Value>(raw).ok()?;
+    let info = v.get("model_info")?.as_object()?;
+    info.iter()
+        .filter(|(key, _)| key.ends_with(".context_length"))
+        .find_map(|(_, value)| value.as_u64())
+        .map(|tokens| tokens.min(u64::from(u32::MAX)) as u32)
 }
 
 // ---------- Anthropic Messages API ----------
@@ -1163,7 +1488,13 @@ pub async fn discover_local_models(
                 let latency_ms = Some(started.elapsed().as_millis() as u64);
                 let text = resp.text().await.unwrap_or_default();
                 let models = parse_models_list(&text);
-                let windows = parse_model_windows(&text, "");
+                let windows = if config.protocol == LocalProtocol::Ollama
+                    && url.ends_with("/api/tags")
+                {
+                    ollama_windows(http, config, &models).await
+                } else {
+                    parse_model_windows(&text, "")
+                };
                 let msg = if models.is_empty() {
                     "Connected · no models loaded".into()
                 } else {
@@ -1617,6 +1948,102 @@ fn build_anthropic_payload(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ollama_route() -> ResolvedRoute {
+        local_route(&LocalServerConfig::default(), "qwen4:35b")
+    }
+
+    #[test]
+    fn ollama_is_asked_for_its_window_on_its_own_api() {
+        let route = ollama_route();
+        assert_eq!(ollama_root(&route.base_url), "http://localhost:11434");
+        let messages = vec![
+            ChatMessage::System("Be brief.".into()),
+            ChatMessage::User("Read it".into()),
+            ChatMessage::Assistant {
+                text: String::new(),
+                reasoning: None,
+                tool_calls: vec![ToolCall {
+                    id: "call_1".into(),
+                    name: "read_file".into(),
+                    arguments: r#"{"path":"a.txt"}"#.into(),
+                }],
+            },
+            ChatMessage::Tool {
+                tool_call_id: "call_1".into(),
+                name: "read_file".into(),
+                content: "hello".into(),
+            },
+        ];
+        let tools = vec![ToolDefinition {
+            name: "read_file".into(),
+            description: "Reads a file".into(),
+            parameters: json!({ "type": "object" }),
+        }];
+        let body = build_ollama_payload(&route, &messages, &tools, 0.6, 4096, 32_768);
+        assert_eq!(body["options"]["num_ctx"], 32_768);
+        assert_eq!(body["options"]["num_predict"], 4096);
+        assert_eq!(body["stream"], true);
+        // Arguments go as an object, and a tool's answer names its tool
+        assert_eq!(
+            body["messages"][2]["tool_calls"][0]["function"]["arguments"]["path"],
+            "a.txt"
+        );
+        assert_eq!(body["messages"][3]["tool_name"], "read_file");
+        assert_eq!(body["tools"][0]["function"]["name"], "read_file");
+    }
+
+    #[test]
+    fn ollama_windows_stay_within_the_cap() {
+        let mut settings = AppSettings::default();
+        settings.local_server.context_tokens = 32_768;
+        // Not discovered yet: the cap
+        assert_eq!(ollama_num_ctx(&settings, "qwen4:35b"), 32_768);
+        // A smaller window of its own: that
+        settings.model_windows.insert("small:1b".into(), 8_192);
+        assert_eq!(ollama_num_ctx(&settings, "small:1b"), 8_192);
+        // Never past the cap, even if a larger one was stored before it was lowered
+        settings.model_windows.insert("big:70b".into(), 131_072);
+        assert_eq!(ollama_num_ctx(&settings, "big:70b"), 32_768);
+
+        let show = r#"{"model_info":{"general.architecture":"qwen3","qwen3.context_length":262144}}"#;
+        assert_eq!(parse_ollama_window(show), Some(262_144));
+        assert_eq!(parse_ollama_window(r#"{"model_info":{}}"#), None);
+    }
+
+    #[test]
+    fn ollama_replies_stream_text_thinking_and_tools() {
+        let mut reply = OllamaReply::default();
+        let mut seen = Vec::new();
+        let mut on_delta = |d: StreamDelta| seen.push(d);
+        let lines = [
+            r#"{"message":{"role":"assistant","content":"","thinking":"Hmm"},"done":false}"#,
+            r#"{"message":{"role":"assistant","content":"Hi "},"done":false}"#,
+            r#"{"message":{"role":"assistant","content":"<think>aside</think>there"},"done":false}"#,
+            r#"{"message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"read_file","arguments":{"path":"a.txt"}}}]},"done":false}"#,
+            r#"{"message":{"role":"assistant","content":""},"done":true,"prompt_eval_count":120,"eval_count":8}"#,
+        ];
+        let mut over = false;
+        for line in lines {
+            over = reply.feed(line, &mut on_delta).unwrap();
+        }
+        assert!(over);
+        let resp = reply.finish();
+        assert_eq!(resp.text, "Hi there");
+        assert_eq!(resp.thinking, "Hmmaside");
+        assert_eq!(resp.tool_calls.len(), 1);
+        assert_eq!(resp.tool_calls[0].name, "read_file");
+        assert_eq!(resp.tool_calls[0].arguments, r#"{"path":"a.txt"}"#);
+        assert_eq!(resp.usage.input_tokens, 120);
+        assert_eq!(resp.usage.output_tokens, 8);
+        assert!(!seen.is_empty());
+
+        let mut failed = OllamaReply::default();
+        let err = failed
+            .feed(r#"{"error":"model not found"}"#, &mut |_| {})
+            .unwrap_err();
+        assert!(err.to_string().contains("model not found"));
+    }
 
     #[test]
     fn model_windows_come_from_each_providers_own_field() {

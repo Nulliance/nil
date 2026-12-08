@@ -1102,7 +1102,10 @@ async fn tool_run_command(
     }
 
     let timeout =
-        Duration::from_secs(settings.permissions.command_timeout_secs.clamp(5, 600) as u64);
+        Duration::from_secs(settings.permissions.command_timeout_secs.clamp(
+            crate::protocol::COMMAND_SECONDS.0,
+            crate::protocol::COMMAND_SECONDS.1,
+        ) as u64);
     let output = tokio::select! {
         res = tokio::time::timeout(timeout, child.output()) => {
             res.map_err(|_| anyhow!("Command timed out after {}s", timeout.as_secs()))?

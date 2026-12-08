@@ -226,13 +226,13 @@ fn ScheduleCard(store: Store, frame: Frame, routine: Routine) -> impl IntoView {
                     } else {
                         about.clone()
                     };
-                    let meta = match &last_run {
-                        Some(ran) => format!("Cron {cron} · last run {ran}"),
-                        None => format!("Cron {cron}"),
-                    };
+                    let ran = last_run
+                        .as_ref()
+                        .map(|ran| format!(" · last run {ran}"))
+                        .unwrap_or_default();
                     view! {
                         <p>{body}</p>
-                        <p class="card__note">{meta}</p>
+                        <p class="card__note">"Cron "<code>{cron.clone()}</code>{ran}</p>
                     }
                     .into_any()
                 }
@@ -355,7 +355,6 @@ pub fn Skills(store: Store, frame: Frame) -> impl IntoView {
             <PageHead title=Signal::stored("Agent capabilities".to_string()) subtitle=count>
                 <Button
                     label="Configure tools & MCP"
-                    size=Size::Small
                     icon=Glyph::Plug
                     on_press=manage_mcp
                 />
@@ -405,7 +404,7 @@ pub fn Skills(store: Store, frame: Frame) -> impl IntoView {
                 <Show
                     when=move || !mcp_servers.with(Vec::is_empty)
                     fallback=move || view! {
-                        <p class="group__more">"No external MCP tool servers added yet. Add one under Settings → Tools & MCP."</p>
+                        <p class="group__more">"No external MCP tool servers added yet. Add one under Settings → Tools & MCP servers."</p>
                     }
                 >
                     <div class="cards">
@@ -552,7 +551,6 @@ pub fn Memory(store: Store) -> impl IntoView {
                         if copied.get() { "Copied JSON" } else { "Export JSON" }.to_string()
                     })
                     tone=Tone::Quiet
-                    size=Size::Small
                     icon=Glyph::Download
                     disabled=Signal::derive(move || shown.with(Vec::is_empty))
                     on_press=copy_json
@@ -563,10 +561,9 @@ pub fn Memory(store: Store) -> impl IntoView {
                             <Button
                                 label="Cancel"
                                 tone=Tone::Quiet
-                                size=Size::Small
-                                on_press=Callback::new(move |()| sure_clear.set(false))
+                                            on_press=Callback::new(move |()| sure_clear.set(false))
                             />
-                            <Button label="Forget shown for good" size=Size::Small on_press=clear_scope />
+                            <Button label="Forget shown for good" on_press=clear_scope />
                         }
                         .into_any()
                     } else {
@@ -574,8 +571,7 @@ pub fn Memory(store: Store) -> impl IntoView {
                             <Button
                                 label="Forget shown…"
                                 tone=Tone::Quiet
-                                size=Size::Small
-                                disabled=Signal::derive(move || shown.with(Vec::is_empty))
+                                            disabled=Signal::derive(move || shown.with(Vec::is_empty))
                                 on_press=Callback::new(move |()| sure_clear.set(true))
                             />
                         }

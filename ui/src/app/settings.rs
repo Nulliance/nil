@@ -16,7 +16,8 @@ use crate::{
     backend::{
         self, commands, AppSettings, CustomModelConfig, MakerBrand, McpServerConfig, McpTransport,
         MessagingProvider, ProviderConfig, ProviderKind, WebSearchProvider, BUSY_SEND_MODES,
-        LOCAL_PROTOCOLS, LOG_LEVELS, MAKER_BRANDS, MCP_TRANSPORTS, MESSAGING_PROVIDERS,
+        LocalProtocol, COMMAND_SECONDS, LOCAL_PROTOCOLS, LOG_LEVELS, MAKER_BRANDS, MCP_TRANSPORTS,
+        MESSAGING_PROVIDERS, STEP_LIMITS,
         REASONING_EFFORTS, RESPONSE_STYLES, SHELL_KINDS, WEB_SEARCH_PROVIDERS,
     },
     components::{
@@ -153,7 +154,7 @@ fn bind_u32_text(
 pub fn Settings(store: Store, frame: Frame, appearance: Appearance) -> impl IntoView {
     let tab = frame.settings_tab;
     let subtitle = Signal::derive(move || match tab.get() {
-        SettingsTab::General => "Looks, composer behavior, profile and notifications",
+        SettingsTab::General => "Looks, you and your instructions, the composer and notifications",
         SettingsTab::Providers => "Model servers, apps you are signed in to, and API keys",
         SettingsTab::Models => "Default models, reasoning depth and custom entries",
         SettingsTab::Workspace => "Default project folder, allowed paths and shell",
@@ -615,6 +616,33 @@ fn LocalServerRow(store: Store, open: RwSignal<Option<String>>) -> impl IntoView
         |s| s.local_server.auto_discover,
         |s, v| s.local_server.auto_discover = v,
     );
+    let (context_tokens, context_err) = bind_u32_text(
+        store.settings,
+        |s| s.local_server.context_tokens,
+        |s, v| s.local_server.context_tokens = v,
+        2_048,
+        1_048_576,
+    );
+    // Each model's window is worked out from this, so once typing pauses the
+    // models are looked at again and the context meter follows
+    let typed = StoredValue::new(0u32);
+    Effect::new(move |before: Option<u32>| {
+        let cap = store.settings.with(|s| s.local_server.context_tokens);
+        if before.is_some_and(|before| before != cap) {
+            let at = typed.get_value() + 1;
+            typed.set_value(at);
+            set_timeout(
+                move || {
+                    if typed.get_value() == at {
+                        store.refresh_local_windows();
+                    }
+                },
+                std::time::Duration::from_millis(600),
+            );
+        }
+        cap
+    });
+    let is_ollama = move || protocol.get() == LocalProtocol::Ollama;
 
     let local_url_error = Signal::derive(move || {
         local_url.with(|u| {
@@ -679,6 +707,15 @@ fn LocalServerRow(store: Store, open: RwSignal<Option<String>>) -> impl IntoView
                     mono=true
                     clearable=true
                 />
+                <Show when=is_ollama>
+                    <TextField
+                        label="Context length, in tokens"
+                        value=context_tokens
+                        error=context_err
+                        mono=true
+                        hint="How much of a conversation a model holds at once, never more than its own limit. More needs more memory on this computer."
+                    />
+                </Show>
                 <Setting label="Look for local models when the app starts" on=auto_discover />
                 <Show when=move || !store.discovered_local_models.with(Vec::is_empty)>
                     <div class="files">
@@ -1378,15 +1415,15 @@ fn PermissionsSection(store: Store) -> impl IntoView {
         store.settings,
         |s| s.permissions.max_steps_per_turn,
         |s, v| s.permissions.max_steps_per_turn = v,
-        1,
-        200,
+        STEP_LIMITS.0,
+        STEP_LIMITS.1,
     );
     let (timeout_secs, timeout_err) = bind_u32_text(
         store.settings,
         |s| s.permissions.command_timeout_secs,
         |s, v| s.permissions.command_timeout_secs = v,
-        5,
-        3600,
+        COMMAND_SECONDS.0,
+        COMMAND_SECONDS.1,
     );
 
     view! {
