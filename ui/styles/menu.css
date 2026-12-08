@@ -63,6 +63,19 @@
   }
 }
 
+/* Taken away, a still copy stays a moment and sinks back into the page */
+.menu.is-leaving {
+  pointer-events: none;
+  animation: menu-out var(--leave) var(--ease-leave) forwards;
+}
+
+@keyframes menu-out {
+  to {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+
 .menu--flush {
   padding: 0;
   overflow: hidden;

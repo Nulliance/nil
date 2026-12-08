@@ -2680,6 +2680,7 @@ dependencies = [
  "console_error_panic_hook",
  "emojis",
  "leptos",
+ "send_wrapper",
  "serde",
  "serde_json",
  "wasm-bindgen-futures",

@@ -1,9 +1,9 @@
 //! The finder: Ctrl+K from anywhere, to jump to a chat, a bot or a place.
 
-use leptos::{ev, prelude::*};
+use leptos::{ev, html, prelude::*};
 
 use super::{settings::SettingsTab, store::Store, Frame, View};
-use crate::components::{Glyph, Mark, Row, TextField};
+use crate::components::{leave_behind, Glyph, Mark, Row, TextField};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Hit {
@@ -174,8 +174,11 @@ pub fn Palette(store: Store, frame: Frame) -> impl IntoView {
             .collect_view()
     };
 
+    let root = NodeRef::<html::Div>::new();
+    leave_behind(root);
+
     view! {
-        <div class="palette" on:keydown=on_keydown>
+        <div class="palette" node_ref=root on:keydown=on_keydown>
             <div class="palette__scrim" aria-hidden="true" on:click=move |_| close()></div>
             <div class="palette__box rimmed" role="dialog" aria-modal="true" aria-label="Find">
                 <TextField

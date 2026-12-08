@@ -112,6 +112,48 @@ textarea {
   outline-offset: 2px;
 }
 
+/* Something that opens in place (a thought, a step, a provider) grows to its
+   height and fades in, and closing folds it back the same way */
+.disclose {
+  display: flow-root;
+  height: auto;
+  overflow: clip;
+  interpolate-size: allow-keywords;
+  transition:
+    height var(--glide) var(--ease),
+    opacity var(--glide) var(--ease);
+  /* Clipped while it moves; once open, focus rings and shadows show again */
+  animation: unclip var(--glide) step-end forwards;
+}
+
+@starting-style {
+  .disclose {
+    height: 0;
+    opacity: 0;
+  }
+}
+
+.disclose.is-leaving {
+  height: 0;
+  opacity: 0;
+  pointer-events: none;
+  transition-duration: var(--leave);
+  transition-timing-function: var(--ease-leave);
+  animation: none;
+}
+
+@keyframes unclip {
+  to {
+    overflow: visible;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .disclose {
+    overflow: visible;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

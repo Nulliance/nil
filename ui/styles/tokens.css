@@ -253,6 +253,8 @@
 
   /* ---------- Motion ---------- */
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  /* Going: even all the way, so a fold or fade never snaps shut */
+  --ease-leave: cubic-bezier(0.4, 0, 0.2, 1);
   --snap: 40ms; /* a control going down */
   --quick: 140ms; /* controls answering the pointer */
   --calm: 380ms; /* light moving across surfaces */

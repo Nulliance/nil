@@ -4,7 +4,7 @@
 use leptos::wasm_bindgen::{JsCast, JsValue};
 use leptos::{ev, html, portal::Portal, prelude::*};
 
-use super::{Glyph, Icon};
+use super::{leave_behind, Glyph, Icon};
 
 /// How close to the edge of the window a menu may come.
 const MARGIN: f64 = 8.0;
@@ -31,6 +31,7 @@ pub fn Menu(
     children: ChildrenFn,
 ) -> impl IntoView {
     let menu = NodeRef::<html::Div>::new();
+    leave_behind(menu);
     let place = RwSignal::new((f64::from(at.0), f64::from(at.1)));
     // Unseen until it has found its place, so it arrives there rather than
     // jumping to it

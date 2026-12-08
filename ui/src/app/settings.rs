@@ -20,7 +20,7 @@ use crate::{
         REASONING_EFFORTS, RESPONSE_STYLES, SHELL_KINDS, WEB_SEARCH_PROVIDERS,
     },
     components::{
-        choices, icon_choices, Brand, BrandMark, Button, Chip, Glyph, Icon, Panel, Size, State,
+        choices, icon_choices, transition, Brand, Disclose, BrandMark, Button, Chip, Glyph, Icon, Panel, Size, State,
         Status, Switch, TextField, Tone,
     },
     theme::{Appearance, SKIN_CHOICES, THEME_CHOICES},
@@ -164,6 +164,21 @@ pub fn Settings(store: Store, frame: Frame, appearance: Appearance) -> impl Into
     }
     .to_string());
 
+    // A tab picked here changes the page the way other pages change
+    let picked = RwSignal::new(tab.get_untracked());
+    Effect::new(move |_| {
+        let want = picked.get();
+        if tab.get_untracked() != want {
+            transition(move || tab.set(want));
+        }
+    });
+    Effect::new(move |_| {
+        let now = tab.get();
+        if picked.get_untracked() != now {
+            picked.set(now);
+        }
+    });
+
     view! {
         <div class="page">
             <PageHead
@@ -171,7 +186,7 @@ pub fn Settings(store: Store, frame: Frame, appearance: Appearance) -> impl Into
                 subtitle=subtitle
             />
             <div class="choice-row" role="tablist" aria-label="Settings sections">
-                {icon_choices(&TABS, tab)}
+                {icon_choices(&TABS, picked)}
             </div>
             {move || match tab.get() {
                 SettingsTab::General => {
@@ -569,11 +584,11 @@ fn ProviderLine(
                 </button>
                 {on.map(|on| view! { <Switch label=switch_label on=on /> })}
             </div>
-            <Show when=move || is_open.get()>
+            <Disclose when=is_open>
                 <div class="provider__body" id=body_id.clone()>
                     {children()}
                 </div>
-            </Show>
+            </Disclose>
         </div>
     }
 }
@@ -2006,7 +2021,7 @@ fn McpServerRow(store: Store, server_id: String) -> impl IntoView {
                 </div>
                 <Switch label=switch_label on=enabled />
             </div>
-            <Show when=move || editing.get()>
+            <Disclose when=editing>
                 <div class="form settings-subform">
                     <TextField label="Name" value=edit_name autofocus=true />
                     <div class="field">
@@ -2050,7 +2065,7 @@ fn McpServerRow(store: Store, server_id: String) -> impl IntoView {
                         />
                     </div>
                 </div>
-            </Show>
+            </Disclose>
             <div class="mcp-item__foot">
                 <Status state=state label=status_text />
                 <div class="fact__actions">

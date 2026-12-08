@@ -9,11 +9,13 @@ console_error_panic_hook = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 wasm-bindgen-futures = "0.4"
+send_wrapper = "0.6"
 web-sys = { version = "0.3", features = [
     "Clipboard",
     "ClipboardEvent",
     "CssStyleDeclaration",
     "DataTransfer",
+    "DomTokenList",
     "DomRect",
     "DragEvent",
     "Element",

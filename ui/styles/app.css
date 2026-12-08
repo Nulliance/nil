@@ -4,6 +4,45 @@
  * from the parts.
  */
 
+/* ---------- Window: the app's own title bar over whatever is shown ---------- */
+
+.window {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  height: 100%;
+}
+
+.window__body {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* The top edge to hold and drag; its buttons sit to the right */
+.titlebar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: calc(var(--control-sm) + var(--space-2));
+  padding: 0 var(--space-2);
+  user-select: none;
+}
+
+/* A Mac keeps its own traffic lights at the left */
+.titlebar--mac {
+  padding-left: 76px;
+}
+
+.titlebar__controls {
+  display: flex;
+  gap: var(--space-1);
+}
+
+.titlebar__close .button--quiet:hover:not(:disabled) {
+  --rim: var(--rim-fault);
+
+  color: rgb(var(--fault));
+}
+
 .app {
   --rail-actual: clamp(180px, var(--rail-width, 240px), calc(100vw - 420px));
 
@@ -13,7 +52,7 @@
   grid-template-columns: var(--rail-actual) minmax(0, 1fr);
   gap: var(--space-2);
   height: 100%;
-  padding: var(--space-2);
+  padding: 0 var(--space-2) var(--space-2);
 }
 
 /* ---------- Sidebar resize handles ---------- */
@@ -211,6 +250,45 @@
 
 /* Every page shares one width, and keeps room for a scrollbar whether or not it
    needs one, so that edges stay put from tab to tab */
+/* Holds whichever page is shown. Named, so a page change fades only the page
+   and leaves the plate around it standing */
+.main__view {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  view-transition-name: page;
+}
+
+/* The rest of the window settles quickly; the page takes a breath longer */
+::view-transition-group(root),
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: var(--quick);
+  animation-timing-function: var(--ease);
+}
+
+::view-transition-old(page) {
+  animation: vanish var(--leave) var(--ease-leave) both;
+}
+
+::view-transition-new(page) {
+  animation: page-in var(--glide) var(--ease) both;
+}
+
+::view-transition-group(page) {
+  animation-duration: var(--glide);
+  animation-timing-function: var(--ease);
+}
+
+@keyframes page-in {
+  from {
+    opacity: 0;
+    transform: translateY(var(--space-1));
+  }
+}
+
 .page {
   display: flex;
   flex: 1;
@@ -863,6 +941,7 @@
   position: absolute;
   inset: 0;
   background: rgb(var(--black) / 0.45);
+  animation: appear var(--glide) var(--ease);
 }
 
 .palette__box {
@@ -879,6 +958,21 @@
   corner-shape: var(--corner);
   background: var(--fill-panel);
   box-shadow: var(--edge-panel), var(--lift-3);
+  transform-origin: top center;
+  animation: menu-in var(--glide) var(--ease);
+}
+
+/* Closed, it fades with its scrim instead of vanishing */
+.palette.is-leaving {
+  pointer-events: none;
+}
+
+.palette.is-leaving .palette__scrim {
+  animation: vanish var(--leave) var(--ease-leave) forwards;
+}
+
+.palette.is-leaving .palette__box {
+  animation: menu-out var(--leave) var(--ease-leave) forwards;
 }
 
 .palette__list {
@@ -1293,7 +1387,7 @@
   .app {
     grid-template-columns: 48px minmax(0, 1fr);
     gap: var(--space-1);
-    padding: var(--space-1);
+    padding: 0 var(--space-1) var(--space-1);
   }
 
   .rail {
@@ -1591,14 +1685,6 @@
   gap: var(--space-3);
   padding: var(--space-1) var(--space-2) var(--space-3)
     calc(var(--space-2) + var(--mark-lg) + var(--space-3));
-  animation: provider-open var(--glide) var(--ease);
-}
-
-@keyframes provider-open {
-  from {
-    opacity: 0;
-    transform: translateY(-4px);
-  }
 }
 
 .provider__note {

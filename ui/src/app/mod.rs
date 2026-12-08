@@ -17,17 +17,19 @@ mod palette;
 mod rail;
 mod settings;
 mod store;
+mod title_bar;
 mod welcome;
 
 use leptos::{ev, prelude::*};
 
 use crate::{
     bench::Bench,
-    components::{Button, Glyph, Size, Tone},
+    components::{transition, Button, Glyph, Size, Tone},
     theme::{use_appearance, Appearance},
 };
 use layout::{Edge, Layout, ResizeHandle};
 use rail::Rail;
+use title_bar::TitleBar;
 use settings::SettingsTab;
 use store::Store;
 
@@ -62,29 +64,47 @@ pub struct Frame {
 }
 
 impl Frame {
+    /// Shows another page, the old one fading out as it comes in.
     pub fn go(&self, view: View) {
+        let frame = *self;
+        transition(move || frame.show(view));
+    }
+
+    pub(crate) fn show(&self, view: View) {
         self.finding.set(false);
         self.view.set(view);
     }
 
     pub fn open_settings(&self, tab: SettingsTab) {
-        self.settings_tab.set(tab);
-        self.go(View::Settings);
+        let frame = *self;
+        transition(move || {
+            frame.settings_tab.set(tab);
+            frame.show(View::Settings);
+        });
     }
 
     pub fn open_chat(&self, store: Store, id: u32) {
-        store.current_chat.set(id);
-        self.go(View::Chat);
+        let frame = *self;
+        transition(move || {
+            store.current_chat.set(id);
+            frame.show(View::Chat);
+        });
     }
 
     pub fn open_bot(&self, store: Store, id: u32) {
-        store.current_bot.set(id);
-        self.go(View::Bot);
+        let frame = *self;
+        transition(move || {
+            store.current_bot.set(id);
+            frame.show(View::Bot);
+        });
     }
 
     pub fn open_group(&self, store: Store, id: u32) {
-        store.current_group.set(id);
-        self.go(View::Group);
+        let frame = *self;
+        transition(move || {
+            store.current_group.set(id);
+            frame.show(View::Group);
+        });
     }
 
     /// Opens a conversation, whichever kind it is.
@@ -129,6 +149,9 @@ pub fn App() -> impl IntoView {
     });
 
     view! {
+        <div class="window">
+        <TitleBar />
+        <div class="window__body">
         {move || {
             if on_bench.get() {
                 let back = Callback::new(move |()| frame.go(View::Settings));
@@ -140,6 +163,8 @@ pub fn App() -> impl IntoView {
                 view! { <Shell store=store frame=frame appearance=appearance /> }.into_any()
             }
         }}
+        </div>
+        </div>
     }
 }
 
@@ -155,6 +180,8 @@ fn Shell(store: Store, frame: Frame, appearance: Appearance) -> impl IntoView {
             <Rail store=store frame=frame />
             <ResizeHandle edge=Edge::Rail />
             <main class="main rimmed">
+                // Named for page changes, so the plate stays while its page fades
+                <div class="main__view">
                 {move || match frame.view.get() {
                     View::Dashboard | View::Components => {
                         view! { <dashboard::Dashboard store=store frame=frame /> }.into_any()
@@ -181,6 +208,7 @@ fn Shell(store: Store, frame: Frame, appearance: Appearance) -> impl IntoView {
                         view! { <settings::Settings store=store frame=frame appearance=appearance /> }.into_any()
                     }
                 }}
+                </div>
             </main>
             <Show when=move || frame.finding.get()>
                 <palette::Palette store=store frame=frame />

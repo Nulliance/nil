@@ -2,7 +2,7 @@
 
 use leptos::prelude::*;
 
-use super::{light::follow_pointer, Button, Chip, Glyph, Icon, Lamp, Markdown, Size, State, Tone};
+use super::{light::follow_pointer, Button, Disclose, Chip, Glyph, Icon, Lamp, Markdown, Size, State, Tone};
 
 /// What the person said.
 #[component]
@@ -231,11 +231,11 @@ pub fn Thinking(block: ThinkingStream) -> impl IntoView {
                     <Icon glyph=Glyph::Chevron />
                 </span>
             </button>
-            <Show when=move || open.get() && has_text.get()>
+            <Disclose when=Signal::derive(move || open.get() && has_text.get())>
                 <div class="thinking__body">
                     <p>{move || block.content()}</p>
                 </div>
-            </Show>
+            </Disclose>
         </div>
     }
 }
@@ -282,11 +282,11 @@ fn ThoughtLine(block: ThinkingStream) -> impl IntoView {
                     {move || has_text.get().then(|| view! { <Icon glyph=Glyph::Chevron /> })}
                 </span>
             </button>
-            <Show when=move || open.get() && has_text.get()>
+            <Disclose when=Signal::derive(move || open.get() && has_text.get())>
                 <div class="thinking__body">
                     <p>{move || block.content()}</p>
                 </div>
-            </Show>
+            </Disclose>
         </li>
     }
 }
@@ -630,7 +630,7 @@ fn StepLine(step: Step) -> impl IntoView {
                 </span>
             </button>
             {expandable.then(|| view! {
-                <Show when=move || open.get()>
+                <Disclose when=open>
                     <div class="step__body">
                         {has_input.then(|| view! {
                             <div class="step__section">
@@ -645,7 +645,7 @@ fn StepLine(step: Step) -> impl IntoView {
                             </div>
                         })}
                     </div>
-                </Show>
+                </Disclose>
             })}
         </li>
     }
@@ -832,7 +832,7 @@ pub fn Activity(
                     <Icon glyph=Glyph::Chevron />
                 </span>
             </button>
-            <Show when=move || open.get()>
+            <Disclose when=open>
                 <ol class="steps__list" aria-label="Activity">
                     {acts
                         .clone()
@@ -843,7 +843,7 @@ pub fn Activity(
                         })
                         .collect_view()}
                 </ol>
-            </Show>
+            </Disclose>
         </div>
     }
     .into_any()

@@ -98,6 +98,68 @@ fn tauri_core() -> Option<JsValue> {
     (!core.is_undefined() && !core.is_null()).then_some(core)
 }
 
+/// The desktop window this interface is drawn in (`__TAURI__.window`).
+fn tauri_window() -> Option<JsValue> {
+    let tauri = Reflect::get(&window(), &"__TAURI__".into()).ok()?;
+    let module = Reflect::get(&tauri, &"window".into()).ok()?;
+    let current = Reflect::get(&module, &"getCurrentWindow".into())
+        .ok()?
+        .dyn_into::<Function>()
+        .ok()?;
+    current
+        .call0(&module)
+        .ok()
+        .filter(|win| !win.is_undefined() && !win.is_null())
+}
+
+fn call_window(method: &str) -> Option<Promise> {
+    let win = tauri_window()?;
+    let call = Reflect::get(&win, &method.into())
+        .ok()?
+        .dyn_into::<Function>()
+        .ok()?;
+    call.call0(&win).ok()?.dyn_into().ok()
+}
+
+/// What the title bar's buttons ask of the desktop window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowAction {
+    Minimize,
+    ToggleMaximize,
+    Close,
+}
+
+/// Asks the desktop window to minimize, maximize or restore, or close. Closing
+/// goes through the usual close, so a window kept in the tray hides instead.
+pub fn window_action(action: WindowAction) {
+    let method = match action {
+        WindowAction::Minimize => "minimize",
+        WindowAction::ToggleMaximize => "toggleMaximize",
+        WindowAction::Close => "close",
+    };
+    let _ = call_window(method);
+}
+
+/// Whether the desktop window fills the screen; never so in a browser.
+pub async fn window_is_maximized() -> bool {
+    let Some(promise) = call_window("isMaximized") else {
+        return false;
+    };
+    wasm_bindgen_futures::JsFuture::from(promise)
+        .await
+        .ok()
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false)
+}
+
+/// Whether this runs on a Mac, where the window keeps its own traffic lights.
+pub fn on_mac() -> bool {
+    window()
+        .navigator()
+        .user_agent()
+        .is_ok_and(|agent| agent.contains("Mac"))
+}
+
 fn tauri_event() -> Option<JsValue> {
     let tauri = Reflect::get(&window(), &"__TAURI__".into()).ok()?;
     if tauri.is_undefined() || tauri.is_null() {

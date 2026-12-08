@@ -17,7 +17,7 @@ use crate::{
         RESPONSE_STYLES,
     },
     components::{
-        brand_choices, choices, icon_choices, Brand, Button, Glyph, Model, ModelChoice,
+        brand_choices, choices, icon_choices, transition, Brand, Button, Glyph, Model, ModelChoice,
         ModelPicker, Panel, Size, State, Status, TextField, Tone,
     },
     theme::{Appearance, SKIN_CHOICES, THEME_CHOICES},
@@ -103,10 +103,13 @@ pub fn Welcome(store: Store, frame: Frame, appearance: Appearance) -> impl IntoV
         stage: RwSignal::new(Stage::Look),
         forward: RwSignal::new(true),
     };
+    // The welcome gives way to the app the way one page gives way to another
     let finish = Callback::new(move |()| {
-        store.settings.update(|s| s.onboarded = true);
-        store.welcoming.set(false);
-        frame.go(View::Chats);
+        transition(move || {
+            store.settings.update(|s| s.onboarded = true);
+            store.welcoming.set(false);
+            frame.show(View::Chats);
+        });
     });
     let now = Memo::new(move |_| place(steps.stage.get()));
 

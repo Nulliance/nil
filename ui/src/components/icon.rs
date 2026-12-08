@@ -46,6 +46,10 @@ pub enum Glyph {
     Plate,
     /// A plain face with a hairline edge.
     Square,
+    /// The window controls: tuck away, fill the screen, and come back down.
+    Minimize,
+    Maximize,
+    Restore,
 }
 
 #[component]
@@ -99,6 +103,9 @@ pub fn Icon(glyph: Glyph) -> impl IntoView {
         Glyph::Moon => line("M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"),
         Glyph::Plate => line("M6 4.5h12a1.5 1.5 0 0 1 1.5 1.5v12a1.5 1.5 0 0 1-1.5 1.5H6A1.5 1.5 0 0 1 4.5 18V6A1.5 1.5 0 0 1 6 4.5zM8 16h8"),
         Glyph::Square => line("M6 4.5h12a1.5 1.5 0 0 1 1.5 1.5v12a1.5 1.5 0 0 1-1.5 1.5H6A1.5 1.5 0 0 1 4.5 18V6A1.5 1.5 0 0 1 6 4.5z"),
+        Glyph::Minimize => line("M6.5 12h11"),
+        Glyph::Maximize => line("M7.5 6.5h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1z"),
+        Glyph::Restore => line("M6.5 10.5a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-6a1 1 0 0 1-1-1zM9.5 9.5v-2a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-2"),
     };
 
     view! {

@@ -2,9 +2,19 @@
 //! changing list on screen long enough to do both, and says which each is doing.
 //! The movement itself is in the stylesheets.
 
-use std::time::Duration;
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
-use leptos::{leptos_dom::helpers::set_timeout, prelude::*};
+use leptos::{
+    html,
+    leptos_dom::helpers::set_timeout,
+    prelude::*,
+    wasm_bindgen::{closure::Closure, JsCast, JsValue},
+};
+use send_wrapper::SendWrapper;
+use web_sys::js_sys::{Function, Promise, Reflect};
 
 /// Where a member of a list stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,6 +144,129 @@ where
                 .map_or(Phase::Leaving, |(_, phase)| *phase)
         })
     })
+}
+
+/// Whether the person has asked for less movement.
+fn still() -> bool {
+    window()
+        .match_media("(prefers-reduced-motion: reduce)")
+        .ok()
+        .flatten()
+        .is_some_and(|query| query.matches())
+}
+
+/// Makes a change that swaps what a page shows, with the old page fading out as
+/// the new one fades in (`::view-transition-*` in `app.css`). Where the webview
+/// cannot, or less movement is asked for, the change is simply made.
+pub fn transition(change: impl FnOnce() + 'static) {
+    let doc = document();
+    let start = Reflect::get(&doc, &"startViewTransition".into())
+        .ok()
+        .and_then(|f| f.dyn_into::<Function>().ok());
+    let Some(start) = start.filter(|_| !still()) else {
+        change();
+        return;
+    };
+    // Leptos redraws in microtasks, and those all run before the browser takes
+    // its picture of the new page, so the change is done as soon as it is made
+    let update = Closure::once_into_js(move || {
+        change();
+        Promise::resolve(&JsValue::NULL)
+    });
+    // Should the call fail, the change has still been made inside `update`
+    let _ = start.call1(&doc, &update);
+}
+
+/// Lets something that floats over the page (a menu, a finder) leave rather
+/// than vanish: when it is taken away, a still copy of it stays where it was
+/// and fades (`.is-leaving` in the stylesheets), then goes.
+pub fn leave_behind(node: NodeRef<html::Div>) {
+    let kept: Arc<Mutex<Option<SendWrapper<web_sys::Element>>>> = Arc::default();
+    let keep = Arc::clone(&kept);
+    Effect::new(move |_| {
+        if let Some(el) = node.get() {
+            if let Ok(mut slot) = keep.lock() {
+                *slot = Some(SendWrapper::new(el.unchecked_into()));
+            }
+        }
+    });
+    on_cleanup(move || {
+        let Some(el) = kept.lock().ok().and_then(|mut slot| slot.take()) else {
+            return;
+        };
+        if still() {
+            return;
+        }
+        let el = el.take();
+        let Ok(copy) = el.clone_node_with_deep(true) else {
+            return;
+        };
+        let copy: web_sys::Element = copy.unchecked_into();
+        // Fields hold what was typed as a property, which a copy does not take
+        if let (Ok(from), Ok(to)) = (
+            el.query_selector_all("input, textarea"),
+            copy.query_selector_all("input, textarea"),
+        ) {
+            for i in 0..from.length().min(to.length()) {
+                if let (Some(a), Some(b)) = (from.item(i), to.item(i)) {
+                    if let Some(value) = Reflect::get(&a, &"value".into()).ok() {
+                        let _ = Reflect::set(&b, &"value".into(), &value);
+                    }
+                }
+            }
+        }
+        let _ = copy.class_list().add_1("is-leaving");
+        let _ = copy.set_attribute("aria-hidden", "true");
+        let _ = copy.set_attribute("inert", "");
+        copy.remove_attribute("id").ok();
+        let Some(body) = document().body() else {
+            return;
+        };
+        if body.append_child(&copy).is_ok() {
+            set_timeout(move || copy.remove(), DEPARTURE);
+        }
+    });
+}
+
+/// Shows its children when `when` holds, growing open and folding shut rather
+/// than appearing and vanishing (`.disclose` in `base.css`).
+#[component]
+pub fn Disclose(#[prop(into)] when: Signal<bool>, children: ChildrenFn) -> impl IntoView {
+    let mounted = RwSignal::new(when.get_untracked());
+    let leaving = RwSignal::new(false);
+    // Each change has a number, so a close that is overtaken does not finish
+    let turn = StoredValue::new(0u32);
+    Effect::new(move |before: Option<bool>| {
+        let open = when.get();
+        if before.is_none() || before == Some(open) {
+            return open;
+        }
+        turn.update_value(|t| *t = t.wrapping_add(1));
+        if open {
+            leaving.set(false);
+            mounted.set(true);
+        } else if mounted.get_untracked() {
+            leaving.set(true);
+            let mine = turn.get_value();
+            set_timeout(
+                move || {
+                    if turn.try_get_value() == Some(mine) {
+                        mounted.try_set(false);
+                        leaving.try_set(false);
+                    }
+                },
+                DEPARTURE,
+            );
+        }
+        open
+    });
+    view! {
+        <Show when=move || mounted.get()>
+            <div class="disclose" class:is-leaving=move || leaving.get()>
+                {children()}
+            </div>
+        </Show>
+    }
 }
 
 /// Words that change where they stand, each new reading settling into place.
