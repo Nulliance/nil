@@ -19,12 +19,29 @@ pub enum ProviderKind {
     /// completions plus a required `x-opencode-session` header.
     #[serde(rename = "opencode_go")]
     OpenCodeGo,
+    /// The Claude Code program on this machine, signed in by itself. `base_url`
+    /// holds its path when it is not found on its own.
+    ClaudeCode,
+    /// The Codex program on this machine, signed in by itself. `base_url` holds
+    /// its path when it is not found on its own.
+    Codex,
+}
+
+impl ProviderKind {
+    /// Runs as a program on this machine, which signs in by itself.
+    pub fn is_program(self) -> bool {
+        matches!(self, Self::ClaudeCode | Self::Codex)
+    }
 }
 
 /// Provider ID of the built-in OpenCode Go entry.
 pub const OPENCODE_GO_ID: &str = "opencode-go";
 /// Go base URL from https://opencode.ai/docs/console/harnesses ("Base URLs").
 pub const OPENCODE_GO_BASE_URL: &str = "https://opencode.ai/inference/go";
+/// Provider ID of the built-in Claude Code entry.
+pub const CLAUDE_CODE_ID: &str = "claude-code";
+/// Provider ID of the built-in Codex entry.
+pub const CODEX_ID: &str = "codex";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderConfig {
@@ -430,6 +447,22 @@ impl Default for AppSettings {
                     api_key: String::new(),
                     base_url: OPENCODE_GO_BASE_URL.into(),
                     enabled: true,
+                },
+                ProviderConfig {
+                    id: CLAUDE_CODE_ID.into(),
+                    name: "Claude Code".into(),
+                    kind: ProviderKind::ClaudeCode,
+                    api_key: String::new(),
+                    base_url: String::new(),
+                    enabled: false,
+                },
+                ProviderConfig {
+                    id: CODEX_ID.into(),
+                    name: "Codex".into(),
+                    kind: ProviderKind::Codex,
+                    api_key: String::new(),
+                    base_url: String::new(),
+                    enabled: false,
                 },
                 ProviderConfig {
                     id: "custom".into(),

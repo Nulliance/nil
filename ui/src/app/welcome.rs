@@ -5,14 +5,17 @@
 use leptos::prelude::*;
 
 use super::{
-    cards::Setting,
+    cards::{AccessModes, Setting},
     models,
     settings::{bind_copy, bind_string},
     store::Store,
     Frame, View,
 };
 use crate::{
-    backend::{self, OPENCODE_GO_ID, REASONING_EFFORTS, RESPONSE_STYLES},
+    backend::{
+        self, AppSettings, CLAUDE_CODE_ID, CODEX_ID, OPENCODE_GO_ID, REASONING_EFFORTS,
+        RESPONSE_STYLES,
+    },
     components::{
         brand_choices, choices, icon_choices, Brand, Button, Glyph, Model, ModelChoice,
         ModelPicker, Panel, Size, State, Status, TextField, Tone,
@@ -280,7 +283,7 @@ fn Connect(store: Store, steps: Steps) -> impl IntoView {
     view! {
         <Panel
             title="Connect a model"
-            subtitle="Use one on this machine, or a cloud provider with your own key"
+            subtitle="One on this machine, an app you already pay for, or a cloud API key"
             footer=move || view! {
                 <Button label="Back" tone=Tone::Quiet size=Size::Small on_press=back />
                 <Show when=move || !ready.get()>
@@ -310,6 +313,14 @@ fn Connect(store: Store, steps: Steps) -> impl IntoView {
                     </div>
                     <p class="welcome__hint">
                         "Free and private. Ollama is looked for at localhost:11434; LM Studio, vLLM and llama.cpp are set up in Settings."
+                    </p>
+                </section>
+                <section class="welcome__part" aria-label="Apps you are signed in to">
+                    <h2 class="welcome__label">"Apps you are signed in to"</h2>
+                    <SignedInApp store=store id=CLAUDE_CODE_ID hint="Your Claude plan, through the Claude Code app" />
+                    <SignedInApp store=store id=CODEX_ID hint="Your ChatGPT plan, through the Codex app" />
+                    <p class="welcome__hint">
+                        "Runs the official program under your own sign-in, which Nil Agent never reads or copies."
                     </p>
                 </section>
                 <section class="welcome__part" aria-label="In the cloud">
@@ -428,24 +439,71 @@ fn Freedom(store: Store, steps: Steps) -> impl IntoView {
 
     view! {
         <Panel
-            title="What it can do without asking"
-            subtitle="Anything left off, it asks you first, every time"
+            title="What it does on its own"
+            subtitle="Anything else, it asks you first"
             footer=move || view! {
                 <Button label="Back" tone=Tone::Quiet size=Size::Small on_press=back />
                 <Button label="Continue" tone=Tone::Primary size=Size::Small on_press=next />
             }
         >
             <div class="welcome__body">
-                <div class="welcome__part">
-                    <Setting label="Edit files in the workspace" on=store.chat_access.edit_freely />
-                    <Setting label="Run commands" on=store.chat_access.run_freely />
-                    <Setting label="Search and read the web" on=store.chat_access.web_freely />
-                </div>
+                <AccessModes
+                    edit=store.chat_access.edit_freely
+                    run=store.chat_access.run_freely
+                    web=store.chat_access.web_freely
+                />
                 <p class="welcome__hint">
-                    "Edits can be undone from the chat. Each bot has its own permissions too."
+                    "Can be changed any time in Settings. Each bot has its own permissions too."
                 </p>
             </div>
         </Panel>
+    }
+}
+
+/// A program on this machine with its own sign-in, switched on here and looked
+/// for at once.
+#[component]
+fn SignedInApp(store: Store, id: &'static str, hint: &'static str) -> impl IntoView {
+    let saved = move |s: &AppSettings| s.providers.iter().any(|p| p.id == id && p.enabled);
+    let on = RwSignal::new(store.settings.with_untracked(saved));
+    Effect::new(move |_| {
+        let now = store.settings.with(saved);
+        if on.get_untracked() != now {
+            on.set(now);
+        }
+    });
+    Effect::new(move |_| {
+        let want = on.get();
+        if store.settings.with_untracked(saved) != want {
+            store.settings.update(|s| {
+                if let Some(p) = s.providers.iter_mut().find(|p| p.id == id) {
+                    p.enabled = want;
+                }
+            });
+        }
+    });
+    Effect::new(move |was_on: Option<bool>| {
+        let now = on.get();
+        if now && was_on == Some(false) {
+            store.test_provider(id.to_string());
+        }
+        now
+    });
+    let name = store.settings.with_untracked(|s| {
+        s.providers
+            .iter()
+            .find(|p| p.id == id)
+            .map_or_else(|| id.to_string(), |p| p.name.clone())
+    });
+    let check = Memo::new(move |_| store.check_status(id));
+    view! {
+        <Setting label=format!("Use {name}") hint=hint on=on />
+        <Show when=move || on.get() && check.with(Option::is_some)>
+            <Status
+                state=Signal::derive(move || check.get().map_or(State::Idle, |c| c.state))
+                label=Signal::derive(move || check.get().map(|c| c.message).unwrap_or_default())
+            />
+        </Show>
     }
 }
 

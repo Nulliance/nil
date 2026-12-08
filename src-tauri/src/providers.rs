@@ -11,8 +11,9 @@ use tokio::sync::watch;
 
 use crate::protocol::{
     AppSettings, ConnectionCheck, LocalProtocol, LocalServerConfig, NamedModel, ProviderConfig,
-    ProviderKind, ReasoningEffort, UsageStats, OPENCODE_GO_ID,
+    ProviderKind, ReasoningEffort, UsageStats, CLAUDE_CODE_ID, CODEX_ID, OPENCODE_GO_ID,
 };
+use crate::cli_agents::{self, AgentTurn, CLAUDE_CODE_PREFIX, CODEX_PREFIX};
 
 /// UI model IDs for OpenCode Go carry this prefix (OpenCode's own `opencode-go/<model-id>`
 /// form) so they never collide with the same model offered directly by Anthropic or OpenAI.
@@ -84,6 +85,29 @@ pub fn resolve_route(settings: &AppSettings, model_id: &str) -> Result<ResolvedR
         return Err(anyhow!("No model selected."));
     }
     let lower = model.to_ascii_lowercase();
+
+    for (prefix, id) in [(CLAUDE_CODE_PREFIX, CLAUDE_CODE_ID), (CODEX_PREFIX, CODEX_ID)] {
+        if lower.starts_with(prefix) {
+            let provider = settings
+                .providers
+                .iter()
+                .find(|p| p.id == id)
+                .ok_or_else(|| anyhow!("{id} is missing from Settings → Providers."))?;
+            if !provider.enabled {
+                return Err(anyhow!(
+                    "{} is turned off in Settings → Providers.",
+                    provider.name
+                ));
+            }
+            return Ok(ResolvedRoute {
+                kind: provider.kind,
+                base_url: provider.base_url.trim().to_string(),
+                api_key: String::new(),
+                model: model[prefix.len()..].to_string(),
+                is_local: false,
+            });
+        }
+    }
 
     if lower.starts_with(OPENCODE_GO_PREFIX) {
         let provider = settings
@@ -220,6 +244,7 @@ pub async fn complete_streaming<F>(
     messages: &[ChatMessage],
     tools: &[ToolDefinition],
     cache_key: Option<&str>,
+    turn: Option<&AgentTurn>,
     cancel: &mut watch::Receiver<bool>,
     on_delta: F,
 ) -> Result<ModelResponse>
@@ -228,6 +253,30 @@ where
 {
     let route = resolve_route(settings, model_id)?;
     let started = Instant::now();
+    if route.kind.is_program() {
+        let provider = settings
+            .providers
+            .iter()
+            .find(|p| p.kind == route.kind)
+            .ok_or_else(|| anyhow!("Missing from Settings → Providers."))?;
+        let mut resp = cli_agents::complete(
+            settings,
+            provider,
+            &route.model,
+            messages,
+            cache_key,
+            turn,
+            cancel,
+            on_delta,
+        )
+        .await?;
+        resp.usage.model = model_id.to_string();
+        resp.usage.elapsed_ms = started.elapsed().as_millis() as u64;
+        if resp.usage.output_tokens == 0 {
+            resp.usage.output_tokens = estimate_tokens(&resp.text);
+        }
+        return Ok(resp);
+    }
     let temperature = settings.response_style.temperature();
     let max_tokens = match route.kind {
         ProviderKind::Google => settings.max_output_tokens.clamp(512, 1_048_576),
@@ -237,6 +286,7 @@ where
         ProviderKind::OpenCodeGo => settings
             .max_output_tokens
             .clamp(512, OPENCODE_GO_MAX_OUTPUT),
+        ProviderKind::ClaudeCode | ProviderKind::Codex => settings.max_output_tokens,
     };
 
     // Deterministic tool order keeps prefix hashes byte-identical across turns
@@ -271,7 +321,11 @@ where
             )
             .await?
         }
-        ProviderKind::OpenAi | ProviderKind::OpenAiCompatible | ProviderKind::OpenCodeGo => {
+        ProviderKind::OpenAi
+        | ProviderKind::OpenAiCompatible
+        | ProviderKind::OpenCodeGo
+        | ProviderKind::ClaudeCode
+        | ProviderKind::Codex => {
             stream_openai_compat(
                 http,
                 &route,
@@ -914,6 +968,9 @@ pub async fn test_provider(
     http: &reqwest::Client,
     provider: &ProviderConfig,
 ) -> ConnectionCheck {
+    if provider.kind.is_program() {
+        return cli_agents::test(provider).await;
+    }
     if provider.api_key.trim().is_empty() {
         return ConnectionCheck {
             ok: false,
@@ -947,7 +1004,11 @@ pub async fn test_provider(
         ProviderKind::Google => http
             .get(format!("{base}/v1beta/models"))
             .header("x-goog-api-key", provider.api_key.trim()),
-        ProviderKind::OpenAi | ProviderKind::OpenAiCompatible | ProviderKind::OpenCodeGo => http
+        ProviderKind::OpenAi
+        | ProviderKind::OpenAiCompatible
+        | ProviderKind::OpenCodeGo
+        | ProviderKind::ClaudeCode
+        | ProviderKind::Codex => http
             .get(format!("{base}/models"))
             .bearer_auth(provider.api_key.trim()),
     };
@@ -1209,7 +1270,8 @@ fn extract_api_error(body: &str) -> String {
     }
     let trimmed = body.trim();
     if trimmed.len() > 240 {
-        format!("{}…", &trimmed[..240])
+        // Cut on a character, or a long error in another script would panic here
+        crate::tools::truncate_str(trimmed, 240)
     } else if trimmed.is_empty() {
         "Empty error response".into()
     } else {
@@ -1659,10 +1721,10 @@ mod tests {
         let ids: Vec<&str> = settings.providers.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(
             ids,
-            vec!["anthropic", "openai", "google", OPENCODE_GO_ID, "custom"]
+            vec!["anthropic", "openai", "google", CLAUDE_CODE_ID, CODEX_ID, OPENCODE_GO_ID, "custom"]
         );
         settings.add_missing_providers();
-        assert_eq!(settings.providers.len(), 5);
+        assert_eq!(settings.providers.len(), 7);
     }
 
     #[test]

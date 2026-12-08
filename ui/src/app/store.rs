@@ -1370,14 +1370,20 @@ impl Store {
         models::is_local_in(&catalog, id)
     }
 
-    /// If `model_id` uses a cloud provider whose API key is missing or disabled,
-    /// returns that provider's display name so the UI can guide the user to Settings.
+    /// If `model_id` uses a provider that is switched off or has no key yet, says
+    /// which, so the UI can guide the user to Settings.
     pub fn missing_provider_for(&self, model_id: &str) -> Option<String> {
         let catalog = self.catalog();
         let providers = self.settings.with(|s| s.providers.clone());
         let provider_id = models::provider_id_for(&catalog, model_id)?;
         let provider = providers.iter().find(|p| p.id == provider_id)?;
-        (!provider.is_configured()).then(|| provider.name.clone())
+        if provider.is_configured() {
+            None
+        } else if !provider.enabled {
+            Some(format!("{} is switched off.", provider.name))
+        } else {
+            Some(format!("{} has no API key saved yet.", provider.name))
+        }
     }
 
     pub fn apply_settings(&self, next: AppSettings) {
@@ -1432,7 +1438,7 @@ impl Store {
                 .cloned()
         });
         let Some(provider) = provider else { return };
-        if provider.api_key.trim().is_empty() {
+        if !provider.kind.is_program() && provider.api_key.trim().is_empty() {
             self.set_check(&provider_id, State::Fault, "Enter an API key first");
             return;
         }
@@ -1463,11 +1469,12 @@ impl Store {
         } else {
             set_timeout(
                 move || {
-                    store.set_check(
-                        &provider_id,
-                        State::Idle,
-                        "Key saved · ready for backend check",
-                    );
+                    let note = if provider.kind.is_program() {
+                        "Checked by the desktop app"
+                    } else {
+                        "Key saved · ready for backend check"
+                    };
+                    store.set_check(&provider_id, State::Idle, note);
                 },
                 Duration::from_millis(450),
             );

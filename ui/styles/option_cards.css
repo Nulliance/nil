@@ -1,0 +1,115 @@
+/* Option cards: larger choices that say what each one means. The chosen one
+   is raised and lit in the color of action; the rest lie flat. */
+
+.option-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
+  gap: var(--space-2);
+}
+
+.option-card {
+  --mx: 50%;
+  --my: 0px;
+  --rim: var(--rim-face);
+
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+  padding: var(--space-3);
+  border: 0;
+  border-radius: var(--radius-md);
+  corner-shape: var(--corner);
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background var(--quick) var(--ease),
+    box-shadow var(--quick) var(--ease);
+}
+
+/* The rim, and a highlight that follows the pointer along it */
+.option-card::before,
+.option-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  padding: 1px;
+  border-radius: inherit;
+  corner-shape: inherit;
+  pointer-events: none;
+  -webkit-mask:
+    linear-gradient(var(--mask-solid) 0 0) content-box,
+    linear-gradient(var(--mask-solid) 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(var(--mask-solid) 0 0) content-box,
+    linear-gradient(var(--mask-solid) 0 0);
+  mask-composite: exclude;
+}
+
+.option-card::before {
+  background: var(--rim);
+  opacity: 0.6;
+}
+
+.option-card::after {
+  background: radial-gradient(
+    72px circle at var(--mx) var(--my),
+    var(--spot-face-core),
+    var(--spot-face-fall) 42%,
+    transparent 74%
+  );
+  opacity: 0;
+  transition: opacity var(--quick) var(--ease);
+}
+
+.option-card:hover::after {
+  opacity: 1;
+}
+
+.option-card:hover {
+  background: rgb(var(--key) / 0.05);
+}
+
+.option-card.is-chosen {
+  --rim: var(--rim-key);
+
+  background: var(--fill-raised);
+  box-shadow: var(--edge-cap), var(--lift-1);
+  color: var(--ink-2);
+}
+
+.option-card.is-chosen::before {
+  opacity: 1;
+}
+
+.option-card__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.option-card__head .icon {
+  flex: none;
+  color: var(--ink-3);
+  transition: color var(--quick) var(--ease);
+}
+
+.option-card.is-chosen .option-card__head .icon {
+  color: rgb(var(--key));
+}
+
+.option-card__name {
+  color: var(--ink);
+  font-size: var(--size-control);
+  font-weight: var(--weight-medium);
+}
+
+.option-card__line {
+  font-size: var(--size-sm);
+  line-height: 17px;
+}

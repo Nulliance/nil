@@ -1,0 +1,978 @@
+//! Claude Code and Codex, driven through their own command line programs.
+//!
+//! Both are run exactly as a person would run them in a terminal: the official
+//! binary, signed in by its own `login`, in non-interactive mode (`claude -p`,
+//! `codex exec`). This app never reads, copies or forwards their sign-in tokens
+//! and never poses as either client; that is what gets accounts blocked.
+//!
+//! Each runs a whole turn as its own agent, with its own tools, in the chat's
+//! folder. What it may do is set from the chat's permissions. Neither can stop
+//! to ask in this mode, so anything that would need asking is refused instead.
+
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        LazyLock, Mutex,
+    },
+    time::{Duration, Instant},
+};
+
+use anyhow::{anyhow, Result};
+use serde_json::Value;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    process::Command,
+    sync::watch,
+};
+
+use crate::{
+    protocol::{
+        AppSettings, ConnectionCheck, PermissionDefaults, ProviderConfig, ProviderKind,
+        ReasoningEffort, UsageStats,
+    },
+    providers::{ChatMessage, ModelResponse, StreamDelta},
+};
+
+/// Model ids for Claude Code start with this, then the model alias it is given.
+pub const CLAUDE_CODE_PREFIX: &str = "claude-code/";
+/// Model ids for Codex start with this, then the model it is given, or `default`.
+pub const CODEX_PREFIX: &str = "codex/";
+
+/// What a chat turn lets the agent do, and where.
+#[derive(Clone, Debug)]
+pub struct AgentTurn {
+    pub workspace: PathBuf,
+    pub edit_freely: bool,
+    pub run_freely: bool,
+    pub web_freely: bool,
+    pub allowed_commands: Vec<String>,
+    pub blocked_commands: Vec<String>,
+}
+
+impl AgentTurn {
+    pub fn new(
+        workspace: PathBuf,
+        (edit, run, web): (bool, bool, bool),
+        permissions: &PermissionDefaults,
+    ) -> Self {
+        Self {
+            workspace,
+            edit_freely: edit,
+            run_freely: run,
+            web_freely: web,
+            allowed_commands: permissions.allowed_commands.clone(),
+            blocked_commands: permissions.blocked_commands.clone(),
+        }
+    }
+}
+
+/// The agent's own session for a chat, so the next message carries on from it
+/// instead of sending the whole conversation again.
+#[derive(Clone)]
+struct Thread {
+    id: String,
+    /// The reply it ended on, to tell that the chat was not edited since.
+    last_reply: String,
+}
+
+static THREADS: LazyLock<Mutex<HashMap<String, Thread>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn thread_key(kind: ProviderKind, cache_key: &str) -> String {
+    format!("{kind:?}:{cache_key}")
+}
+
+/// The session to carry on, if the chat is just the last exchange plus a new message.
+fn resumable(
+    kind: ProviderKind,
+    cache_key: Option<&str>,
+    messages: &[ChatMessage],
+) -> Option<String> {
+    let thread = THREADS
+        .lock()
+        .ok()?
+        .get(&thread_key(kind, cache_key?))
+        .cloned()?;
+    let talk: Vec<&ChatMessage> = messages
+        .iter()
+        .filter(|m| !matches!(m, ChatMessage::System(_)))
+        .collect();
+    match talk.as_slice() {
+        [.., ChatMessage::Assistant { text, .. }, ChatMessage::User(_)]
+            if text.trim() == thread.last_reply.trim() =>
+        {
+            Some(thread.id)
+        }
+        _ => None,
+    }
+}
+
+fn remember(kind: ProviderKind, cache_key: Option<&str>, id: Option<String>, reply: &str) {
+    let (Some(key), Some(id)) = (cache_key, id) else {
+        return;
+    };
+    if let Ok(mut threads) = THREADS.lock() {
+        threads.insert(
+            thread_key(kind, key),
+            Thread {
+                id,
+                last_reply: reply.to_string(),
+            },
+        );
+    }
+}
+
+fn forget(kind: ProviderKind, cache_key: Option<&str>) {
+    if let (Some(key), Ok(mut threads)) = (cache_key, THREADS.lock()) {
+        threads.remove(&thread_key(kind, key));
+    }
+}
+
+/// What to send: only the new message when the session carries on, otherwise
+/// the conversation so far, written out.
+fn prompt_for(messages: &[ChatMessage], resuming: bool, include_system: bool) -> String {
+    let last_user = messages
+        .iter()
+        .rev()
+        .find_map(|m| match m {
+            ChatMessage::User(text) => Some(text.clone()),
+            _ => None,
+        })
+        .unwrap_or_default();
+    if resuming {
+        return last_user;
+    }
+    let mut out = String::new();
+    if include_system {
+        for m in messages {
+            if let ChatMessage::System(text) = m {
+                out.push_str(text.trim());
+                out.push_str("\n\n");
+            }
+        }
+    }
+    let talk: Vec<&ChatMessage> = messages
+        .iter()
+        .filter(|m| matches!(m, ChatMessage::User(_) | ChatMessage::Assistant { .. }))
+        .collect();
+    if talk.len() > 1 {
+        out.push_str("The conversation so far:\n\n");
+        for m in &talk[..talk.len() - 1] {
+            match m {
+                ChatMessage::User(text) => {
+                    out.push_str("User: ");
+                    out.push_str(text.trim());
+                }
+                ChatMessage::Assistant { text, .. } => {
+                    out.push_str("Assistant: ");
+                    out.push_str(text.trim());
+                }
+                _ => {}
+            }
+            out.push_str("\n\n");
+        }
+        out.push_str("Now reply to the user's latest message:\n\n");
+    }
+    out.push_str(&last_user);
+    out
+}
+
+// ---------- Finding the programs ----------
+
+fn program_name(kind: ProviderKind) -> &'static str {
+    match kind {
+        ProviderKind::ClaudeCode => "claude",
+        _ => "codex",
+    }
+}
+
+/// The path set in Settings, or the program as found on PATH or where its own
+/// installer puts it.
+pub fn find_program(provider: &ProviderConfig) -> Option<PathBuf> {
+    let set = provider.base_url.trim();
+    if !set.is_empty() {
+        let path = PathBuf::from(set);
+        return path.is_file().then_some(path);
+    }
+    let name = program_name(provider.kind);
+    let exts: Vec<String> = if cfg!(windows) {
+        std::env::var("PATHEXT")
+            .unwrap_or_else(|_| ".EXE;.CMD;.BAT".into())
+            .split(';')
+            .filter(|e| !e.is_empty())
+            .map(|e| e.to_ascii_lowercase())
+            .collect()
+    } else {
+        vec![String::new()]
+    };
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    // A desktop app may start with a shorter PATH than a terminal has
+    if let Some(home) = home_dir() {
+        dirs.push(home.join(".local").join("bin"));
+        dirs.push(home.join(".claude").join("local"));
+        dirs.push(home.join(".npm-global").join("bin"));
+        if cfg!(windows) {
+            dirs.push(home.join("AppData").join("Roaming").join("npm"));
+            dirs.push(
+                home.join("AppData")
+                    .join("Local")
+                    .join("Programs")
+                    .join("OpenAI")
+                    .join("Codex")
+                    .join("bin"),
+            );
+        }
+    }
+    dirs.push(PathBuf::from("/opt/homebrew/bin"));
+    dirs.push(PathBuf::from("/usr/local/bin"));
+    for dir in dirs {
+        for ext in &exts {
+            let candidate = dir.join(format!("{name}{ext}"));
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
+}
+
+fn command(program: &Path, cwd: Option<&Path>) -> Command {
+    let mut cmd = Command::new(program);
+    if let Some(dir) = cwd.filter(|d| d.is_dir()) {
+        cmd.current_dir(dir);
+    }
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(target_os = "windows")]
+    crate::os::hide_windows_console(&mut cmd);
+    cmd
+}
+
+fn missing(provider: &ProviderConfig) -> anyhow::Error {
+    let name = program_name(provider.kind);
+    if provider.base_url.trim().is_empty() {
+        anyhow!(
+            "{} was not found. Install it and sign in with `{name}` in a terminal, or set its path in Settings → Providers.",
+            provider.name
+        )
+    } else {
+        anyhow!(
+            "{} was not found at {}.",
+            provider.name,
+            provider.base_url.trim()
+        )
+    }
+}
+
+// ---------- Checking ----------
+
+/// Whether the program is there and signed in, from its own status commands.
+pub async fn test(provider: &ProviderConfig) -> ConnectionCheck {
+    let failed = |message: String| ConnectionCheck {
+        ok: false,
+        message,
+        models: Vec::new(),
+        latency_ms: None,
+        named_models: Vec::new(),
+    };
+    let Some(program) = find_program(provider) else {
+        return failed(missing(provider).to_string());
+    };
+    let started = Instant::now();
+    let version = match run_quiet(&program, &["--version"]).await {
+        Ok(out) => out.lines().next().unwrap_or_default().trim().to_string(),
+        Err(err) => return failed(format!("{} did not start: {err}", provider.name)),
+    };
+    let signed_in = match provider.kind {
+        ProviderKind::ClaudeCode => run_quiet(&program, &["auth", "status"])
+            .await
+            .ok()
+            .and_then(|out| serde_json::from_str::<Value>(&out).ok())
+            .and_then(|v| v.get("loggedIn").and_then(Value::as_bool)),
+        _ => run_quiet(&program, &["login", "status"])
+            .await
+            .ok()
+            .map(|out| out.to_ascii_lowercase().contains("logged in")),
+    };
+    let latency_ms = Some(started.elapsed().as_millis() as u64);
+    match signed_in {
+        Some(false) => ConnectionCheck {
+            latency_ms,
+            ..failed(format!(
+                "Found {version}, but not signed in. Run `{} login` in a terminal.",
+                program_name(provider.kind)
+            ))
+        },
+        _ => ConnectionCheck {
+            ok: true,
+            message: format!("Ready · {version}"),
+            models: Vec::new(),
+            latency_ms,
+            named_models: Vec::new(),
+        },
+    }
+}
+
+async fn run_quiet(program: &Path, args: &[&str]) -> Result<String> {
+    let mut cmd = command(program, None);
+    cmd.args(args).stdin(Stdio::null());
+    let out = tokio::time::timeout(Duration::from_secs(20), cmd.output())
+        .await
+        .map_err(|_| anyhow!("timed out"))??;
+    let mut text = String::from_utf8_lossy(&out.stdout).to_string();
+    text.push_str(&String::from_utf8_lossy(&out.stderr));
+    Ok(text)
+}
+
+// ---------- Running a turn ----------
+
+#[allow(clippy::too_many_arguments)]
+pub async fn complete<F>(
+    settings: &AppSettings,
+    provider: &ProviderConfig,
+    model: &str,
+    messages: &[ChatMessage],
+    cache_key: Option<&str>,
+    turn: Option<&AgentTurn>,
+    cancel: &mut watch::Receiver<bool>,
+    mut on_delta: F,
+) -> Result<ModelResponse>
+where
+    F: FnMut(StreamDelta) + Send,
+{
+    let program = find_program(provider).ok_or_else(|| missing(provider))?;
+    // Only chat turns carry on a session; one-off jobs (titles, summaries) stand alone
+    let session_key = turn.and(cache_key);
+    let resume = resumable(provider.kind, session_key, messages);
+
+    let job = Job {
+        settings,
+        provider,
+        program: &program,
+        model,
+        messages,
+        turn,
+    };
+    let said = AtomicBool::new(false);
+    let mut sink = |delta: StreamDelta| {
+        said.store(true, Ordering::Relaxed);
+        on_delta(delta);
+    };
+    let mut run = match job.run(resume.as_deref(), cancel, &mut sink).await {
+        // A session the program no longer has: start again with the whole chat,
+        // unless some of a reply has already been shown
+        Err(_) if resume.is_some() && !said.load(Ordering::Relaxed) && !*cancel.borrow() => {
+            forget(provider.kind, session_key);
+            job.run(None, cancel, &mut sink).await?
+        }
+        other => other?,
+    };
+
+    remember(provider.kind, session_key, run.session.take(), &run.text);
+    Ok(ModelResponse {
+        text: run.text,
+        thinking: run.thinking,
+        tool_calls: Vec::new(),
+        usage: UsageStats {
+            input_tokens: run.input_tokens,
+            output_tokens: run.output_tokens,
+            ..UsageStats::default()
+        },
+    })
+}
+
+/// One go of the program for a turn.
+struct Job<'a> {
+    settings: &'a AppSettings,
+    provider: &'a ProviderConfig,
+    program: &'a Path,
+    model: &'a str,
+    messages: &'a [ChatMessage],
+    turn: Option<&'a AgentTurn>,
+}
+
+impl Job<'_> {
+    async fn run<F>(
+        &self,
+        resume: Option<&str>,
+        cancel: &mut watch::Receiver<bool>,
+        on_delta: &mut F,
+    ) -> Result<Run>
+    where
+        F: FnMut(StreamDelta) + Send,
+    {
+        let provider = self.provider;
+        let prompt = prompt_for(self.messages, resume.is_some(), self.turn.is_none());
+        let cwd = self.turn.map(|t| t.workspace.as_path());
+
+        let mut cmd = command(self.program, cwd);
+        let effort = self.settings.reasoning;
+        match provider.kind {
+            ProviderKind::ClaudeCode => {
+                claude_args(&mut cmd, self.model, effort, self.turn, resume)
+            }
+            _ => codex_args(&mut cmd, self.model, effort, self.turn, resume),
+        }
+
+        let mut child = cmd.spawn().map_err(|err| {
+            anyhow!(
+                "{} did not start ({}): {err}",
+                provider.name,
+                self.program.display()
+            )
+        })?;
+        if let Some(mut stdin) = child.stdin.take() {
+            // A program that stops at once says why on stderr, read below
+            let _ = stdin.write_all(prompt.as_bytes()).await;
+            let _ = stdin.shutdown().await;
+        }
+        let stdout = child.stdout.take().ok_or_else(|| anyhow!("No output"))?;
+        let mut stderr = child.stderr.take().ok_or_else(|| anyhow!("No output"))?;
+        let errors = tokio::spawn(async move {
+            let mut text = String::new();
+            let _ = stderr.read_to_string(&mut text).await;
+            text
+        });
+
+        let mut lines = BufReader::new(stdout).lines();
+        let mut run = Run::default();
+        loop {
+            tokio::select! {
+                line = lines.next_line() => {
+                    let Some(line) = line? else { break };
+                    let Ok(event) = serde_json::from_str::<Value>(line.trim()) else { continue };
+                    match provider.kind {
+                        ProviderKind::ClaudeCode => run.claude_event(&event, on_delta),
+                        _ => run.codex_event(&event, on_delta),
+                    }
+                }
+                _ = cancel.changed() => {
+                    if *cancel.borrow() {
+                        let _ = child.kill().await;
+                        return Err(anyhow!("Cancelled"));
+                    }
+                }
+            }
+        }
+        let status = child.wait().await?;
+        let stderr_text = errors.await.unwrap_or_default();
+
+        if let Some(err) = run.error.take() {
+            return Err(anyhow!("{}: {err}", provider.name));
+        }
+        if run.text.trim().is_empty() {
+            if let Some(result) = run.result.take() {
+                on_delta(StreamDelta::Text(result.clone()));
+                run.text = result;
+            }
+        }
+        if !status.success() && run.text.trim().is_empty() {
+            let detail = stderr_text.trim();
+            return Err(anyhow!(
+                "{} stopped ({status}){}",
+                provider.name,
+                if detail.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {}", crate::tools::truncate_str(detail, 600))
+                }
+            ));
+        }
+        Ok(run)
+    }
+}
+
+fn claude_args(
+    cmd: &mut Command,
+    model: &str,
+    effort: ReasoningEffort,
+    turn: Option<&AgentTurn>,
+    resume: Option<&str>,
+) {
+    cmd.args([
+        "-p",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--include-partial-messages",
+    ]);
+    if !model.is_empty() && model != "default" {
+        cmd.args(["--model", model]);
+    }
+    let level = match effort {
+        ReasoningEffort::Off | ReasoningEffort::Low => "low",
+        ReasoningEffort::Medium => "medium",
+        ReasoningEffort::High => "high",
+    };
+    cmd.args(["--effort", level]);
+    match turn {
+        None => {
+            cmd.args(["--tools", "", "--no-session-persistence"]);
+        }
+        Some(turn) => {
+            // Anything not allowed here is refused rather than asked about
+            cmd.args(["--permission-mode", "dontAsk"]);
+            let mut allowed: Vec<String> = Vec::new();
+            if turn.edit_freely {
+                allowed.extend(["Edit", "Write", "MultiEdit", "NotebookEdit"].map(String::from));
+            }
+            // Windows has a PowerShell tool beside Bash, under the same rules
+            if turn.run_freely {
+                allowed.extend(SHELLS.map(String::from));
+            } else {
+                allowed.extend(command_rules(&turn.allowed_commands));
+            }
+            if turn.web_freely {
+                allowed.extend(["WebFetch", "WebSearch"].map(String::from));
+            }
+            if !allowed.is_empty() {
+                cmd.arg("--allowedTools");
+                cmd.args(&allowed);
+            }
+            let blocked = command_rules(&turn.blocked_commands);
+            if !blocked.is_empty() {
+                cmd.arg("--disallowedTools");
+                cmd.args(&blocked);
+            }
+            if let Some(id) = resume {
+                cmd.args(["--resume", id]);
+            }
+        }
+    }
+}
+
+/// Claude Code's shell tools.
+const SHELLS: [&str; 2] = ["Bash", "PowerShell"];
+
+/// Rules for command prefixes, for each shell tool.
+fn command_rules(prefixes: &[String]) -> Vec<String> {
+    prefixes
+        .iter()
+        .map(|c| c.trim())
+        .filter(|c| !c.is_empty())
+        .flat_map(|c| SHELLS.map(|shell| format!("{shell}({c}:*)")))
+        .collect()
+}
+
+fn codex_args(
+    cmd: &mut Command,
+    model: &str,
+    effort: ReasoningEffort,
+    turn: Option<&AgentTurn>,
+    resume: Option<&str>,
+) {
+    cmd.args(["exec", "--json", "--skip-git-repo-check"]);
+    if turn.is_none() {
+        cmd.arg("--ephemeral");
+    }
+    if !model.is_empty() && model != "default" {
+        cmd.args(["--model", model]);
+    }
+    let level = match effort {
+        // Not every Codex model takes `minimal`, so off is as low as all go
+        ReasoningEffort::Off | ReasoningEffort::Low => "low",
+        ReasoningEffort::Medium => "medium",
+        ReasoningEffort::High => "high",
+    };
+    let writes = turn.is_some_and(|t| t.edit_freely);
+    let web = turn.is_some_and(|t| t.web_freely);
+    let sandbox = if writes {
+        "workspace-write"
+    } else {
+        "read-only"
+    };
+    for setting in [
+        format!("model_reasoning_effort={level}"),
+        "approval_policy=never".to_string(),
+        format!("sandbox_mode={sandbox}"),
+        format!("sandbox_workspace_write.network_access={}", writes && web),
+        format!("web_search={}", if web { "live" } else { "disabled" }),
+    ] {
+        cmd.args(["-c", &setting]);
+    }
+    if let Some(id) = resume {
+        cmd.args(["resume", id]);
+    }
+    cmd.arg("-");
+}
+
+/// What has come back so far.
+#[derive(Default)]
+struct Run {
+    text: String,
+    thinking: String,
+    session: Option<String>,
+    result: Option<String>,
+    error: Option<String>,
+    input_tokens: u32,
+    output_tokens: u32,
+    /// A tool ran since the last words, so the next words start a new paragraph.
+    after_tool: bool,
+}
+
+impl Run {
+    fn say<F: FnMut(StreamDelta)>(&mut self, chunk: &str, on_delta: &mut F) {
+        if chunk.is_empty() {
+            return;
+        }
+        if self.after_tool && !self.text.trim().is_empty() {
+            self.text.push_str("\n\n");
+            on_delta(StreamDelta::Text("\n\n".into()));
+        }
+        self.after_tool = false;
+        self.text.push_str(chunk);
+        on_delta(StreamDelta::Text(chunk.to_string()));
+    }
+
+    fn think<F: FnMut(StreamDelta)>(&mut self, chunk: &str, on_delta: &mut F) {
+        if chunk.is_empty() {
+            return;
+        }
+        self.thinking.push_str(chunk);
+        on_delta(StreamDelta::Thinking(chunk.to_string()));
+    }
+
+    /// A step the agent took, told as a line of its thinking.
+    fn step<F: FnMut(StreamDelta)>(&mut self, line: &str, on_delta: &mut F) {
+        let sep = if self.thinking.is_empty() || self.thinking.ends_with('\n') {
+            ""
+        } else {
+            "\n"
+        };
+        self.think(&format!("{sep}{line}\n"), on_delta);
+        self.after_tool = true;
+    }
+
+    /// `claude -p --output-format stream-json --include-partial-messages`
+    fn claude_event<F: FnMut(StreamDelta)>(&mut self, event: &Value, on_delta: &mut F) {
+        if let Some(id) = event.get("session_id").and_then(Value::as_str) {
+            self.session = Some(id.to_string());
+        }
+        match event.get("type").and_then(Value::as_str) {
+            Some("stream_event") => {
+                // Only the agent's own words, not those of agents it starts
+                if !event.get("parent_tool_use_id").is_none_or(Value::is_null) {
+                    return;
+                }
+                let inner = &event["event"];
+                if inner["type"] == "content_block_delta" {
+                    let delta = &inner["delta"];
+                    match delta["type"].as_str() {
+                        Some("text_delta") => {
+                            self.say(delta["text"].as_str().unwrap_or_default(), on_delta)
+                        }
+                        Some("thinking_delta") => {
+                            self.think(delta["thinking"].as_str().unwrap_or_default(), on_delta)
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Some("assistant") => {
+                if !event.get("parent_tool_use_id").is_none_or(Value::is_null) {
+                    return;
+                }
+                let Some(blocks) = event["message"]["content"].as_array() else {
+                    return;
+                };
+                for block in blocks {
+                    if block["type"] == "tool_use" {
+                        let line =
+                            claude_step(block["name"].as_str().unwrap_or("Tool"), &block["input"]);
+                        self.step(&line, on_delta);
+                    }
+                }
+            }
+            Some("result") => {
+                let usage = &event["usage"];
+                let num = |key: &str| usage[key].as_u64().unwrap_or(0) as u32;
+                self.input_tokens = num("input_tokens")
+                    + num("cache_read_input_tokens")
+                    + num("cache_creation_input_tokens");
+                self.output_tokens = num("output_tokens");
+                let result = event["result"].as_str().map(str::to_string);
+                if event["is_error"].as_bool().unwrap_or(false)
+                    || event["subtype"]
+                        .as_str()
+                        .is_some_and(|s| s.starts_with("error"))
+                {
+                    let detail = result
+                        .clone()
+                        .filter(|r| !r.trim().is_empty())
+                        .or_else(|| {
+                            event["errors"].as_array().map(|list| {
+                                list.iter()
+                                    .filter_map(Value::as_str)
+                                    .collect::<Vec<_>>()
+                                    .join("; ")
+                            })
+                        })
+                        .unwrap_or_else(|| "the turn failed".into());
+                    self.error = Some(detail);
+                } else {
+                    self.result = result;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `codex exec --json`
+    fn codex_event<F: FnMut(StreamDelta)>(&mut self, event: &Value, on_delta: &mut F) {
+        match event.get("type").and_then(Value::as_str) {
+            Some("thread.started") => {
+                if let Some(id) = event["thread_id"].as_str() {
+                    self.session = Some(id.to_string());
+                }
+            }
+            Some("item.started") => {
+                let item = &event["item"];
+                if item["type"] == "command_execution" {
+                    let command = item["command"].as_str().unwrap_or_default();
+                    self.step(&format!("Running `{}`", one_line(command)), on_delta);
+                }
+            }
+            Some("item.completed") => {
+                let item = &event["item"];
+                match item["type"].as_str() {
+                    Some("agent_message") => {
+                        self.say(item["text"].as_str().unwrap_or_default(), on_delta);
+                        self.after_tool = true;
+                    }
+                    Some("reasoning") => {
+                        let text = item["text"].as_str().unwrap_or_default();
+                        self.think(&format!("{}\n", text.trim_end()), on_delta);
+                    }
+                    Some("file_change") => {
+                        for change in item["changes"].as_array().into_iter().flatten() {
+                            let path = change["path"].as_str().unwrap_or_default();
+                            let verb = match change["kind"].as_str() {
+                                Some("add") => "Created",
+                                Some("delete") => "Deleted",
+                                _ => "Edited",
+                            };
+                            self.step(&format!("{verb} {path}"), on_delta);
+                        }
+                    }
+                    Some("web_search") => {
+                        let query = item["query"].as_str().unwrap_or_default();
+                        self.step(
+                            &format!("Searched the web for \"{}\"", one_line(query)),
+                            on_delta,
+                        );
+                    }
+                    Some("mcp_tool_call") => {
+                        let tool = item["tool"].as_str().unwrap_or("a tool");
+                        self.step(&format!("Used {tool}"), on_delta);
+                    }
+                    Some("error") => {
+                        let message = item["message"].as_str().unwrap_or_default();
+                        self.step(&format!("Problem: {}", one_line(message)), on_delta);
+                    }
+                    _ => {}
+                }
+            }
+            Some("turn.completed") => {
+                let usage = &event["usage"];
+                self.input_tokens = usage["input_tokens"].as_u64().unwrap_or(0) as u32;
+                self.output_tokens = usage["output_tokens"].as_u64().unwrap_or(0) as u32;
+            }
+            Some("turn.failed") => {
+                let message = event["error"]["message"]
+                    .as_str()
+                    .unwrap_or("the turn failed");
+                self.error = Some(message.to_string());
+            }
+            Some("error") => {
+                if let Some(message) = event["message"].as_str() {
+                    self.error = Some(message.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn one_line(text: &str) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    crate::tools::truncate_str(&flat, 160)
+}
+
+fn claude_step(name: &str, input: &Value) -> String {
+    let field = |key: &str| input[key].as_str().map(one_line).unwrap_or_default();
+    match name {
+        "Bash" | "PowerShell" => format!("Running `{}`", field("command")),
+        "Read" => format!("Read {}", field("file_path")),
+        "Edit" | "MultiEdit" => format!("Edited {}", field("file_path")),
+        "Write" => format!("Wrote {}", field("file_path")),
+        "Glob" => format!("Looked for {}", field("pattern")),
+        "Grep" => format!("Searched for \"{}\"", field("pattern")),
+        "WebFetch" => format!("Read {}", field("url")),
+        "WebSearch" => format!("Searched the web for \"{}\"", field("query")),
+        "Task" | "Agent" => format!("Started a helper: {}", field("description")),
+        "TodoWrite" => "Updated its to-do list".into(),
+        other => format!("Used {other}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn collect(kind: ProviderKind, lines: &[&str]) -> Run {
+        let mut run = Run::default();
+        let mut sink = |_d: StreamDelta| {};
+        for line in lines {
+            let event: Value = serde_json::from_str(line).unwrap();
+            match kind {
+                ProviderKind::ClaudeCode => run.claude_event(&event, &mut sink),
+                _ => run.codex_event(&event, &mut sink),
+            }
+        }
+        run
+    }
+
+    #[test]
+    fn reads_claude_code_stream() {
+        let run = collect(
+            ProviderKind::ClaudeCode,
+            &[
+                r#"{"type":"system","subtype":"init","session_id":"s1"}"#,
+                r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Looking."}},"parent_tool_use_id":null}"#,
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"git status"}}]},"parent_tool_use_id":null}"#,
+                r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Clean."}},"parent_tool_use_id":null}"#,
+                r#"{"type":"result","subtype":"success","is_error":false,"result":"Clean.","session_id":"s1","usage":{"input_tokens":2,"cache_read_input_tokens":10,"output_tokens":4}}"#,
+            ],
+        );
+        assert_eq!(run.text, "Looking.\n\nClean.");
+        assert_eq!(run.thinking, "Running `git status`\n");
+        assert_eq!(run.session.as_deref(), Some("s1"));
+        assert_eq!((run.input_tokens, run.output_tokens), (12, 4));
+        assert!(run.error.is_none());
+    }
+
+    #[test]
+    fn reads_codex_stream_and_failures() {
+        let run = collect(
+            ProviderKind::Codex,
+            &[
+                r#"{"type":"thread.started","thread_id":"t1"}"#,
+                r#"{"type":"item.started","item":{"type":"command_execution","command":"ls -la"}}"#,
+                r#"{"type":"item.completed","item":{"type":"agent_message","text":"Two files."}}"#,
+                r#"{"type":"turn.completed","usage":{"input_tokens":30,"output_tokens":5}}"#,
+            ],
+        );
+        assert_eq!(run.text, "Two files.");
+        assert_eq!(run.session.as_deref(), Some("t1"));
+        assert_eq!(run.output_tokens, 5);
+
+        let failed = collect(
+            ProviderKind::Codex,
+            &[r#"{"type":"turn.failed","error":{"message":"You've hit your usage limit."}}"#],
+        );
+        assert_eq!(
+            failed.error.as_deref(),
+            Some("You've hit your usage limit.")
+        );
+    }
+
+    /// Runs the real Claude Code program: `cargo test live_claude_code -- --ignored`.
+    #[tokio::test]
+    #[ignore = "runs the installed Claude Code program, which uses its plan"]
+    async fn live_claude_code_turn_and_follow_up() {
+        let mut settings = AppSettings::default();
+        settings.reasoning = ReasoningEffort::Low;
+        let provider = settings
+            .providers
+            .iter()
+            .find(|p| p.kind == ProviderKind::ClaudeCode)
+            .cloned()
+            .unwrap();
+        let turn = AgentTurn::new(
+            std::env::temp_dir(),
+            (false, false, false),
+            &PermissionDefaults::default(),
+        );
+        let (_tx, mut rx) = watch::channel(false);
+        let mut messages = vec![
+            ChatMessage::System("ignored for turns".into()),
+            ChatMessage::User("Remember the word lantern. Reply with just: ok".into()),
+        ];
+        let first = complete(
+            &settings,
+            &provider,
+            "haiku",
+            &messages,
+            Some("live-test"),
+            Some(&turn),
+            &mut rx,
+            |_| {},
+        )
+        .await
+        .unwrap();
+        println!("first: {:?}", first.text);
+        messages.push(ChatMessage::Assistant {
+            text: first.text.clone(),
+            reasoning: None,
+            tool_calls: Vec::new(),
+        });
+        messages.push(ChatMessage::User(
+            "Which word did I ask you to remember? One word.".into(),
+        ));
+        assert!(resumable(ProviderKind::ClaudeCode, Some("live-test"), &messages).is_some());
+        let second = complete(
+            &settings,
+            &provider,
+            "haiku",
+            &messages,
+            Some("live-test"),
+            Some(&turn),
+            &mut rx,
+            |_| {},
+        )
+        .await
+        .unwrap();
+        println!(
+            "second: {:?} ({} in / {} out)",
+            second.text, second.usage.input_tokens, second.usage.output_tokens
+        );
+        assert!(second.text.to_lowercase().contains("lantern"));
+    }
+
+    #[test]
+    fn resumes_only_an_unedited_chat() {
+        let key = Some("nil-agent-s-test");
+        remember(ProviderKind::Codex, key, Some("t9".into()), "Hello there");
+        let carry_on = vec![
+            ChatMessage::System("sys".into()),
+            ChatMessage::User("hi".into()),
+            ChatMessage::Assistant {
+                text: "Hello there".into(),
+                reasoning: None,
+                tool_calls: Vec::new(),
+            },
+            ChatMessage::User("next".into()),
+        ];
+        assert_eq!(
+            resumable(ProviderKind::Codex, key, &carry_on).as_deref(),
+            Some("t9")
+        );
+        assert_eq!(prompt_for(&carry_on, true, false), "next");
+
+        let edited = vec![ChatMessage::User("hi again".into())];
+        assert!(resumable(ProviderKind::Codex, key, &edited).is_none());
+        let fresh = prompt_for(&carry_on, false, false);
+        assert!(fresh.contains("User: hi") && fresh.ends_with("next") && !fresh.contains("sys"));
+    }
+}

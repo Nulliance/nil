@@ -428,6 +428,8 @@ impl AppState {
     }
 
     pub fn save(&self) {
+        // The snapshot is taken in turn too, so an older one never lands last
+        let _turn = SAVING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let snapshot = {
             let guard = self.data.lock().expect("state mutex poisoned");
             guard.clone()
@@ -976,6 +978,10 @@ fn load_persisted_state() -> Option<PersistedState> {
     }
     Some(persisted)
 }
+
+/// Saves come from many tasks at once, and each writes through the same
+/// temporary files, so they take turns; two at once could mix their bytes.
+static SAVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn save_persisted_state(state: &PersistedState) -> std::io::Result<()> {
     let dir = data_dir_for(&state.bootstrap.settings);

@@ -12,6 +12,7 @@ use chrono::Local;
 use tokio::sync::watch;
 
 use crate::{
+    cli_agents::AgentTurn,
     mcp,
     protocol::{
         AppSettings, BackendEvent, BotDto, EntryDto, EntryKindDto, ReactionDto, StepDto,
@@ -542,6 +543,10 @@ async fn run_single_turn(
         tool_defs.push(remote.definition.clone());
     }
 
+    // Claude Code and Codex run the turn themselves, under the same permissions
+    let (edit, run, web, _) = tools::session_permissions(&state, bot_id, true);
+    let agent_turn =
+        AgentTurn::new(workspace.clone(), (edit, run, web), &settings.permissions);
     let tool_ctx = ToolContext {
         state: state.clone(),
         session_id,
@@ -582,6 +587,7 @@ async fn run_single_turn(
             &messages,
             &tool_defs,
             Some(&cache_key),
+            Some(&agent_turn),
             cancel,
             move |delta| match delta {
                 StreamDelta::Thinking(chunk) => {
@@ -905,6 +911,7 @@ Assistant: {}",
             &req_msgs,
             &[],
             None,
+            None,
             &mut rx,
             |_| {},
         )
@@ -1079,6 +1086,13 @@ pub async fn run_subagent(
     let skills_on = EnabledSkills::for_session(&state, bot_id);
     // Subagents do not recursively spawn sub-subagents or need bot archive recall
     let tool_defs = tools::builtin_tool_definitions(&settings, &skills_on, false, false);
+    let (edit, run, web, _) = tools::session_permissions(
+        &state,
+        bot_id,
+        settings.subagents.inherit_permissions,
+    );
+    let agent_turn =
+        AgentTurn::new(workspace.clone(), (edit, run, web), &settings.permissions);
     let tool_ctx = ToolContext {
         state: state.clone(),
         session_id,
@@ -1136,6 +1150,7 @@ pub async fn run_subagent(
                 &messages,
                 &tool_defs,
                 Some(&sub_cache_key),
+                Some(&agent_turn),
                 &mut sub_cancel,
                 |_| {},
             ) => res,
@@ -1369,6 +1384,7 @@ pub async fn compact_session(state: Arc<AppState>, session_id: u32) -> Result<()
         &append_messages,
         &[],
         Some(&cache_key),
+        None,
         &mut rx,
         |_| {},
     )
@@ -1548,6 +1564,7 @@ async fn extract_memory_facts_with_utility(
         model,
         &messages,
         &[],
+        None,
         None,
         &mut rx,
         |_| {},

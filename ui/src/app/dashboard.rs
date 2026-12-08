@@ -236,9 +236,9 @@ fn MachinePanel(store: Store, frame: Frame) -> impl IntoView {
         store.settings.with(|s| {
             let ready = s.providers.iter().filter(|p| p.is_configured()).count();
             if ready == 0 {
-                "No API keys saved".to_string()
+                "None connected yet".to_string()
             } else {
-                format!("{ready} of {} configured", s.providers.len())
+                format!("{ready} of {} connected", s.providers.len())
             }
         })
     });
@@ -261,7 +261,7 @@ fn MachinePanel(store: Store, frame: Frame) -> impl IntoView {
         <Panel title="This machine">
             <div class="list">
                 <Link title="Model server" meta=server state=server_state on_press=go_settings(SettingsTab::Providers) />
-                <Link title="Cloud providers" meta=providers on_press=go_settings(SettingsTab::Providers) />
+                <Link title="Providers" meta=providers on_press=go_settings(SettingsTab::Providers) />
                 <Link title="MCP servers" meta=mcp on_press=go_settings(SettingsTab::Tools) />
                 <Link title="Agent capabilities" meta=skills on_press=go(View::Skills) />
                 <Link title="Memory" meta=memory on_press=go(View::Memory) />

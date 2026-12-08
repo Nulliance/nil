@@ -1471,3 +1471,225 @@
   color: var(--ink-3);
   font-size: var(--size-sm);
 }
+
+/* ---------- Providers: grouped lines that open one at a time ---------- */
+
+.providers {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.providers__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+}
+
+.providers__count,
+.providers__none {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: var(--size-control);
+}
+
+.providers__find {
+  flex: 0 1 280px;
+  min-width: 0;
+}
+
+.provider-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.provider + .provider {
+  background: var(--fill-seam) top / 100% 2px no-repeat;
+}
+
+.provider__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) 0;
+}
+
+.provider__open {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  min-height: calc(var(--control-md) + var(--space-3));
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  corner-shape: var(--corner);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--quick) var(--ease);
+}
+
+.provider__open:hover,
+.provider__open:focus-visible {
+  background: rgb(var(--key) / 0.08);
+}
+
+.provider__open > .icon {
+  flex: none;
+  color: var(--ink-3);
+  transition: transform var(--quick) var(--ease);
+}
+
+.provider.is-open .provider__open > .icon {
+  transform: rotate(90deg);
+}
+
+.provider__text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.provider__name {
+  color: var(--ink);
+  font-size: var(--size-control);
+  font-weight: var(--weight-medium);
+}
+
+.provider__blurb {
+  overflow: hidden;
+  color: var(--ink-3);
+  font-size: var(--size-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.provider__status {
+  display: flex;
+  flex: 0 1 auto;
+  justify-content: flex-end;
+  min-width: 0;
+  max-width: 45%;
+}
+
+.provider__status .status {
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.provider__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-1) var(--space-2) var(--space-3)
+    calc(var(--space-2) + var(--mark-lg) + var(--space-3));
+  animation: provider-open var(--glide) var(--ease);
+}
+
+@keyframes provider-open {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+.provider__note {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: var(--size-sm);
+}
+
+.provider__note code {
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: var(--size-xs);
+}
+
+.provider__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+/* Narrow: the reading moves under the name, and the fields use the full width */
+@media (max-width: 560px) {
+  .provider__status {
+    display: none;
+  }
+
+  .provider__body {
+    padding-left: var(--space-2);
+  }
+}
+
+/* ---------- Permissions: a mode, then each permission, lists and limits ---------- */
+
+.permissions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.access {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.access__each {
+  display: flex;
+  flex-direction: column;
+  padding-top: var(--space-3);
+  background: var(--fill-seam) top / 100% 2px no-repeat;
+}
+
+.access__label {
+  margin: 0 0 var(--space-1);
+  color: var(--ink-3);
+  font-size: var(--size-xs);
+  font-weight: var(--weight-medium);
+}
+
+.access .setting {
+  padding: var(--space-1) 0;
+}
+
+.command-lists {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
+  gap: var(--space-4) var(--space-5);
+}
+
+.command-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.command-list__title {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--size-control);
+  font-weight: var(--weight-medium);
+}
+
+.command-list__line {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: var(--size-sm);
+}
+
+.command-list__empty {
+  color: var(--ink-3);
+  font-size: var(--size-sm);
+}

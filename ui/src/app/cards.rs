@@ -9,7 +9,8 @@ use super::{
     Frame,
 };
 use crate::components::{
-    Button, Glyph, Mark, ModelChoice, ModelPicker, Panel, Row, Size, State, Switch, Tone,
+    option_cards, Button, Glyph, Mark, ModelChoice, ModelPicker, Panel, Row, Size, State, Switch,
+    Tone,
 };
 
 /// The heading of a tab. Every one is set the same way, at the top of the page
@@ -218,6 +219,9 @@ pub fn BotPicker(store: Store, chosen: RwSignal<u32>) -> impl IntoView {
 pub fn Setting(
     #[prop(into)] label: String,
     on: RwSignal<bool>,
+    /// What switching it does, in a line under its name.
+    #[prop(into, optional)]
+    hint: Option<String>,
     /// Why it cannot be switched, where it cannot.
     #[prop(into, optional)]
     blocked: Signal<Option<String>>,
@@ -228,7 +232,12 @@ pub fn Setting(
         <div class="setting">
             <span class="setting__name">
                 {label}
-                {move || blocked.get().map(|why| view! { <small>{why}</small> })}
+                {move || {
+                    blocked
+                        .get()
+                        .or_else(|| hint.clone())
+                        .map(|line| view! { <small>{line}</small> })
+                }}
             </span>
             {move || {
                 view! { <Switch label=name.clone() on=on disabled=blocked.with(Option::is_some) /> }
@@ -260,7 +269,92 @@ pub fn ModelPanel(choice: ModelChoice) -> impl IntoView {
     }
 }
 
-/// What may be done without asking.
+/// How much is done without asking, as one of a few named modes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AccessMode {
+    Ask,
+    Edits,
+    Auto,
+}
+
+const ACCESS_MODES: [(&str, Glyph, &str, AccessMode); 3] = [
+    (
+        "Ask first",
+        Glyph::Shield,
+        "Reads and searches on its own. Asks before it changes a file or runs a command.",
+        AccessMode::Ask,
+    ),
+    (
+        "Edit freely",
+        Glyph::Edit,
+        "Changes files in its folder on its own. Still asks before it runs a command.",
+        AccessMode::Edits,
+    ),
+    (
+        "Full auto",
+        Glyph::Terminal,
+        "Changes files and runs commands on its own. Blocked commands are still refused.",
+        AccessMode::Auto,
+    ),
+];
+
+/// What may be done without asking: a mode to pick, and each permission on its
+/// own beneath it. A mix no mode names shows as custom.
+#[component]
+pub fn AccessModes(
+    edit: RwSignal<bool>,
+    run: RwSignal<bool>,
+    #[prop(optional)] web: Option<RwSignal<bool>>,
+) -> impl IntoView {
+    let mode = Signal::derive(move || {
+        if web.is_some_and(|web| !web.get()) {
+            return None;
+        }
+        match (edit.get(), run.get()) {
+            (false, false) => Some(AccessMode::Ask),
+            (true, false) => Some(AccessMode::Edits),
+            (true, true) => Some(AccessMode::Auto),
+            (false, true) => None,
+        }
+    });
+    let choose = Callback::new(move |mode: AccessMode| {
+        edit.set(mode != AccessMode::Ask);
+        run.set(mode == AccessMode::Auto);
+        if let Some(web) = web {
+            web.set(true);
+        }
+    });
+
+    view! {
+        <div class="access">
+            {option_cards("How much it does on its own", &ACCESS_MODES, mode, choose)}
+            <div class="access__each">
+                <p class="access__label">
+                    {move || if mode.get().is_some() { "Or set each one" } else { "Your own mix" }}
+                </p>
+                <Setting
+                    label="Edit files"
+                    hint="Only in its folder. Every edit can be undone from the chat."
+                    on=edit
+                />
+                <Setting
+                    label="Run commands"
+                    hint="Commands on the always-allowed list run either way."
+                    on=run
+                />
+                {web.map(|web| view! {
+                    <Setting
+                        label="Search and read the web"
+                        hint="Looks things up and opens pages, without signing in anywhere."
+                        on=web
+                    />
+                })}
+            </div>
+        </div>
+    }
+}
+
+/// What may be done without asking, on a panel of its own.
 #[component]
 pub fn PermissionsPanel(
     edit: RwSignal<bool>,
@@ -268,10 +362,11 @@ pub fn PermissionsPanel(
     #[prop(optional)] web: Option<RwSignal<bool>>,
 ) -> impl IntoView {
     view! {
-        <Panel title="Permissions" subtitle="Without asking first">
-            <Setting label="Edit files" on=edit />
-            <Setting label="Run commands" on=run />
-            {web.map(|web| view! { <Setting label="Search & fetch the web" on=web /> })}
+        <Panel title="Permissions" subtitle="What it does without asking you first">
+            {match web {
+                Some(web) => view! { <AccessModes edit=edit run=run web=web /> }.into_any(),
+                None => view! { <AccessModes edit=edit run=run /> }.into_any(),
+            }}
         </Panel>
     }
 }
@@ -293,12 +388,11 @@ pub fn ProviderNotice(
                     {move || {
                         missing
                             .get()
-                            .map(|name| format!("{name} has no API key saved yet."))
                             .unwrap_or_default()
                     }}
                 </span>
                 <Button
-                    label="Add key"
+                    label="Set up"
                     tone=Tone::Quiet
                     size=Size::Small
                     icon=Glyph::Key

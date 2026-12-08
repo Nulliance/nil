@@ -2,7 +2,7 @@
 //! local models or user-added custom models from Settings.
 
 use crate::{
-    backend::{CustomModelConfig, MakerBrand, NamedModel, OPENCODE_GO_ID},
+    backend::{CustomModelConfig, MakerBrand, NamedModel, CLAUDE_CODE_ID, CODEX_ID, OPENCODE_GO_ID},
     components::{Brand, Model, Provider},
 };
 
@@ -27,6 +27,13 @@ pub const ANTHROPIC_PROVIDER: &str = "Anthropic";
 pub const OPENAI_PROVIDER: &str = "OpenAI";
 pub const GOOGLE_PROVIDER: &str = "Google";
 pub const OPENCODE_GO_PROVIDER: &str = "OpenCode Go";
+pub const CLAUDE_CODE_PROVIDER: &str = "Claude Code";
+pub const CODEX_PROVIDER: &str = "Codex";
+
+/// Model ids run by the Claude Code and Codex programs carry these prefixes; the
+/// backend hands the rest to the program as its model.
+pub const CLAUDE_CODE_PREFIX: &str = "claude-code/";
+pub const CODEX_PREFIX: &str = "codex/";
 
 /// Picker IDs for Go models carry this prefix so they never collide with the same model
 /// sold directly (Go also serves `claude-haiku-5-5`, `gpt-6-luna`…). The backend strips it.
@@ -46,6 +53,8 @@ fn provider_by_name(name: &str) -> Provider {
         OPENAI_PROVIDER => provider(OPENAI_PROVIDER, Some(GPT)),
         GOOGLE_PROVIDER => provider(GOOGLE_PROVIDER, Some(GEMINI)),
         OPENCODE_GO_PROVIDER => provider(OPENCODE_GO_PROVIDER, Some(OPENCODE)),
+        CLAUDE_CODE_PROVIDER => provider(CLAUDE_CODE_PROVIDER, Some(CLAUDE)),
+        CODEX_PROVIDER => provider(CODEX_PROVIDER, Some(GPT)),
         other => provider(other, None),
     }
 }
@@ -100,6 +109,10 @@ pub fn catalog(
             GEMINI,
             GOOGLE_PROVIDER,
         ),
+        builtin("claude-code/opus", "Opus in Claude Code", CLAUDE, CLAUDE_CODE_PROVIDER),
+        builtin("claude-code/sonnet", "Sonnet in Claude Code", CLAUDE, CLAUDE_CODE_PROVIDER),
+        builtin("claude-code/haiku", "Haiku in Claude Code", CLAUDE, CLAUDE_CODE_PROVIDER),
+        builtin("codex/default", "Codex", GPT, CODEX_PROVIDER),
     ];
 
     for local_id in discovered_local {
@@ -194,6 +207,12 @@ pub fn provider_id_for(models: &[Model], id: &str) -> Option<&'static str> {
     if id.starts_with(OPENCODE_GO_PREFIX) {
         return Some(OPENCODE_GO_ID);
     }
+    if id.starts_with(CLAUDE_CODE_PREFIX) {
+        return Some(CLAUDE_CODE_ID);
+    }
+    if id.starts_with(CODEX_PREFIX) {
+        return Some(CODEX_ID);
+    }
     let model = models.iter().find(|m| m.id == id)?;
     match model.provider.name.as_str() {
         LOCAL_PROVIDER => None,
@@ -201,6 +220,8 @@ pub fn provider_id_for(models: &[Model], id: &str) -> Option<&'static str> {
         OPENAI_PROVIDER => Some("openai"),
         GOOGLE_PROVIDER => Some("google"),
         OPENCODE_GO_PROVIDER => Some(OPENCODE_GO_ID),
+        CLAUDE_CODE_PROVIDER => Some(CLAUDE_CODE_ID),
+        CODEX_PROVIDER => Some(CODEX_ID),
         _ => Some("custom"),
     }
 }

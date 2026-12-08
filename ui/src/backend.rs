@@ -135,10 +135,26 @@ pub enum ProviderKind {
     /// OpenCode Go subscription: OpenAI-compatible chat completions.
     #[serde(rename = "opencode_go")]
     OpenCodeGo,
+    /// The Claude Code program on this machine, signed in by itself.
+    ClaudeCode,
+    /// The Codex program on this machine, signed in by itself.
+    Codex,
+}
+
+impl ProviderKind {
+    /// Runs as a program on this machine, which signs in by itself, so it needs
+    /// no key.
+    pub fn is_program(self) -> bool {
+        matches!(self, Self::ClaudeCode | Self::Codex)
+    }
 }
 
 /// Provider ID of the built-in OpenCode Go entry.
 pub const OPENCODE_GO_ID: &str = "opencode-go";
+/// Provider ID of the built-in Claude Code entry.
+pub const CLAUDE_CODE_ID: &str = "claude-code";
+/// Provider ID of the built-in Codex entry.
+pub const CODEX_ID: &str = "codex";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderConfig {
@@ -152,7 +168,7 @@ pub struct ProviderConfig {
 
 impl ProviderConfig {
     pub fn is_configured(&self) -> bool {
-        self.enabled && !self.api_key.trim().is_empty()
+        self.enabled && (self.kind.is_program() || !self.api_key.trim().is_empty())
     }
 }
 
@@ -624,6 +640,22 @@ impl Default for AppSettings {
                     enabled: true,
                 },
                 ProviderConfig {
+                    id: CLAUDE_CODE_ID.into(),
+                    name: "Claude Code".into(),
+                    kind: ProviderKind::ClaudeCode,
+                    api_key: String::new(),
+                    base_url: String::new(),
+                    enabled: false,
+                },
+                ProviderConfig {
+                    id: CODEX_ID.into(),
+                    name: "Codex".into(),
+                    kind: ProviderKind::Codex,
+                    api_key: String::new(),
+                    base_url: String::new(),
+                    enabled: false,
+                },
+                ProviderConfig {
                     id: "custom".into(),
                     name: "Custom endpoint".into(),
                     kind: ProviderKind::OpenAiCompatible,
@@ -672,6 +704,10 @@ pub fn load_local_settings() -> AppSettings {
         .flatten()
         .and_then(|storage| storage.get_item(SETTINGS_STORAGE_KEY).ok().flatten())
         .and_then(|raw| serde_json::from_str::<AppSettings>(&raw).ok())
+        .map(|mut settings| {
+            settings.add_missing_providers();
+            settings
+        })
         .unwrap_or_default()
 }
 
@@ -695,6 +731,7 @@ pub fn save_local_settings(settings: &AppSettings) {
 }
 
 impl AppSettings {
+
     /// Appends built-in providers added after these settings were saved (e.g. OpenCode Go),
     /// keeping the user's own entries and their order untouched.
     pub fn add_missing_providers(&mut self) {

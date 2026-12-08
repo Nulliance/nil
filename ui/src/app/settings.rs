@@ -6,8 +6,9 @@
 use leptos::prelude::*;
 
 use super::{
-    cards::{ModelPanel, PageHead, PermissionsPanel, Setting},
+    cards::{AccessModes, ModelPanel, PageHead, Setting},
     layout::Layout,
+    models,
     store::Store,
     Frame, View,
 };
@@ -19,8 +20,8 @@ use crate::{
         REASONING_EFFORTS, RESPONSE_STYLES, SHELL_KINDS, WEB_SEARCH_PROVIDERS,
     },
     components::{
-        choices, icon_choices, Button, Chip, Glyph, Panel, Size, State, Status, Switch, TextField,
-        Tone,
+        choices, icon_choices, Brand, BrandMark, Button, Chip, Glyph, Icon, Panel, Size, State,
+        Status, Switch, TextField, Tone,
     },
     theme::{Appearance, SKIN_CHOICES, THEME_CHOICES},
 };
@@ -153,10 +154,10 @@ pub fn Settings(store: Store, frame: Frame, appearance: Appearance) -> impl Into
     let tab = frame.settings_tab;
     let subtitle = Signal::derive(move || match tab.get() {
         SettingsTab::General => "Looks, composer behavior, profile and notifications",
-        SettingsTab::Providers => "Cloud API keys and your local model server",
+        SettingsTab::Providers => "Model servers, apps you are signed in to, and API keys",
         SettingsTab::Models => "Default models, reasoning depth and custom entries",
         SettingsTab::Workspace => "Default project folder, allowed paths and shell",
-        SettingsTab::Permissions => "What chats and new bots may do without asking",
+        SettingsTab::Permissions => "What happens on its own, and what waits for you",
         SettingsTab::Tools => "MCP tool servers and web search backends",
         SettingsTab::Automation => "How memory is kept and when schedules run",
         SettingsTab::System => "Backend status, logs, export and reset",
@@ -355,8 +356,230 @@ fn GeneralSection(store: Store, appearance: Appearance) -> impl IntoView {
 
 // ---------- 2. Providers ----------
 
+/// Where a provider runs, which sets how it is grouped and set up.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    /// A program on this machine with its own sign-in (Claude Code, Codex).
+    Program,
+    /// A cloud API reached with a key.
+    Cloud,
+}
+
+fn reach_of(kind: ProviderKind) -> Reach {
+    if kind.is_program() {
+        Reach::Program
+    } else {
+        Reach::Cloud
+    }
+}
+
+/// The logo for a provider, if it has one.
+fn brand_of(kind: ProviderKind) -> Option<Brand> {
+    match kind {
+        ProviderKind::Anthropic | ProviderKind::ClaudeCode => Some(models::CLAUDE),
+        ProviderKind::OpenAi | ProviderKind::Codex => Some(models::GPT),
+        ProviderKind::Google => Some(models::GEMINI),
+        ProviderKind::OpenCodeGo => Some(models::OPENCODE),
+        ProviderKind::OpenAiCompatible => None,
+    }
+}
+
+/// One line on what a provider is.
+fn blurb_of(kind: ProviderKind) -> &'static str {
+    match kind {
+        ProviderKind::Anthropic => "Claude models, with your API key",
+        ProviderKind::OpenAi => "GPT models, with your API key",
+        ProviderKind::Google => "Gemini models, with your API key",
+        ProviderKind::OpenCodeGo => "Open coding models on a monthly plan",
+        ProviderKind::OpenAiCompatible => "Any OpenAI-compatible gateway, such as OpenRouter",
+        ProviderKind::ClaudeCode => "Your Claude plan, through the Claude Code app",
+        ProviderKind::Codex => "Your ChatGPT plan, through the Codex app",
+    }
+}
+
+/// Whether a name or line matches what is typed in the filter.
+fn matches(filter: &str, name: &str, blurb: &str) -> bool {
+    let needle = filter.trim().to_lowercase();
+    needle.is_empty()
+        || name.to_lowercase().contains(&needle)
+        || blurb.to_lowercase().contains(&needle)
+}
+
+const LOCAL_NAME: &str = "Local model server";
+const LOCAL_BLURB: &str = "Ollama, LM Studio, vLLM or llama.cpp; works offline";
+const LOCAL_KEY: &str = "local";
+
 #[component]
 fn ProvidersSection(store: Store) -> impl IntoView {
+    // One provider open at a time keeps a long list short
+    let open = RwSignal::new(None::<String>);
+    let filter = RwSignal::new(String::new());
+
+    let listed = Memo::new(move |_| {
+        store.settings.with(|s| {
+            s.providers
+                .iter()
+                .map(|p| (p.id.clone(), p.name.clone(), p.kind))
+                .collect::<Vec<_>>()
+        })
+    });
+    let ids_for = move |reach: Reach| {
+        Memo::new(move |_| {
+            let typed = filter.get();
+            listed.with(|all| {
+                all.iter()
+                    .filter(|(_, name, kind)| {
+                        reach_of(*kind) == reach && matches(&typed, name, blurb_of(*kind))
+                    })
+                    .map(|(id, ..)| id.clone())
+                    .collect::<Vec<_>>()
+            })
+        })
+    };
+    let program_ids = ids_for(Reach::Program);
+    let cloud_ids = ids_for(Reach::Cloud);
+    let local_shown = Memo::new(move |_| filter.with(|f| matches(f, LOCAL_NAME, LOCAL_BLURB)));
+    let here_shown =
+        Signal::derive(move || local_shown.get() || !program_ids.with(Vec::is_empty));
+    let nothing = Signal::derive(move || !here_shown.get() && cloud_ids.with(Vec::is_empty));
+
+    let summary = Signal::derive(move || {
+        let (ready, total) = store.settings.with(|s| {
+            let ready = s.providers.iter().filter(|p| p.is_configured()).count();
+            (ready, s.providers.len())
+        });
+        let local = usize::from(!store.discovered_local_models.with(Vec::is_empty));
+        match ready + local {
+            0 => "Nothing is connected yet. Open a provider below to set it up.".to_string(),
+            n => format!("{n} of {} connected", total + 1),
+        }
+    });
+
+    view! {
+        <div class="providers">
+            <div class="providers__bar">
+                <p class="providers__count">{summary}</p>
+                <div class="providers__find">
+                    <TextField
+                        label="Find a provider"
+                        hide_label=true
+                        value=filter
+                        placeholder="Find a provider"
+                        icon=Glyph::Search
+                        clearable=true
+                    />
+                </div>
+            </div>
+
+            <Show when=move || here_shown.get()>
+                <Panel
+                    title="On this machine"
+                    subtitle="A model server here, or an app you are already signed in to"
+                >
+                    <div class="provider-list">
+                        <Show when=move || local_shown.get()>
+                            <LocalServerRow store=store open=open />
+                        </Show>
+                        <For each=move || program_ids.get() key=|id| id.clone() let:provider_id>
+                            <ProviderRow store=store provider_id=provider_id open=open />
+                        </For>
+                    </div>
+                </Panel>
+            </Show>
+
+            <Show when=move || !cloud_ids.with(Vec::is_empty)>
+                <Panel title="In the cloud" subtitle="Your own API keys, each sent only to its provider">
+                    <div class="provider-list">
+                        <For each=move || cloud_ids.get() key=|id| id.clone() let:provider_id>
+                            <ProviderRow store=store provider_id=provider_id open=open />
+                        </For>
+                    </div>
+                </Panel>
+            </Show>
+
+            <Show when=move || nothing.get()>
+                <p class="providers__none">"No provider matches that."</p>
+            </Show>
+        </div>
+    }
+}
+
+/// A provider's line: its logo, what it is, how it stands and a switch. It
+/// opens to show how it is set up.
+#[component]
+fn ProviderLine(
+    id: String,
+    #[prop(into)] name: String,
+    blurb: &'static str,
+    brand: Option<Brand>,
+    #[prop(into)] state: Signal<State>,
+    #[prop(into)] status: Signal<String>,
+    /// Switches the provider on or off, where it can be.
+    #[prop(optional)]
+    on: Option<RwSignal<bool>>,
+    open: RwSignal<Option<String>>,
+    children: ChildrenFn,
+) -> impl IntoView {
+    let is_open = {
+        let id = id.clone();
+        Memo::new(move |_| open.with(|o| o.as_deref() == Some(id.as_str())))
+    };
+    let toggle = {
+        let id = id.clone();
+        move |_| {
+            open.update(|o| {
+                *o = if o.as_deref() == Some(id.as_str()) {
+                    None
+                } else {
+                    Some(id.clone())
+                };
+            });
+        }
+    };
+    let body_id = format!("provider-{id}");
+    let switch_label = format!("Use {name}");
+    let mark = match brand {
+        Some(brand) => view! { <BrandMark brand=Some(brand) /> }.into_any(),
+        None if id == LOCAL_KEY => view! { <BrandMark brand=None /> }.into_any(),
+        None => view! {
+            <span class="brand-mark" aria-hidden="true"><Icon glyph=Glyph::Plug /></span>
+        }
+        .into_any(),
+    };
+
+    view! {
+        <div class="provider" class:is-open=move || is_open.get()>
+            <div class="provider__head">
+                <button
+                    type="button"
+                    class="provider__open"
+                    aria-expanded=move || is_open.get().to_string()
+                    aria-controls=body_id.clone()
+                    on:click=toggle
+                >
+                    {mark}
+                    <span class="provider__text">
+                        <span class="provider__name">{name}</span>
+                        <span class="provider__blurb">{blurb}</span>
+                    </span>
+                    <span class="provider__status">
+                        <Status state=state label=status />
+                    </span>
+                    <Icon glyph=Glyph::Chevron />
+                </button>
+                {on.map(|on| view! { <Switch label=switch_label on=on /> })}
+            </div>
+            <Show when=move || is_open.get()>
+                <div class="provider__body" id=body_id.clone()>
+                    {children()}
+                </div>
+            </Show>
+        </div>
+    }
+}
+
+#[component]
+fn LocalServerRow(store: Store, open: RwSignal<Option<String>>) -> impl IntoView {
     let protocol = bind_copy(
         store.settings,
         |s| s.local_server.protocol,
@@ -386,8 +609,8 @@ fn ProvidersSection(store: Store) -> impl IntoView {
         })
     });
 
-    let local_check = Memo::new(move |_| store.check_status("local"));
-    let local_state = Signal::derive(move || {
+    let local_check = Memo::new(move |_| store.check_status(LOCAL_KEY));
+    let state = Signal::derive(move || {
         if let Some(check) = local_check.get() {
             check.state
         } else if store.server_unreached() {
@@ -396,93 +619,82 @@ fn ProvidersSection(store: Store) -> impl IntoView {
             State::Idle
         }
     });
-    let local_label = Signal::derive(move || {
+    let status = Signal::derive(move || {
         if let Some(check) = local_check.get() {
             check.message
         } else if store.server_unreached() {
-            "Local server unreachable".to_string()
-        } else if store.backend_connected.get() {
-            "Not checked yet".to_string()
+            "Unreachable".to_string()
         } else {
-            "Ready for desktop backend".to_string()
+            "Not checked".to_string()
         }
     });
     let test_local = Callback::new(move |()| store.test_local_server());
 
-    let provider_ids = Memo::new(move |_| {
-        store
-            .settings
-            .with(|s| s.providers.iter().map(|p| p.id.clone()).collect::<Vec<_>>())
-    });
-
     view! {
-        <div class="cards cards--wide">
-            <Panel
-                title="Local model server"
-                subtitle="Runs on this machine, works offline"
-                fault=Signal::derive(move || local_state.get() == State::Fault)
-                working=Signal::derive(move || local_state.get() == State::Working)
-                footer=move || view! {
-                    <Status state=local_state label=local_label />
-                    <Button
-                        label="Test & refresh models"
-                        size=Size::Small
-                        icon=Glyph::Refresh
-                        on_press=test_local
-                    />
-                }
-            >
-                <div class="form">
-                    <div class="field">
-                        <span class="field__label">"Protocol"</span>
-                        <div class="choice-row" role="group" aria-label="Local server protocol">
-                            {choices(&LOCAL_PROTOCOLS, protocol)}
-                        </div>
+        <ProviderLine
+            id=LOCAL_KEY.to_string()
+            name=LOCAL_NAME
+            blurb=LOCAL_BLURB
+            brand=None
+            state=state
+            status=status
+            open=open
+        >
+            <div class="form">
+                <div class="field">
+                    <span class="field__label">"Protocol"</span>
+                    <div class="choice-row" role="group" aria-label="Local server protocol">
+                        {choices(&LOCAL_PROTOCOLS, protocol)}
                     </div>
-                    <TextField
-                        label="Base URL"
-                        value=local_url
-                        placeholder="http://localhost:11434"
-                        error=local_url_error
-                        mono=true
-                        clearable=true
-                    />
-                    <TextField
-                        label="API key (optional)"
-                        value=local_key
-                        placeholder="Leave blank unless your server requires a bearer token"
-                        icon=Glyph::Key
-                        secret=true
-                        mono=true
-                        clearable=true
-                    />
-                    <Setting label="Discover local models on startup" on=auto_discover />
-                    <Show when=move || !store.discovered_local_models.with(Vec::is_empty)>
-                        <div class="files">
-                            <For
-                                each=move || store.discovered_local_models.get()
-                                key=|m| m.clone()
-                                let:model_id
-                            >
-                                <Chip label=model_id icon=Glyph::Machine />
-                            </For>
-                        </div>
-                    </Show>
                 </div>
-            </Panel>
-
-            <For each=move || provider_ids.get() key=|id| id.clone() let:provider_id>
-                <ProviderCard store=store provider_id=provider_id />
-            </For>
-        </div>
-        <p class="group__more">
-            "API keys are stored securely on this machine and are sent only to their chosen provider."
-        </p>
+                <TextField
+                    label="Address"
+                    value=local_url
+                    placeholder="http://localhost:11434"
+                    error=local_url_error
+                    mono=true
+                    clearable=true
+                />
+                <TextField
+                    label="API key (optional)"
+                    value=local_key
+                    placeholder="Only if your server asks for one"
+                    icon=Glyph::Key
+                    secret=true
+                    mono=true
+                    clearable=true
+                />
+                <Setting label="Look for local models when the app starts" on=auto_discover />
+                <Show when=move || !store.discovered_local_models.with(Vec::is_empty)>
+                    <div class="files">
+                        <For
+                            each=move || store.discovered_local_models.get()
+                            key=|m| m.clone()
+                            let:model_id
+                        >
+                            <Chip label=model_id icon=Glyph::Machine />
+                        </For>
+                    </div>
+                </Show>
+            </div>
+            <div class="provider__actions">
+                <Button
+                    label="Test & refresh models"
+                    size=Size::Small
+                    icon=Glyph::Refresh
+                    on_press=test_local
+                />
+            </div>
+        </ProviderLine>
     }
 }
 
 #[component]
-fn ProviderCard(store: Store, provider_id: String) -> impl IntoView {
+fn ProviderRow(
+    store: Store,
+    provider_id: String,
+    open: RwSignal<Option<String>>,
+) -> impl IntoView {
     let initial = store
         .settings
         .with_untracked(|s| s.providers.iter().find(|p| p.id == provider_id).cloned())
@@ -494,15 +706,16 @@ fn ProviderCard(store: Store, provider_id: String) -> impl IntoView {
             base_url: String::new(),
             enabled: false,
         });
+    let kind = initial.kind;
+    let program = kind.is_program();
 
-    let id_for_sync = provider_id.clone();
     let enabled = RwSignal::new(initial.enabled);
     let api_key = RwSignal::new(initial.api_key.clone());
     let base_url = RwSignal::new(initial.base_url.clone());
 
-    // Keep fields synchronized on reset/import
+    // Keep fields in step with settings that change elsewhere (reset, import)
     {
-        let id = id_for_sync.clone();
+        let id = provider_id.clone();
         Effect::new(move |_| {
             if let Some(p) = store
                 .settings
@@ -520,9 +733,9 @@ fn ProviderCard(store: Store, provider_id: String) -> impl IntoView {
             }
         });
     }
-    // Persist edits back into store.settings
+    // Write edits back into settings
     {
-        let id = id_for_sync.clone();
+        let id = provider_id.clone();
         Effect::new(move |_| {
             let en = enabled.get();
             let key = api_key.get();
@@ -539,104 +752,141 @@ fn ProviderCard(store: Store, provider_id: String) -> impl IntoView {
         });
     }
 
+    let test_id = provider_id.clone();
+    let test = Callback::new(move |()| store.test_provider(test_id.clone()));
+    // A program is looked for as soon as it is switched on
+    if program {
+        Effect::new(move |was_on: Option<bool>| {
+            let on = enabled.get();
+            if on && was_on == Some(false) {
+                test.run(());
+            }
+            on
+        });
+    }
+
     let check_id = provider_id.clone();
     let check = Memo::new(move |_| store.check_status(&check_id));
+    let has_key = Signal::derive(move || !api_key.with(|k| k.trim().is_empty()));
     let state = Signal::derive(move || {
-        if let Some(c) = check.get() {
-            c.state
-        } else {
+        if !enabled.get() {
             State::Idle
+        } else {
+            check.get().map_or(State::Idle, |c| c.state)
         }
     });
-    let status_label = Signal::derive(move || {
-        if let Some(c) = check.get() {
+    let status = Signal::derive(move || {
+        if !enabled.get() {
+            "Off".to_string()
+        } else if let Some(c) = check.get() {
             c.message
-        } else if !enabled.get() {
-            "Disabled".to_string()
-        } else if api_key.with(|k| k.trim().is_empty()) {
-            "Not configured".to_string()
-        } else {
+        } else if program {
+            "Not checked".to_string()
+        } else if has_key.get() {
             "Key saved".to_string()
+        } else {
+            "Needs a key".to_string()
         }
     });
 
     let url_error = Signal::derive(move || {
         base_url.with(|u| {
             let u = u.trim();
-            (!u.is_empty() && !u.starts_with("http://") && !u.starts_with("https://"))
-                .then(|| "Start the URL with http:// or https://".to_string())
+            (!program && !u.is_empty() && !u.starts_with("http://") && !u.starts_with("https://"))
+                .then(|| "Start the address with http:// or https://".to_string())
         })
     });
 
-    let key_placeholder = match initial.kind {
+    let key_placeholder = match kind {
         ProviderKind::Anthropic => "sk-ant-…",
         ProviderKind::OpenAi => "sk-…",
         ProviderKind::Google => "AIza…",
-        ProviderKind::OpenAiCompatible => "Bearer token or API key",
         ProviderKind::OpenCodeGo => "OpenCode API key",
+        _ => "Bearer token or API key",
     };
-    let url_placeholder = match initial.kind {
+    let url_placeholder = match kind {
         ProviderKind::Anthropic => "https://api.anthropic.com",
         ProviderKind::OpenAi => "https://api.openai.com/v1",
         ProviderKind::Google => "https://generativelanguage.googleapis.com",
-        ProviderKind::OpenAiCompatible => "https://openrouter.ai/api/v1",
         ProviderKind::OpenCodeGo => "https://opencode.ai/inference/go",
+        ProviderKind::ClaudeCode | ProviderKind::Codex => "Found on its own",
+        ProviderKind::OpenAiCompatible => "https://openrouter.ai/api/v1",
     };
-    let subtitle = match initial.kind {
-        ProviderKind::Anthropic => "Claude models",
-        ProviderKind::OpenAi => "GPT models",
-        ProviderKind::Google => "Gemini models",
-        ProviderKind::OpenAiCompatible => "OpenAI-compatible proxy or gateway",
-        ProviderKind::OpenCodeGo => "Open coding models on a monthly plan",
+    let program_name = if kind == ProviderKind::ClaudeCode {
+        "claude"
+    } else {
+        "codex"
     };
-
-    let test_id = provider_id.clone();
-    let test = Callback::new(move |()| store.test_provider(test_id.clone()));
     let clear_key = Callback::new(move |()| api_key.set(String::new()));
-    let has_key = Signal::derive(move || !api_key.with(|k| k.trim().is_empty()));
-    let name = initial.name.clone();
-    let switch_label = format!("Enable {}", initial.name);
 
     view! {
-        <Panel
-            title=name
-            subtitle=subtitle
-            working=Signal::derive(move || state.get() == State::Working)
-            fault=Signal::derive(move || state.get() == State::Fault)
-            actions=move || view! { <Switch label=switch_label.clone() on=enabled /> }
-            footer=move || view! {
-                <Status state=state label=status_label />
+        <ProviderLine
+            id=provider_id.clone()
+            name=initial.name.clone()
+            blurb=blurb_of(kind)
+            brand=brand_of(kind)
+            state=state
+            status=status
+            on=enabled
+            open=open
+        >
+            {if program {
+                view! {
+                    <p class="provider__note">
+                        "Runs the official "<code>{program_name}</code>
+                        " program on this computer, signed in as you. Sign in once by running "
+                        <code>{program_name}</code>
+                        " in a terminal. Nil Agent never reads or copies that sign-in, which is what keeps your account safe."
+                    </p>
+                    <p class="provider__note">
+                        "It works in the chat's folder with its own tools, under the chat's permissions. It can't stop to ask, so anything that would need asking is declined."
+                    </p>
+                    <TextField
+                        label="Program path (optional)"
+                        value=base_url
+                        placeholder=url_placeholder
+                        icon=Glyph::Terminal
+                        mono=true
+                        clearable=true
+                    />
+                }
+                .into_any()
+            } else {
+                view! {
+                    <div class="form">
+                        <TextField
+                            label="API key"
+                            value=api_key
+                            placeholder=key_placeholder
+                            icon=Glyph::Key
+                            secret=true
+                            mono=true
+                        />
+                        <TextField
+                            label="Address"
+                            value=base_url
+                            placeholder=url_placeholder
+                            error=url_error
+                            mono=true
+                            clearable=true
+                        />
+                    </div>
+                }
+                .into_any()
+            }}
+            <div class="provider__actions">
                 <Show when=move || has_key.get()>
                     <Button label="Clear key" tone=Tone::Quiet size=Size::Small on_press=clear_key />
                 </Show>
                 <Button
-                    label="Test connection"
+                    label=if program { "Check" } else { "Test connection" }
                     size=Size::Small
-                    disabled=Signal::derive(move || !enabled.get() || !has_key.get())
+                    icon=Glyph::Refresh
+                    disabled=Signal::derive(move || !enabled.get() || (!program && !has_key.get()))
                     on_press=test
                 />
-            }
-        >
-            <div class="form">
-                <TextField
-                    label="API key"
-                    value=api_key
-                    placeholder=key_placeholder
-                    icon=Glyph::Key
-                    secret=true
-                    mono=true
-                    disabled=false
-                />
-                <TextField
-                    label="Base URL"
-                    value=base_url
-                    placeholder=url_placeholder
-                    error=url_error
-                    mono=true
-                    clearable=true
-                />
             </div>
-        </Panel>
+        </ProviderLine>
     }
 }
 
@@ -1114,156 +1364,167 @@ fn PermissionsSection(store: Store) -> impl IntoView {
         3600,
     );
 
-    let new_allowed = RwSignal::new(String::new());
-    let add_allowed = Callback::new(move |()| {
-        let cmd = new_allowed.get_untracked().trim().to_string();
-        if cmd.is_empty() {
-            return;
-        }
-        store.settings.update(|s| {
-            if !s.permissions.allowed_commands.contains(&cmd) {
-                s.permissions.allowed_commands.push(cmd);
-            }
-        });
-        new_allowed.set(String::new());
-    });
-
-    let new_blocked = RwSignal::new(String::new());
-    let add_blocked = Callback::new(move |()| {
-        let cmd = new_blocked.get_untracked().trim().to_string();
-        if cmd.is_empty() {
-            return;
-        }
-        store.settings.update(|s| {
-            if !s.permissions.blocked_commands.contains(&cmd) {
-                s.permissions.blocked_commands.push(cmd);
-            }
-        });
-        new_blocked.set(String::new());
-    });
-
-    let allowed = Memo::new(move |_| store.settings.with(|s| s.permissions.allowed_commands.clone()));
-    let blocked = Memo::new(move |_| store.settings.with(|s| s.permissions.blocked_commands.clone()));
-
     view! {
-        <div class="cards cards--wide">
-            <PermissionsPanel
-                edit=store.chat_access.edit_freely
-                run=store.chat_access.run_freely
-                web=store.chat_access.web_freely
-            />
+        <div class="permissions">
+            <Panel
+                title="Without asking"
+                subtitle="For chats, and what new bots start with. Each bot can be changed on its own page."
+            >
+                <AccessModes
+                    edit=store.chat_access.edit_freely
+                    run=store.chat_access.run_freely
+                    web=store.chat_access.web_freely
+                />
+            </Panel>
 
-            <Panel title="Safety guardrails" subtitle="Hard boundaries enforced by the runtime">
+            <Panel
+                title="Commands"
+                subtitle="Lists that hold whatever mode is chosen above"
+            >
+                <div class="command-lists">
+                    <CommandList
+                        store=store
+                        title="Always allowed"
+                        line="Runs without asking when the command starts with one of these."
+                        glyph=Glyph::Check
+                        placeholder="npm test"
+                        allowed=true
+                    />
+                    <CommandList
+                        store=store
+                        title="Never run"
+                        line="Refused when the command has one of these, even in Full auto."
+                        glyph=Glyph::Shield
+                        placeholder="git push --force"
+                        allowed=false
+                    />
+                </div>
+            </Panel>
+
+            <Panel title="Limits" subtitle="Hard lines the app holds to, whatever the mode">
                 <div class="form">
-                    <Setting label="Send external messages without asking" on=external_freely />
-                    <Setting label="Keep file edits inside allowed folders" on=workspace_only />
+                    <Setting
+                        label="Keep edits inside allowed folders"
+                        hint="The chat's folder and those listed on the Workspace tab."
+                        on=workspace_only
+                    />
+                    <Setting
+                        label="Send messages to people without asking"
+                        hint="Email, chat and other messages sent in your name."
+                        on=external_freely
+                    />
                     <TextField
-                        label="Max tool steps per turn"
+                        label="Steps before checking in"
                         value=max_steps
                         error=steps_err
                         mono=true
-                        hint="Pauses and checks in with you if a task takes more steps than this."
+                        hint="It stops and asks whether to go on once a task takes this many steps."
                     />
                     <TextField
-                        label="Command timeout (seconds)"
+                        label="Command time limit, in seconds"
                         value=timeout_secs
                         error=timeout_err
                         mono=true
+                        hint="A command still running after this is stopped."
                     />
                 </div>
             </Panel>
-
-            <Panel
-                title="Always-allowed commands"
-                subtitle="Safe command prefixes that never prompt"
-            >
-                <div class="form">
-                    <div class="files">
-                        <For each=move || allowed.get() key=|c| c.clone() let:cmd>
-                            {
-                                let remove_cmd = cmd.clone();
-                                view! {
-                                    <Chip
-                                        label=cmd
-                                        icon=Glyph::Terminal
-                                        on_remove=Callback::new(move |()| {
-                                            store.settings.update(|s| {
-                                                s.permissions
-                                                    .allowed_commands
-                                                    .retain(|c| c != &remove_cmd);
-                                            });
-                                        })
-                                    />
-                                }
-                            }
-                        </For>
-                    </div>
-                    <div class="inline-add">
-                        <TextField
-                            label="Allow command prefix"
-                            hide_label=true
-                            value=new_allowed
-                            placeholder="npm test or pytest"
-                            icon=Glyph::Terminal
-                            mono=true
-                        />
-                        <Button
-                            label="Add"
-                            size=Size::Small
-                            disabled=Signal::derive(move || new_allowed.with(|v| v.trim().is_empty()))
-                            on_press=add_allowed
-                        />
-                    </div>
-                </div>
-            </Panel>
-
-            <Panel
-                title="Blocked commands"
-                subtitle="Patterns that always require explicit approval or are refused"
-            >
-                <div class="form">
-                    <div class="files">
-                        <For each=move || blocked.get() key=|c| c.clone() let:cmd>
-                            {
-                                let remove_cmd = cmd.clone();
-                                view! {
-                                    <Chip
-                                        label=cmd
-                                        icon=Glyph::Shield
-                                        on_remove=Callback::new(move |()| {
-                                            store.settings.update(|s| {
-                                                s.permissions
-                                                    .blocked_commands
-                                                    .retain(|c| c != &remove_cmd);
-                                            });
-                                        })
-                                    />
-                                }
-                            }
-                        </For>
-                    </div>
-                    <div class="inline-add">
-                        <TextField
-                            label="Block command pattern"
-                            hide_label=true
-                            value=new_blocked
-                            placeholder="git push --force"
-                            icon=Glyph::Shield
-                            mono=true
-                        />
-                        <Button
-                            label="Add"
-                            size=Size::Small
-                            disabled=Signal::derive(move || new_blocked.with(|v| v.trim().is_empty()))
-                            on_press=add_blocked
-                        />
-                    </div>
-                </div>
-            </Panel>
         </div>
-        <p class="group__more">
-            "Permissions here are what chats use, and what new bots start with."
-        </p>
+    }
+}
+
+/// A list of command patterns, with a field to add one.
+#[component]
+fn CommandList(
+    store: Store,
+    title: &'static str,
+    line: &'static str,
+    glyph: Glyph,
+    placeholder: &'static str,
+    /// The always-allowed list, or else the never-run one.
+    allowed: bool,
+) -> impl IntoView {
+    let list = Memo::new(move |_| {
+        store.settings.with(|s| {
+            if allowed {
+                s.permissions.allowed_commands.clone()
+            } else {
+                s.permissions.blocked_commands.clone()
+            }
+        })
+    });
+    let draft = RwSignal::new(String::new());
+    let add = Callback::new(move |()| {
+        let cmd = draft.get_untracked().trim().to_string();
+        if cmd.is_empty() {
+            return;
+        }
+        store.settings.update(|s| {
+            let list = if allowed {
+                &mut s.permissions.allowed_commands
+            } else {
+                &mut s.permissions.blocked_commands
+            };
+            if !list.contains(&cmd) {
+                list.push(cmd);
+            }
+        });
+        draft.set(String::new());
+    });
+    let field_label = if allowed {
+        "Allow commands starting with"
+    } else {
+        "Never run commands with"
+    };
+
+    view! {
+        <section class="command-list" aria-label=title>
+            <h3 class="command-list__title">{title}</h3>
+            <p class="command-list__line">{line}</p>
+            <div class="files">
+                <For each=move || list.get() key=|c| c.clone() let:cmd>
+                    {
+                        let remove_cmd = cmd.clone();
+                        view! {
+                            <Chip
+                                label=cmd
+                                icon=glyph
+                                on_remove=Callback::new(move |()| {
+                                    store.settings.update(|s| {
+                                        let list = if allowed {
+                                            &mut s.permissions.allowed_commands
+                                        } else {
+                                            &mut s.permissions.blocked_commands
+                                        };
+                                        list.retain(|c| c != &remove_cmd);
+                                    });
+                                })
+                            />
+                        }
+                    }
+                </For>
+                <Show when=move || list.with(Vec::is_empty)>
+                    <span class="command-list__empty">"None yet"</span>
+                </Show>
+            </div>
+            <div class="inline-add">
+                <TextField
+                    label=field_label
+                    hide_label=true
+                    value=draft
+                    placeholder=placeholder
+                    icon=Glyph::Terminal
+                    mono=true
+                    on_submit=add
+                />
+                <Button
+                    label="Add"
+                    size=Size::Small
+                    disabled=Signal::derive(move || draft.with(|v| v.trim().is_empty()))
+                    on_press=add
+                />
+            </div>
+        </section>
     }
 }
 

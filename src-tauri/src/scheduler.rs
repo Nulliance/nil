@@ -312,7 +312,9 @@ fn field_matches(spec: &str, value: u32, min: u32, max: u32) -> bool {
                 }
             }
         } else if let Ok(exact) = range_part.parse::<u32>() {
-            if value == exact {
+            // `5/15` is every 15 from 5 to the top of the range, as in cron
+            let stepped = step > 1 && value >= exact && value <= max && (value - exact) % step == 0;
+            if value == exact || stepped {
                 return true;
             }
         }
@@ -364,6 +366,8 @@ mod tests {
         assert!(cron_matches("0,30 8,9 * * 1", dt));
         assert!(!cron_matches("0 9 * * 1-5", dt));
         assert!(!cron_matches("30 9 * * 0,6", dt));
+        assert!(cron_matches("0/15 9 * * *", dt));
+        assert!(!cron_matches("10/15 9 * * *", dt));
         assert!(is_valid_cron("30 9 * * 1-5"));
         assert!(!is_valid_cron("99 9 * * *"));
         assert!(!is_valid_cron("invalid"));
