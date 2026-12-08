@@ -18,6 +18,7 @@ mod rail;
 mod settings;
 mod store;
 mod title_bar;
+mod updates;
 mod welcome;
 mod zoom;
 
@@ -132,6 +133,19 @@ pub fn App() -> impl IntoView {
     let on_bench = Memo::new(move |_| frame.view.get() == View::Components);
 
     zoom::restore();
+    let updates = updates::Updates::new();
+    provide_context(updates);
+    // Once the backend has given its settings, look for a newer release
+    Effect::new(move |looked: Option<bool>| {
+        if looked == Some(true) {
+            return true;
+        }
+        if store.backend_ready.get() {
+            updates.look_daily(store);
+            return true;
+        }
+        false
+    });
 
     // Lives as long as the app does
     let _shortcut = window_event_listener(ev::keydown, move |event| {

@@ -135,6 +135,27 @@ pub async fn read_image(path: String) -> Result<String, String> {
         .map_err(|e| e.to_string())?
 }
 
+/// The newest release of Nil Agent, if it is newer than this one.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn check_update(
+    state: State<'_, Shared>,
+) -> Result<Option<crate::updates::Update>, String> {
+    crate::updates::check(&state.http)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Opens a release's page in the browser. Only this project's releases.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn open_release(url: String) -> Result<(), String> {
+    if !url.starts_with(crate::updates::RELEASES) {
+        return Err("Not a Nil Agent release".into());
+    }
+    crate::os::open_url_in_browser(&url)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// Makes the whole interface larger or smaller, as a browser's zoom does.
 #[tauri::command(rename_all = "snake_case")]
 pub fn set_zoom(window: tauri::WebviewWindow, scale: f64) -> Result<(), String> {

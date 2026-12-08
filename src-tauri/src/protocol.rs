@@ -377,6 +377,8 @@ pub enum LogLevel {
 pub struct DiagnosticsConfig {
     pub log_level: LogLevel,
     pub data_dir: String,
+    /// Looks once a day for a newer release.
+    pub check_updates: bool,
 }
 
 impl Default for DiagnosticsConfig {
@@ -384,6 +386,7 @@ impl Default for DiagnosticsConfig {
         Self {
             log_level: LogLevel::Info,
             data_dir: "~/.nil-agent".into(),
+            check_updates: true,
         }
     }
 }

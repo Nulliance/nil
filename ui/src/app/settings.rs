@@ -2478,6 +2478,15 @@ fn SystemSection(store: Store, frame: Frame) -> impl IntoView {
 
     let components = Callback::new(move |()| frame.go(View::Components));
 
+    let updates = expect_context::<super::updates::Updates>();
+    let check_updates = bind_bool(
+        store.settings,
+        |s| s.diagnostics.check_updates,
+        |s, v| s.diagnostics.check_updates = v,
+    );
+    let look_now = Callback::new(move |()| updates.look(store, true));
+    let get_update = Callback::new(move |()| updates.open());
+
     let runtime_state = Signal::derive(move || {
         if store.backend_ready.get() {
             State::Idle
@@ -2504,7 +2513,7 @@ fn SystemSection(store: Store, frame: Frame) -> impl IntoView {
         <div class="cards cards--wide">
             <Panel
                 title="Runtime & storage"
-                subtitle="Nil Agent 0.1.0"
+                subtitle=format!("Nil Agent {}", super::updates::VERSION)
                 footer=move || view! {
                     <Status state=runtime_state label=runtime_label />
                     <Button
@@ -2530,6 +2539,40 @@ fn SystemSection(store: Store, frame: Frame) -> impl IntoView {
                             {choices(&LOG_LEVELS, log_level)}
                         </div>
                     </div>
+                </div>
+            </Panel>
+
+            <Panel
+                title="Updates"
+                subtitle=format!("This is Nil Agent {}", super::updates::VERSION)
+                footer=move || view! {
+                    <span class="panel__foot-note">{move || updates.said.get()}</span>
+                    <Button
+                        label=Signal::derive(move || {
+                            if updates.looking.get() { "Looking…" } else { "Check now" }.to_string()
+                        })
+                        size=Size::Small
+                        icon=Glyph::Refresh
+                        disabled=Signal::derive(move || updates.looking.get())
+                        on_press=look_now
+                    />
+                    {move || updates.found.get().map(|update| view! {
+                        <Button
+                            label=format!("Get {}", update.version)
+                            tone=Tone::Primary
+                            size=Size::Small
+                            icon=Glyph::Download
+                            on_press=get_update
+                        />
+                    })}
+                }
+            >
+                <div class="form">
+                    <Setting
+                        label="Look for updates"
+                        on=check_updates
+                        hint="Once a day, asks GitHub for the newest release. Nothing about you is sent."
+                    />
                 </div>
             </Panel>
 

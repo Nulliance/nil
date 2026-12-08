@@ -450,6 +450,11 @@ mode**, with no Rust backend and settings kept in the browser's local storage.
 You can also run the workflow by hand from the Actions tab to test the build
 without a tag.
 
+Once a release is published, the app finds it: it looks for a newer release
+once a day (and from **Settings → Data & System → Updates → Check now**),
+says when one is out, and opens its page to download the installer. The
+repository must be public for the app to see its releases.
+
 ## Troubleshooting
 
 | Problem | What to do |
@@ -492,6 +497,9 @@ analytics and no telemetry.
   microphone is only on while you are speaking into the message box.
 - **Updates** go to the chat app or webhook you configured, if any.
 - **MCP servers** receive whatever the agent sends to their tools.
+- **Looking for app updates** asks GitHub for the project's newest release,
+  once a day. It is the same request for everyone and sends nothing about you.
+  Switch it off in **Settings → Data & System → Updates**.
 
 **Where your API keys are stored.**
 

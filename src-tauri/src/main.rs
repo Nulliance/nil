@@ -12,6 +12,7 @@ mod providers;
 mod scheduler;
 mod state;
 mod tools;
+mod updates;
 mod voice;
 
 use std::{thread, time::Duration};
@@ -81,6 +82,8 @@ fn main() {
             commands::pick_files,
             commands::transcribe,
             commands::set_zoom,
+            commands::check_update,
+            commands::open_release,
             commands::save_attachment,
             commands::read_image,
             commands::open_data_dir,

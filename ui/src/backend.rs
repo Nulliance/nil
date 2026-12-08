@@ -695,6 +695,13 @@ pub const LOG_LEVELS: [(&str, LogLevel); 4] = [
 pub struct DiagnosticsConfig {
     pub log_level: LogLevel,
     pub data_dir: String,
+    /// Looks once a day for a newer release.
+    #[serde(default = "looks_for_updates")]
+    pub check_updates: bool,
+}
+
+fn looks_for_updates() -> bool {
+    true
 }
 
 impl Default for DiagnosticsConfig {
@@ -702,6 +709,7 @@ impl Default for DiagnosticsConfig {
         Self {
             log_level: LogLevel::Info,
             data_dir: "~/.nil-agent".into(),
+            check_updates: true,
         }
     }
 }
@@ -1412,6 +1420,8 @@ pub mod commands {
     pub const PICK_FILES: &str = "pick_files";
     pub const TRANSCRIBE: &str = "transcribe";
     pub const SET_ZOOM: &str = "set_zoom";
+    pub const CHECK_UPDATE: &str = "check_update";
+    pub const OPEN_RELEASE: &str = "open_release";
     pub const SAVE_ATTACHMENT: &str = "save_attachment";
     pub const READ_IMAGE: &str = "read_image";
     pub const OPEN_DATA_DIR: &str = "open_data_dir";
