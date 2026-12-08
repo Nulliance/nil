@@ -1301,16 +1301,6 @@
   }
 }
 
-@media (max-width: 720px) {
-  .head {
-    padding-left: var(--space-3);
-  }
-
-  .page {
-    padding: var(--space-3) var(--space-2);
-  }
-}
-
 /* Only the lamp is left where a title would otherwise be squeezed out */
 @media (max-width: 560px) {
   .head .status__label {
@@ -1324,4 +1314,160 @@
   .head .status {
     gap: 0;
   }
+}
+
+/* ---------- Welcome ---------- */
+
+/* Stands in place of the app the first time, on the room itself. It hangs
+   from a fixed height, so the head stays put as the steps change size. */
+.welcome {
+  display: grid;
+  place-items: start center;
+  height: 100%;
+  padding: max(var(--space-6), 10vh) var(--space-4) var(--space-6);
+  overflow-y: auto;
+}
+
+.welcome__plate {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  width: min(540px, 100%);
+  animation: welcome-in var(--calm) var(--ease);
+}
+
+@keyframes welcome-in {
+  from {
+    opacity: 0;
+    transform: translateY(var(--space-3));
+  }
+}
+
+.welcome__head {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  text-align: center;
+}
+
+.welcome__title {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin: 0;
+  font-weight: var(--weight-regular);
+}
+
+.welcome__hello {
+  color: var(--ink-2);
+  font-size: var(--size-md);
+  font-weight: var(--weight-medium);
+}
+
+.welcome__lede {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: var(--size-sm);
+}
+
+/* How far along: a lamp for each step, lit up to the one being done */
+.welcome__progress {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.welcome__bar {
+  display: flex;
+  flex: 1;
+  gap: var(--space-1);
+}
+
+.welcome__seg {
+  flex: 1;
+  height: var(--lamp-thick);
+  border-radius: var(--radius-xs);
+  background: var(--fill-lamp);
+  transition: background var(--glide) var(--ease);
+}
+
+.welcome__seg.is-done {
+  background: rgb(var(--key) / 0.55);
+}
+
+.welcome__seg.is-current {
+  background: rgb(var(--key));
+}
+
+.welcome__where {
+  flex: none;
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+  font-size: var(--size-xs);
+}
+
+/* Each step comes in from the side it lies on */
+.welcome__stage {
+  animation: welcome-next var(--glide) var(--ease);
+}
+
+.welcome__stage.is-back {
+  animation-name: welcome-back;
+}
+
+@keyframes welcome-next {
+  from {
+    opacity: 0;
+    transform: translateX(var(--space-4));
+  }
+}
+
+@keyframes welcome-back {
+  from {
+    opacity: 0;
+    transform: translateX(calc(-1 * var(--space-4)));
+  }
+}
+
+/* Back stands apart, at the start; going on is at the end */
+.welcome .panel__foot > :first-child {
+  margin-right: auto;
+}
+
+.welcome__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.welcome__part {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.welcome__part + .welcome__part {
+  padding-top: var(--space-4);
+  background: var(--fill-seam) top / 100% 2px no-repeat;
+}
+
+.welcome__label {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: var(--size-xs);
+  font-weight: var(--weight-medium);
+}
+
+.welcome__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.welcome__hint {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: var(--size-sm);
 }

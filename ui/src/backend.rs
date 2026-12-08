@@ -552,6 +552,9 @@ pub struct AppSettings {
     /// Provider names in the order the model picker's rail shows them. Providers
     /// not listed follow in their natural order.
     pub provider_order: Vec<String>,
+    /// Whether the welcome, which connects a first model, was finished or
+    /// skipped.
+    pub onboarded: bool,
     pub default_model: String,
     pub utility_model: String,
     pub reasoning: ReasoningEffort,
@@ -633,6 +636,7 @@ impl Default for AppSettings {
             custom_models: Vec::new(),
             favorites: vec!["qwen4-35b".into(), "claude-sonnet-5-5".into()],
             provider_order: Vec::new(),
+            onboarded: false,
             default_model: "qwen4-35b".into(),
             utility_model: String::new(),
             reasoning: ReasoningEffort::Medium,

@@ -17,6 +17,7 @@ mod palette;
 mod rail;
 mod settings;
 mod store;
+mod welcome;
 
 use leptos::{ev, prelude::*};
 
@@ -133,6 +134,8 @@ pub fn App() -> impl IntoView {
                 let back = Callback::new(move |()| frame.go(View::Settings));
                 let home = Callback::new(move |()| frame.go(View::Dashboard));
                 view! { <Bench appearance=appearance on_back=back on_home=home /> }.into_any()
+            } else if store.welcoming.get() {
+                view! { <welcome::Welcome store=store frame=frame appearance=appearance /> }.into_any()
             } else {
                 view! { <Shell store=store frame=frame appearance=appearance /> }.into_any()
             }

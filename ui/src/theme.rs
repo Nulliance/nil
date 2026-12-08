@@ -9,6 +9,8 @@ use leptos::{
 };
 use web_sys::js_sys::{Function, Object, Reflect};
 
+use crate::components::Glyph;
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum Theme {
     #[default]
@@ -33,6 +35,19 @@ pub enum Skin {
 }
 
 pub const SKINS: [(&str, Skin); 2] = [("Default", Skin::Default), ("Modern", Skin::Modern)];
+
+/// The modes, each with its sign, as buttons offer them.
+pub const THEME_CHOICES: [(&str, Glyph, Theme); 3] = [
+    ("System", Glyph::Machine, Theme::System),
+    ("Light", Glyph::Sun, Theme::Light),
+    ("Dark", Glyph::Moon, Theme::Dark),
+];
+
+/// The skins, each with its sign, as buttons offer them.
+pub const SKIN_CHOICES: [(&str, Glyph, Skin); 2] = [
+    ("Default", Glyph::Plate, Skin::Default),
+    ("Modern", Glyph::Square, Skin::Modern),
+];
 
 /// How the app looks, as chosen.
 #[derive(Clone, Copy)]

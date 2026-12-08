@@ -114,7 +114,7 @@ const GAP: i32 = 8;
 
 /// A logo, or the sign for this machine where there is none.
 #[component]
-fn BrandMark(brand: Option<Brand>) -> impl IntoView {
+pub fn BrandMark(brand: Option<Brand>) -> impl IntoView {
     view! {
         <span class="brand-mark" aria-hidden="true">
             {match brand {

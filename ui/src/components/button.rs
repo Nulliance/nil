@@ -1,6 +1,6 @@
 use leptos::prelude::*;
 
-use super::{light::follow_pointer, Glyph, Icon};
+use super::{light::follow_pointer, Brand, BrandMark, Glyph, Icon};
 
 /// What a button means. Looks are defined once per tone in `button.css`.
 #[derive(Clone, Copy, Default)]
@@ -31,6 +31,9 @@ pub fn Button(
     #[prop(into, optional)] tone: Signal<Tone>,
     #[prop(optional)] size: Size,
     #[prop(optional)] icon: Option<Glyph>,
+    /// A maker's logo, leading the label in place of an icon.
+    #[prop(optional)]
+    brand: Option<Brand>,
     #[prop(optional)] icon_only: bool,
     #[prop(into, optional)] disabled: Signal<bool>,
     #[prop(optional)] on_press: Option<Callback<()>>,
@@ -41,7 +44,7 @@ pub fn Button(
     }
     if icon_only {
         shape.push_str(" button--icon-only");
-    } else if icon.is_some() {
+    } else if icon.is_some() || brand.is_some() {
         shape.push_str(" button--with-icon");
     }
     let class = move || {
@@ -69,6 +72,7 @@ pub fn Button(
             }
         >
             {icon.map(|glyph| view! { <Icon glyph=glyph /> })}
+            {brand.map(|brand| view! { <BrandMark brand=Some(brand) /> })}
             {(!icon_only).then(|| move || label.get())}
         </button>
     }

@@ -476,6 +476,9 @@ pub struct Store {
     pub backend_connected: RwSignal<bool>,
     /// Whether the real Rust agent backend answered `bootstrap` and owns live runs.
     pub backend_ready: RwSignal<bool>,
+    /// Whether the welcome shows in place of the app, until a first model is
+    /// connected or it is skipped.
+    pub welcoming: RwSignal<bool>,
     /// Transient global notifications (IPC errors, confirmations).
     pub toasts: RwSignal<Vec<Toast>>,
     /// What chats use, and what a new bot starts with.
@@ -515,6 +518,8 @@ const UNREACHED: &str =
 impl Store {
     pub fn new() -> Self {
         let initial_settings = backend::load_local_settings();
+        // The desktop app decides once its settings have loaded
+        let welcome_now = !backend::is_tauri() && needs_welcome(&initial_settings);
         let default_workspace = initial_settings.default_workspace.clone();
         let chat_access = Access::new(
             initial_settings.default_model.clone(),
@@ -577,6 +582,7 @@ impl Store {
             go_models: RwSignal::new(Vec::new()),
             backend_connected: RwSignal::new(backend::is_tauri()),
             backend_ready: RwSignal::new(false),
+            welcoming: RwSignal::new(welcome_now),
             toasts: RwSignal::new(Vec::new()),
             chat_access,
             favorites,
@@ -979,6 +985,7 @@ impl Store {
         let highest = highest_id(&state);
         self.ids.update_value(|id| *id = (*id).max(highest));
         let owner = self.owner.get_value();
+        self.welcoming.set(needs_welcome(&state.settings));
         self.apply_settings(state.settings);
         let skills: Vec<Skill> = owner.with(|| {
             state
@@ -3898,6 +3905,12 @@ fn plan_for_task(text: &str, has_files: bool) -> Option<Vec<String>> {
     };
 
     Some(steps.iter().map(|s| (*s).to_string()).collect())
+}
+
+/// Whether someone is new here: they have not been welcomed, and have no
+/// cloud provider set up. Someone already using the app is never welcomed.
+pub fn needs_welcome(settings: &AppSettings) -> bool {
+    !settings.onboarded && !settings.providers.iter().any(|p| p.is_configured())
 }
 
 /// The first odd id after `after`.

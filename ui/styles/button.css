@@ -246,3 +246,16 @@
   width: var(--icon-sm);
   height: var(--icon-sm);
 }
+
+/* A maker's logo, sized like the icon it stands in for */
+.button .brand-mark {
+  width: auto;
+  height: auto;
+  color: inherit;
+}
+
+.button--small .brand-mark img,
+.button--small .brand-mark__plain {
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+}

@@ -40,6 +40,12 @@ pub enum Glyph {
     Upload,
     Terminal,
     Shield,
+    Sun,
+    Moon,
+    /// A lit plate: a face with light along its lower edge.
+    Plate,
+    /// A plain face with a hairline edge.
+    Square,
 }
 
 #[component]
@@ -89,6 +95,10 @@ pub fn Icon(glyph: Glyph) -> impl IntoView {
         Glyph::Upload => line("M12 15.5V5M7.5 9.5 12 5l4.5 4.5M5 19.5h14"),
         Glyph::Terminal => line("M4.5 6.5h15a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1zM7.5 10.5l2.5 2-2.5 2M12.5 14.5h4"),
         Glyph::Shield => line("M12 3.5 5 6.5v5c0 4.5 3 7.5 7 9 4-1.5 7-4.5 7-9v-5l-7-3z"),
+        Glyph::Sun => line("M12 8.5a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7zM12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4"),
+        Glyph::Moon => line("M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"),
+        Glyph::Plate => line("M6 4.5h12a1.5 1.5 0 0 1 1.5 1.5v12a1.5 1.5 0 0 1-1.5 1.5H6A1.5 1.5 0 0 1 4.5 18V6A1.5 1.5 0 0 1 6 4.5zM8 16h8"),
+        Glyph::Square => line("M6 4.5h12a1.5 1.5 0 0 1 1.5 1.5v12a1.5 1.5 0 0 1-1.5 1.5H6A1.5 1.5 0 0 1 4.5 18V6A1.5 1.5 0 0 1 6 4.5z"),
     };
 
     view! {

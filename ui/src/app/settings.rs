@@ -22,7 +22,7 @@ use crate::{
         choices, icon_choices, Button, Chip, Glyph, Panel, Size, State, Status, Switch, TextField,
         Tone,
     },
-    theme::{Appearance, SKINS, THEMES},
+    theme::{Appearance, SKIN_CHOICES, THEME_CHOICES},
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -50,7 +50,7 @@ const TABS: [(&str, Glyph, SettingsTab); 8] = [
 ];
 
 /// Bidirectional helper: creates a field signal kept in sync with `store.settings`.
-fn bind_string(
+pub(super) fn bind_string(
     settings: RwSignal<AppSettings>,
     get: fn(&AppSettings) -> String,
     set: fn(&mut AppSettings, String),
@@ -71,7 +71,7 @@ fn bind_string(
     sig
 }
 
-fn bind_bool(
+pub(super) fn bind_bool(
     settings: RwSignal<AppSettings>,
     get: fn(&AppSettings) -> bool,
     set: fn(&mut AppSettings, bool),
@@ -92,7 +92,7 @@ fn bind_bool(
     sig
 }
 
-fn bind_copy<T>(
+pub(super) fn bind_copy<T>(
     settings: RwSignal<AppSettings>,
     get: fn(&AppSettings) -> T,
     set: fn(&mut AppSettings, T),
@@ -290,11 +290,11 @@ fn GeneralSection(store: Store, appearance: Appearance) -> impl IntoView {
                 }
             >
                 <div class="choice-row" role="group" aria-label="Mode">
-                    {choices(&THEMES, appearance.theme)}
+                    {icon_choices(&THEME_CHOICES, appearance.theme)}
                 </div>
                 <p>"System follows your computer."</p>
                 <div class="choice-row choice-row--next" role="group" aria-label="Skin">
-                    {choices(&SKINS, appearance.skin)}
+                    {icon_choices(&SKIN_CHOICES, appearance.skin)}
                 </div>
                 <p>"The skin sets color, shape and type. Modern uses neutral surfaces, hairline borders and no light strips."</p>
             </Panel>
