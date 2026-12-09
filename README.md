@@ -29,18 +29,22 @@ choose.
 <table>
   <tr>
     <td align="center">
-      <picture>
-        <source media="(prefers-color-scheme: light)" srcset="docs/screenshot-light.png">
-        <img src="docs/screenshot-dark.png" alt="The Nil Agent dashboard in the Default skin: chats and bots waiting for an answer, a bot at work, and the bots, schedules and connections on this machine">
-      </picture>
-      <br><sub><b>Default</b> skin</sub>
+      <img src="docs/screenshot-dark.png" alt="The Nil Agent dashboard in the Default skin (dark mode)">
+      <br><sub><b>Default</b> skin — Dark</sub>
     </td>
     <td align="center">
-      <picture>
-        <source media="(prefers-color-scheme: light)" srcset="docs/screenshot-modern-light.png">
-        <img src="docs/screenshot-modern-dark.png" alt="The Nil Agent dashboard in the Modern skin: chats and bots waiting for an answer, a bot at work, and the bots, schedules and connections on this machine">
-      </picture>
-      <br><sub><b>Modern</b> skin</sub>
+      <img src="docs/screenshot-light.png" alt="The Nil Agent dashboard in the Default skin (light mode)">
+      <br><sub><b>Default</b> skin — Light</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center">
+      <img src="docs/screenshot-modern-dark.png" alt="The Nil Agent dashboard in the Modern skin (dark mode)">
+      <br><sub><b>Modern</b> skin — Dark</sub>
+    </td>
+    <td align="center">
+      <img src="docs/screenshot-modern-light.png" alt="The Nil Agent dashboard in the Modern skin (light mode)">
+      <br><sub><b>Modern</b> skin — Light</sub>
     </td>
   </tr>
 </table>
