@@ -42,7 +42,9 @@ jobs:
         run: rustup target add aarch64-apple-darwin
 
       - name: Install Trunk
-        uses: jetli/trunk-action@v0.5.0
+        uses: taiki-e/install-action@v2
+        with:
+          tool: trunk@0.22.2
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2

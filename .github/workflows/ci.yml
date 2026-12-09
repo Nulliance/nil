@@ -21,11 +21,16 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
 
+      - name: Install Trunk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: trunk@0.22.2
+
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
 
-      - name: Check WASM frontend
-        run: cargo check --target wasm32-unknown-unknown -p nil-ui
+      - name: Build WASM frontend (release)
+        run: trunk build --release
 
       - name: Run workspace tests (backend, UI, CSS token consistency)
         run: cargo test --workspace
