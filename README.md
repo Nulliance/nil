@@ -26,10 +26,24 @@ choose.
   WebAssembly inside a Tauri 2 shell). No Electron, no account, no database, no
   telemetry.
 
-<picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/screenshot-light.png">
-  <img src="docs/screenshot-dark.png" alt="The Nil Agent dashboard: chats and bots waiting for an answer, a bot at work, and the bots, schedules and connections on this machine">
-</picture>
+<table>
+  <tr>
+    <td align="center">
+      <picture>
+        <source media="(prefers-color-scheme: light)" srcset="docs/screenshot-light.png">
+        <img src="docs/screenshot-dark.png" alt="The Nil Agent dashboard in the Default skin: chats and bots waiting for an answer, a bot at work, and the bots, schedules and connections on this machine">
+      </picture>
+      <br><sub><b>Default</b> skin</sub>
+    </td>
+    <td align="center">
+      <picture>
+        <source media="(prefers-color-scheme: light)" srcset="docs/screenshot-modern-light.png">
+        <img src="docs/screenshot-modern-dark.png" alt="The Nil Agent dashboard in the Modern skin: chats and bots waiting for an answer, a bot at work, and the bots, schedules and connections on this machine">
+      </picture>
+      <br><sub><b>Modern</b> skin</sub>
+    </td>
+  </tr>
+</table>
 
 Installers are built for Windows, macOS (Apple Silicon) and Linux from the
 [Releases page](https://github.com/Nulliance/nil/releases).
