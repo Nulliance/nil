@@ -8,6 +8,7 @@ use super::{
     layout::{Edge, ResizeHandle},
     memory::Remembered,
     message_menu::{reveal, MessageMenu, Pickable, Picked},
+    selection::{quoted, unquoted, SelectionReply},
     store::{acts, folded, Answer, Entry, Kind, Store, Subagent},
     Frame, View,
 };
@@ -195,6 +196,8 @@ pub fn ChatView(store: Store, frame: Frame, id: u32) -> impl IntoView {
     // What is being written, answered, edited, and the message a menu is open on
     let draft = RwSignal::new(String::new());
     let replying = RwSignal::new(None::<u32>);
+    // Words picked out of a reply, which are what is being answered
+    let quoting = RwSignal::new(None::<String>);
     let editing = RwSignal::new(None::<u32>);
     let menu = RwSignal::new(None::<Picked>);
     let answer_to = Callback::new(move |entry: u32| {
@@ -202,6 +205,15 @@ pub fn ChatView(store: Store, frame: Frame, id: u32) -> impl IntoView {
             editing.set(None);
             draft.set(String::new());
         }
+        quoting.set(None);
+        replying.set(Some(entry));
+    });
+    let answer_words = Callback::new(move |(entry, words): (u32, String)| {
+        if editing.get_untracked().is_some() {
+            editing.set(None);
+            draft.set(String::new());
+        }
+        quoting.set(Some(words));
         replying.set(Some(entry));
     });
     let edit_entry = Callback::new(move |entry: u32| {
@@ -213,6 +225,7 @@ pub fn ChatView(store: Store, frame: Frame, id: u32) -> impl IntoView {
         });
         if let Some(said) = said {
             replying.set(None);
+            quoting.set(None);
             editing.set(Some(entry));
             draft.set(said);
         }
@@ -223,6 +236,7 @@ pub fn ChatView(store: Store, frame: Frame, id: u32) -> impl IntoView {
             draft.set(String::new());
         }
         replying.set(None);
+        quoting.set(None);
     });
     let close = Callback::new(move |()| menu.set(None));
     let context = Signal::derive(move || {
@@ -232,12 +246,23 @@ pub fn ChatView(store: Store, frame: Frame, id: u32) -> impl IntoView {
                 .map(|(_, text)| ("Editing".to_string(), text));
         }
         replying.get().and_then(|entry| {
-            store
-                .words(id, entry)
-                .map(|(who, text)| (format!("Replying to {who}"), text))
+            store.words(id, entry).map(|(who, text)| {
+                (
+                    format!("Replying to {who}"),
+                    quoting.get().unwrap_or(text),
+                )
+            })
         })
     });
 
+    // Picked words go ahead of the answer, where the agent reads them
+    let with_quote = move |mut submission: Submission| {
+        if let Some(words) = quoting.get_untracked() {
+            submission.text = quoted(&words, &submission.text);
+        }
+        quoting.set(None);
+        submission
+    };
     let send = Callback::new(move |submission: Submission| {
         let edit_target = editing
             .get_untracked()
@@ -248,7 +273,7 @@ pub fn ChatView(store: Store, frame: Frame, id: u32) -> impl IntoView {
             None => {
                 let to = replying.get_untracked();
                 replying.set(None);
-                store.send(id, submission, to);
+                store.send(id, with_quote(submission), to);
             }
         }
     });
@@ -256,13 +281,13 @@ pub fn ChatView(store: Store, frame: Frame, id: u32) -> impl IntoView {
         editing.set(None);
         let to = replying.get_untracked();
         replying.set(None);
-        store.queue_message(id, submission, to, BusySendMode::Queue);
+        store.queue_message(id, with_quote(submission), to, BusySendMode::Queue);
     });
     let steer_send = Callback::new(move |submission: Submission| {
         editing.set(None);
         let to = replying.get_untracked();
         replying.set(None);
-        store.queue_message(id, submission, to, BusySendMode::Steer);
+        store.queue_message(id, with_quote(submission), to, BusySendMode::Steer);
     });
     let slash_commands = Signal::stored(vec![
         SlashCommand {
@@ -531,7 +556,9 @@ pub fn ChatView(store: Store, frame: Frame, id: u32) -> impl IntoView {
                                         });
                                         let edit_item = Callback::new(move |()| {
                                             if let Some(removed) = store.cancel_queued(id, qid) {
-                                                draft.set(removed.text);
+                                                let (words, answer) = unquoted(&removed.text);
+                                                quoting.set(words);
+                                                draft.set(answer.to_string());
                                                 if removed.reply_to.is_some() {
                                                     replying.set(removed.reply_to);
                                                 }
@@ -631,6 +658,7 @@ pub fn ChatView(store: Store, frame: Frame, id: u32) -> impl IntoView {
                 <Work store=store id=id state=state showing=showing />
             </Show>
         </div>
+        <SelectionReply session=id on_quote=answer_words />
         {move || {
             menu.get().map(|picked| {
                 view! {
@@ -690,14 +718,26 @@ fn line(
     };
 
     let id = entry.id;
-    let quote = entry.reply_to.map(|to| {
-        let (who, text) = untrack(|| store.words(session, to))
-            .unwrap_or_else(|| (String::new(), "Message deleted".to_string()));
-        let back = Callback::new(move |()| reveal(session, to));
-        view! { <Quote who=who text=text on_press=back /> }
-    });
+    // What was picked out of a reply, if it is that which is being answered
+    let (picked, entry_kind) = match entry.kind {
+        Kind::Said { text, files } => {
+            let (words, answer) = unquoted(&text);
+            (words, Kind::Said { text: answer.to_string(), files })
+        }
+        kind => (None, kind),
+    };
+    let quote = match (entry.reply_to, picked) {
+        (Some(to), picked) => {
+            let (who, text) = untrack(|| store.words(session, to))
+                .unwrap_or_else(|| (String::new(), "Message deleted".to_string()));
+            let back = Callback::new(move |()| reveal(session, to));
+            Some(view! { <Quote who=who text=picked.unwrap_or(text) on_press=back /> })
+        }
+        (None, Some(words)) => Some(view! { <Quote who="Quoted" text=words /> }),
+        (None, None) => None,
+    };
 
-    match entry.kind {
+    match entry_kind {
         Kind::Said { text, files } => view! {
             <Pickable menu=menu session=session entry=id>
                 <div class="entry__quote entry__quote--mine">{quote}</div>

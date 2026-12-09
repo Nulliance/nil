@@ -897,6 +897,7 @@ fn spawn_chat_title(
         settings.utility_model.clone()
     };
     if model.trim().is_empty() {
+        eprintln!("chat title: no model to write a title for session {session_id}");
         return;
     }
     tauri::async_runtime::spawn(async move {
@@ -915,7 +916,7 @@ Assistant: {}",
             ChatMessage::user(exchange),
         ];
         let (_tx, mut rx) = watch::channel(false);
-        let Ok(resp) = providers::complete_streaming(
+        let resp = match providers::complete_streaming(
             &state.http,
             &settings,
             &model,
@@ -927,10 +928,18 @@ Assistant: {}",
             |_| {},
         )
         .await
-        else {
-            return;
+        {
+            Ok(resp) => resp,
+            Err(err) => {
+                eprintln!("chat title: model {model} failed for session {session_id}: {err}");
+                return;
+            }
         };
         let Some(title) = clean_title(&resp.text) else {
+            eprintln!(
+                "chat title: model {model} gave no usable title for session {session_id}: {:?}",
+                tools::truncate_str(&resp.text, 200)
+            );
             return;
         };
         let changed = {
@@ -1611,6 +1620,31 @@ fn parse_utility_facts(raw: &str) -> Vec<String> {
     facts
 }
 
+/// A message that opens with a Markdown quote and a blank line answers those
+/// words, picked out of an earlier reply. The agent is told so, as it would not
+/// otherwise know that the quote is not the person's own writing.
+fn frame_quote(text: &str) -> String {
+    if !text.starts_with('>') {
+        return text.to_string();
+    }
+    let mut end = 0;
+    for line in text.split_inclusive('\n') {
+        if !line.trim_end().starts_with('>') {
+            break;
+        }
+        end += line.len();
+    }
+    let (quote, rest) = text.split_at(end);
+    if rest.is_empty() || !rest.starts_with(['\n', '\r']) {
+        return text.to_string();
+    }
+    format!(
+        "The person is replying to this passage from one of your earlier messages:\n\n{}\n\n{}",
+        quote.trim_end(),
+        rest.trim_start_matches(['\r', '\n'])
+    )
+}
+
 fn assemble_turn_messages(
     settings: &AppSettings,
     bot: Option<&BotDto>,
@@ -1636,7 +1670,7 @@ fn assemble_turn_messages(
     for entry in &entries[start_idx..] {
         match &entry.body {
             EntryKindDto::Said { text, files } => {
-                let mut body = text.clone();
+                let mut body = frame_quote(text);
                 let (note, media) = crate::attachments::gather(files);
                 if !note.is_empty() {
                     if !body.is_empty() {
@@ -2052,6 +2086,17 @@ mod tests {
         assert!(msgs
             .iter()
             .any(|m| matches!(m, ChatMessage::Assistant { text, .. } if text == "Forge here: build script needs work.")));
+    }
+
+    #[test]
+    fn a_reply_to_picked_words_tells_the_agent_which_words() {
+        assert_eq!(
+            frame_quote("> the plan\n> in two parts\n\nWhy two?"),
+            "The person is replying to this passage from one of your earlier messages:\n\n> the plan\n> in two parts\n\nWhy two?"
+        );
+        for text in ["hello", "> only a quote", "> a\nb", ""] {
+            assert_eq!(frame_quote(text), text);
+        }
     }
 
     #[test]

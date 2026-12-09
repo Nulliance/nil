@@ -113,6 +113,31 @@
   color: var(--ink-2);
 }
 
+/* Selected words in a reply: one action on a small plate, just above them */
+.selection-reply {
+  --rim: var(--rim-face);
+
+  position: fixed;
+  z-index: 6;
+  padding: var(--space-1);
+  border-radius: var(--radius-md);
+  corner-shape: var(--corner);
+  background: var(--fill-panel);
+  box-shadow: var(--edge-panel), var(--lift-3);
+  transform: translate(-50%, -100%);
+  animation: selection-reply-in var(--glide) var(--ease);
+}
+
+.selection-reply--below {
+  transform: translate(-50%, 0);
+}
+
+@keyframes selection-reply-in {
+  from {
+    opacity: 0;
+  }
+}
+
 /* The quick reactions, across the top of a message's menu */
 .menu__quick {
   display: flex;

@@ -15,6 +15,7 @@ mod models;
 mod pages;
 mod palette;
 mod rail;
+mod selection;
 mod settings;
 mod store;
 mod title_bar;
