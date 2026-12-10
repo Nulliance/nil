@@ -207,7 +207,10 @@ pub fn Settings(store: Store, frame: Frame, appearance: Appearance) -> impl Into
         let mask_bit = bit(which);
         view! {
             <Show when=move || (visited.get() & mask_bit) != 0>
-                <div style:display=move || if tab.get() == which { "contents" } else { "none" }>
+                <div
+                    class="page__slot"
+                    style:display=move || if tab.get() == which { "" } else { "none" }
+                >
                     {render(store, frame, appearance)}
                 </div>
             </Show>

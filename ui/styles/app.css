@@ -324,6 +324,12 @@
   width: min(var(--width-page), 100%);
 }
 
+.page__slot {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
 .cards {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
