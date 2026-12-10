@@ -75,6 +75,15 @@ textarea {
   background: var(--rim);
 }
 
+.spotted::after,
+.button::after,
+.field__box::after,
+.option-card::after,
+.panel::after {
+  --mx: inherit;
+  --my: inherit;
+}
+
 .spotted::after {
   background: radial-gradient(
     72px circle at var(--mx, 50%) var(--my, 0px),
