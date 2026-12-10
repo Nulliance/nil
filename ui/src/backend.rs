@@ -1492,6 +1492,7 @@ pub mod commands {
     pub const SET_ZOOM: &str = "set_zoom";
     pub const CHECK_UPDATE: &str = "check_update";
     pub const OPEN_RELEASE: &str = "open_release";
+    pub const OPEN_LINK: &str = "open_link";
     pub const SAVE_ATTACHMENT: &str = "save_attachment";
     pub const READ_IMAGE: &str = "read_image";
     pub const OPEN_DATA_DIR: &str = "open_data_dir";

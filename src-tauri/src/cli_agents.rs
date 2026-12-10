@@ -109,14 +109,21 @@ fn resumable(
         .iter()
         .filter(|m| !matches!(m, ChatMessage::System(_)))
         .collect();
-    match talk.as_slice() {
-        [.., ChatMessage::Assistant { text, .. }, ChatMessage::User(..)]
-            if text.trim() == thread.last_reply.trim() =>
-        {
-            Some(thread.id)
-        }
-        _ => None,
-    }
+    let [earlier @ .., ChatMessage::User(..)] = talk.as_slice() else {
+        return None;
+    };
+    // A reply with thinking partway through is saved in parts
+    let mut parts: Vec<&str> = earlier
+        .iter()
+        .rev()
+        .map_while(|m| match m {
+            ChatMessage::Assistant { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    parts.reverse();
+    let bare = |text: &str| text.split_whitespace().collect::<String>();
+    (!parts.is_empty() && bare(&parts.concat()) == bare(&thread.last_reply)).then_some(thread.id)
 }
 
 fn remember(kind: ProviderKind, cache_key: Option<&str>, id: Option<String>, reply: &str) {
@@ -1215,6 +1222,23 @@ mod tests {
             Some("t9")
         );
         assert_eq!(prompt_for(&carry_on, true, false), "next");
+
+        // The same reply saved in two parts is still the same reply
+        let part = |text: &str| ChatMessage::Assistant {
+            text: text.into(),
+            reasoning: None,
+            tool_calls: Vec::new(),
+        };
+        let in_parts = vec![
+            ChatMessage::user("hi".into()),
+            part("Hello"),
+            part("there"),
+            ChatMessage::user("next".into()),
+        ];
+        assert_eq!(
+            resumable(ProviderKind::Codex, key, &in_parts).as_deref(),
+            Some("t9")
+        );
 
         let edited = vec![ChatMessage::user("hi again".into())];
         assert!(resumable(ProviderKind::Codex, key, &edited).is_none());

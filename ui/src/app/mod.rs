@@ -417,7 +417,16 @@ fn Shell(store: Store, frame: Frame, appearance: Appearance) -> impl IntoView {
         <div class="app">
             <Rail store=store frame=frame />
             <ResizeHandle edge=Edge::Rail />
-            <main class="main rimmed">
+            <main
+                class="main rimmed"
+                class:main--backdrop=move || appearance.backdrop.with(Option::is_some)
+                style:--backdrop=move || {
+                    appearance
+                        .backdrop
+                        .with(|picture| picture.as_ref().map(|url| format!("url(\"{url}\")")))
+                }
+                style:--veil=move || appearance.veil.get().cover()
+            >
                 // Named for page changes, so the plate stays while its page fades
                 <div class="main__view">
                     {page_slots}

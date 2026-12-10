@@ -1,5 +1,5 @@
-// Runs synchronously before first paint (CSP 'self' safe) so theme, skin, and
-// sidebar widths are in place on the very first frame without FOUC or reflow.
+// Runs synchronously before first paint (CSP 'self' safe) so theme, skin, color
+// and sidebar widths are in place on the very first frame without FOUC or reflow.
 (function () {
   try {
     var r = document.documentElement;
@@ -13,6 +13,8 @@
     r.setAttribute("data-theme", light ? "light" : "dark");
     var skin = localStorage.getItem("null-agent.skin");
     r.setAttribute("data-skin", skin === "Modern" ? "modern" : "default");
+    var palette = localStorage.getItem("null-agent.palette") || "Standard";
+    r.setAttribute("data-palette", palette.toLowerCase());
     var rail = parseFloat(localStorage.getItem("null-agent.rail-width") || "");
     if (isFinite(rail) && rail >= 180 && rail <= 380) {
       r.style.setProperty("--rail-width", Math.round(rail) + "px");

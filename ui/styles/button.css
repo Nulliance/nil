@@ -253,6 +253,14 @@
   height: var(--icon-sm);
 }
 
+/* A dot of color, sized like the icon it stands in for */
+.button__swatch {
+  flex: none;
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+  border-radius: var(--radius-round);
+}
+
 /* A maker's logo, sized like the icon it stands in for */
 .button .brand-mark {
   width: auto;

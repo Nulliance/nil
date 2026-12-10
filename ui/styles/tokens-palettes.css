@@ -1,0 +1,197 @@
+/*
+ * Color palettes, chosen apart from the mode and the skin, and selected by
+ * `data-palette`. "standard" is the skin's own colors, so nothing here names it.
+ *
+ * Like `tokens.css`, which this overrides, it may hold raw values. A palette
+ * gives only its colors, once for dark and once for light:
+ *   key      action, focus and links
+ *   accent   what a primary button is filled with, under white words
+ *   void     the ground, then surface 1 to 3, each standing further off it
+ *   ink      words, from the brightest to the quietest
+ * Every other color is worked out from these below, the same way for all.
+ */
+
+/* The dot beside each palette's name */
+:root {
+  --swatch-standard: linear-gradient(135deg, #8b95a8, #4c5567);
+  --swatch-indigo: linear-gradient(135deg, #9aa0ff, #4d49c4);
+  --swatch-ocean: linear-gradient(135deg, #5fd4e0, #0d7586);
+  --swatch-forest: linear-gradient(135deg, #85d69c, #25744a);
+  --swatch-plum: linear-gradient(135deg, #e49ae6, #8d3796);
+  --swatch-sand: linear-gradient(135deg, #f0b08a, #a8532c);
+}
+
+/* ---------- Indigo: ink blue, with cream lettering at night ---------- */
+:root[data-palette="indigo"][data-theme="dark"] {
+  --key: 154 160 255;
+  --accent: #5753cc;
+  --void: #161628;
+  --surface-1: #1c1c31;
+  --surface-2: #23223a;
+  --surface-3: #2f2e4b;
+  --ink-bright: #fffaf0;
+  --ink: #ede7da;
+  --ink-2: #b7b2c4;
+  --ink-3: #8a86a3;
+  --shade: 10 10 24;
+}
+
+:root[data-palette="indigo"][data-theme="light"] {
+  --key: 74 68 196;
+  --accent: #4f49c8;
+  --void: #ecebf8;
+  --surface-1: #f4f3fc;
+  --surface-2: #fbfaff;
+  --surface-3: #ffffff;
+  --ink-bright: #0f0c2b;
+  --ink: #1d1a3d;
+  --ink-2: #4b4772;
+  --ink-3: #716d98;
+  --shade: 38 32 96;
+}
+
+/* ---------- Ocean: deep teal water, pale surf by day ---------- */
+:root[data-palette="ocean"][data-theme="dark"] {
+  --key: 88 204 220;
+  --accent: #0e7587;
+  --void: #07171d;
+  --surface-1: #0c1f27;
+  --surface-2: #112832;
+  --surface-3: #1a3743;
+  --ink-bright: #f4feff;
+  --ink: #e0f0f2;
+  --ink-2: #9fbdc4;
+  --ink-3: #72959e;
+  --shade: 2 20 26;
+}
+
+:root[data-palette="ocean"][data-theme="light"] {
+  --key: 6 104 122;
+  --accent: #0b7286;
+  --void: #e4f1f3;
+  --surface-1: #eef7f8;
+  --surface-2: #f8fdfd;
+  --surface-3: #ffffff;
+  --ink-bright: #031b20;
+  --ink: #0c282f;
+  --ink-2: #3a5d66;
+  --ink-3: #5c7d86;
+  --shade: 8 52 62;
+}
+
+/* ---------- Forest: under the canopy, new leaves by day ---------- */
+:root[data-palette="forest"][data-theme="dark"] {
+  --key: 126 208 148;
+  --accent: #27744a;
+  --void: #0b140f;
+  --surface-1: #111c15;
+  --surface-2: #17251c;
+  --surface-3: #223427;
+  --ink-bright: #f8fdf4;
+  --ink: #e7eee2;
+  --ink-2: #aabda9;
+  --ink-3: #7d917e;
+  --shade: 4 16 8;
+}
+
+:root[data-palette="forest"][data-theme="light"] {
+  --key: 32 108 62;
+  --accent: #26754a;
+  --void: #eaf1e7;
+  --surface-1: #f2f7ef;
+  --surface-2: #fafdf8;
+  --surface-3: #ffffff;
+  --ink-bright: #081a0e;
+  --ink: #15271b;
+  --ink-2: #455c4b;
+  --ink-3: #66796a;
+  --shade: 22 54 32;
+}
+
+/* ---------- Plum: aubergine dusk, soft lilac by day ---------- */
+:root[data-palette="plum"][data-theme="dark"] {
+  --key: 226 150 232;
+  --accent: #8f3a98;
+  --void: #180f1c;
+  --surface-1: #201526;
+  --surface-2: #291b30;
+  --surface-3: #382641;
+  --ink-bright: #fff8fe;
+  --ink: #f1e7f1;
+  --ink-2: #c0aac3;
+  --ink-3: #937c98;
+  --shade: 18 6 22;
+}
+
+:root[data-palette="plum"][data-theme="light"] {
+  --key: 138 46 148;
+  --accent: #8f3a98;
+  --void: #f4ebf4;
+  --surface-1: #f9f2f9;
+  --surface-2: #fefaff;
+  --surface-3: #ffffff;
+  --ink-bright: #210a25;
+  --ink: #301535;
+  --ink-2: #664a6b;
+  --ink-3: #836a88;
+  --shade: 66 22 72;
+}
+
+/* ---------- Sand: warm earth at night, paper by day ---------- */
+:root[data-palette="sand"][data-theme="dark"] {
+  --key: 238 150 112;
+  /* Working stays apart from the copper of action */
+  --bounce: 236 200 92;
+  --accent: #a6512b;
+  --void: #17130e;
+  --surface-1: #1e1913;
+  --surface-2: #272119;
+  --surface-3: #352d22;
+  --ink-bright: #fffaf0;
+  --ink: #f0e8da;
+  --ink-2: #bfb19c;
+  --ink-3: #928571;
+  --shade: 18 12 4;
+}
+
+:root[data-palette="sand"][data-theme="light"] {
+  --key: 158 72 34;
+  --bounce: 150 110 6;
+  --accent: #a6512b;
+  --void: #f3ede1;
+  --surface-1: #f8f3e9;
+  --surface-2: #fdfaf3;
+  --surface-3: #fffdf8;
+  --ink-bright: #1f160a;
+  --ink: #2e2415;
+  --ink-2: #63553f;
+  --ink-3: #81725a;
+  --shade: 70 50 20;
+}
+
+/* =====================================================================
+ * Worked out from a palette's colors
+ * ===================================================================== */
+:root[data-palette]:not([data-palette="standard"]) {
+  --fill-key: linear-gradient(180deg, color-mix(in oklab, var(--accent) 90%, rgb(var(--white))), var(--accent));
+  --fill-key-pressed: color-mix(in oklab, var(--accent) 82%, rgb(var(--black)));
+  --fill-well: color-mix(in oklab, var(--void) 60%, var(--surface-1));
+}
+
+:root[data-palette]:not([data-palette="standard"])[data-theme="dark"] {
+  --fill-raised: linear-gradient(180deg, var(--surface-3), color-mix(in oklab, var(--surface-3) 65%, var(--surface-2)));
+  --fill-raised-pressed: color-mix(in oklab, var(--surface-3) 45%, var(--surface-2));
+  --fill-field: color-mix(in oklab, var(--void) 80%, var(--surface-1));
+  --strip-key: var(--white);
+}
+
+:root[data-palette]:not([data-palette="standard"])[data-theme="light"] {
+  --fill-raised: linear-gradient(180deg, var(--surface-3), var(--surface-2));
+  --fill-raised-pressed: var(--surface-1);
+  --fill-field: var(--surface-3);
+}
+
+/* The modern skin keeps its surfaces flat */
+:root[data-skin="modern"][data-palette]:not([data-palette="standard"])[data-theme] {
+  --fill-raised: var(--surface-3);
+}

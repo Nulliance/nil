@@ -1,10 +1,10 @@
 //! Consistency is a rule of this kit, so it is checked rather than trusted:
-//! only the token files, one for the default skin and one for each other, may
-//! invent colors, type, radii or timing.
+//! only the token files, one for the default skin, one for each other and one
+//! for the color palettes, may invent colors, type, radii or timing.
 
 use std::{fs, path::Path};
 
-const SOURCES_OF_TRUTH: [&str; 2] = ["tokens.css", "tokens-modern.css"];
+const SOURCES_OF_TRUTH: [&str; 3] = ["tokens.css", "tokens-modern.css", "tokens-palettes.css"];
 
 /// Returns why a CSS line breaks the rules, if it does.
 fn violation(line: &str) -> Option<&'static str> {

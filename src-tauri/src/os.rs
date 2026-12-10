@@ -173,14 +173,54 @@ $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
     }
 }
 
+/// Opens a file, folder or web address in whatever Windows uses for it. No
+/// shell reads the target, so nothing in a name or address, such as an `&`, can
+/// run as a command.
+#[cfg(target_os = "windows")]
+pub fn shell_open(target: &std::ffi::OsStr) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            window: *mut std::ffi::c_void,
+            operation: *const u16,
+            file: *const u16,
+            parameters: *const u16,
+            directory: *const u16,
+            show: i32,
+        ) -> isize;
+    }
+    const SHOW_NORMAL: i32 = 1;
+
+    let wide: Vec<u16> = target.encode_wide().chain([0]).collect();
+    // SAFETY: `wide` ends in a zero and outlives the call; null is allowed for
+    // every other pointer
+    let code = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            wide.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SHOW_NORMAL,
+        )
+    };
+    // Anything up to 32 is an error code
+    if code > 32 {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(format!(
+            "Windows could not open it (code {code})"
+        )))
+    }
+}
+
 /// Opens an `http://` or `https://` URL in the user's default system web browser.
 pub async fn open_url_in_browser(url: &str) -> anyhow::Result<()> {
     #[cfg(target_os = "windows")]
     {
-        let mut cmd = Command::new("cmd");
-        cmd.args(["/C", "start", "", url]);
-        hide_windows_console(&mut cmd);
-        cmd.spawn()?;
+        shell_open(std::ffi::OsStr::new(url))?;
         Ok(())
     }
     #[cfg(target_os = "macos")]

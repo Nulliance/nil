@@ -201,6 +201,18 @@
   container: main / inline-size;
 }
 
+/* A picture of the person's choosing, under a veil of the surface color so
+   that words on it stay readable in every palette */
+.main--backdrop {
+  /* The quietest words would be lost against a picture */
+  --ink-3: var(--ink-2);
+
+  background:
+    linear-gradient(color-mix(in srgb, var(--surface-2) var(--veil), transparent) 0 0),
+    var(--backdrop) center / cover no-repeat,
+    var(--surface-2);
+}
+
 .head {
   display: flex;
   flex: none;

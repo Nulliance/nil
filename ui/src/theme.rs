@@ -1,12 +1,16 @@
-//! Light and dark mode, and the skin. The app follows the system until a mode is
-//! chosen, and both choices are kept for next time. Colors, shape and type live in `styles/tokens.css`, selected by
-//! `data-theme`, and in a further token file for each skin but the default,
-//! selected by `data-skin`.
+//! Light and dark mode, the skin, the color palette, and a background picture
+//! for the main area. The app follows the system until a mode is chosen, and
+//! every choice is kept for next time.
+//! Colors, shape and type live in `styles/tokens.css`, selected by
+//! `data-theme`, in a further token file for each skin but the default,
+//! selected by `data-skin`, and in `tokens-palettes.css`, selected by
+//! `data-palette`.
 
 use leptos::{
     prelude::*,
     wasm_bindgen::{closure::Closure, JsCast, JsValue},
 };
+use wasm_bindgen_futures::JsFuture;
 use web_sys::js_sys::{Function, Object, Reflect};
 
 use crate::components::Glyph;
@@ -36,6 +40,64 @@ pub enum Skin {
 
 pub const SKINS: [(&str, Skin); 2] = [("Default", Skin::Default), ("Modern", Skin::Modern)];
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Palette {
+    /// The skin's own colors.
+    #[default]
+    Standard,
+    Indigo,
+    Ocean,
+    Forest,
+    Plum,
+    Sand,
+}
+
+pub const PALETTES: [(&str, Palette); 6] = [
+    ("Standard", Palette::Standard),
+    ("Indigo", Palette::Indigo),
+    ("Ocean", Palette::Ocean),
+    ("Forest", Palette::Forest),
+    ("Plum", Palette::Plum),
+    ("Sand", Palette::Sand),
+];
+
+/// What `data-palette` calls a palette: its name, in lower case.
+fn palette_mark(palette: Palette) -> String {
+    PALETTES
+        .iter()
+        .find(|(_, p)| *p == palette)
+        .map_or_else(String::new, |(name, _)| name.to_lowercase())
+}
+
+/// How strongly the background picture shows through the veil over it.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Veil {
+    Faint,
+    #[default]
+    Balanced,
+    Vivid,
+}
+
+pub const VEILS: [(&str, Veil); 3] = [
+    ("Faint", Veil::Faint),
+    ("Balanced", Veil::Balanced),
+    ("Vivid", Veil::Vivid),
+];
+
+impl Veil {
+    /// How much of the picture the surface color covers.
+    pub fn cover(self) -> &'static str {
+        match self {
+            Veil::Faint => "92%",
+            Veil::Balanced => "82%",
+            Veil::Vivid => "62%",
+        }
+    }
+}
+
+/// Where the background picture is kept.
+const BACKDROP: &str = "null-agent.backdrop";
+
 /// The modes, each with its sign, as buttons offer them.
 pub const THEME_CHOICES: [(&str, Glyph, Theme); 3] = [
     ("System", Glyph::Machine, Theme::System),
@@ -54,6 +116,55 @@ pub const SKIN_CHOICES: [(&str, Glyph, Skin); 2] = [
 pub struct Appearance {
     pub theme: RwSignal<Theme>,
     pub skin: RwSignal<Skin>,
+    pub palette: RwSignal<Palette>,
+    /// The picture behind the main area, as a `data:` address.
+    pub backdrop: RwSignal<Option<String>>,
+    pub veil: RwSignal<Veil>,
+}
+
+impl Appearance {
+    /// Puts a picture behind the main area, or takes it away. False if there is
+    /// no room to keep it, in which case nothing changes.
+    pub fn set_backdrop(&self, picture: Option<String>) -> bool {
+        let Some(storage) = window().local_storage().ok().flatten() else {
+            return false;
+        };
+        let kept = match &picture {
+            Some(picture) => storage.set_item(BACKDROP, picture).is_ok(),
+            None => storage.remove_item(BACKDROP).is_ok(),
+        };
+        if kept {
+            self.backdrop.set(picture);
+        }
+        kept
+    }
+}
+
+/// Reads a picture file as a JPEG small enough to keep, no larger than a big
+/// screen, as a `data:` address. None if it is not a picture.
+pub async fn read_backdrop(file: web_sys::File) -> Option<String> {
+    const LONGEST: f64 = 2560.0;
+    let bitmap: web_sys::ImageBitmap =
+        JsFuture::from(window().create_image_bitmap_with_blob(&file).ok()?)
+            .await
+            .ok()?
+            .dyn_into()
+            .ok()?;
+    let (width, height) = (f64::from(bitmap.width()), f64::from(bitmap.height()));
+    let scale = (LONGEST / width.max(height)).min(1.0);
+    let (width, height) = ((width * scale).round(), (height * scale).round());
+
+    let canvas: web_sys::HtmlCanvasElement =
+        document().create_element("canvas").ok()?.dyn_into().ok()?;
+    canvas.set_width(width as u32);
+    canvas.set_height(height as u32);
+    let pen: web_sys::CanvasRenderingContext2d =
+        canvas.get_context("2d").ok()??.dyn_into().ok()?;
+    pen.draw_image_with_image_bitmap_and_dw_and_dh(&bitmap, 0.0, 0.0, width, height)
+        .ok()?;
+    canvas
+        .to_data_url_with_type_and_encoder_options("image/jpeg", &JsValue::from_f64(0.85))
+        .ok()
 }
 
 /// Returns the chosen appearance and keeps the document and the desktop window in
@@ -61,10 +172,19 @@ pub struct Appearance {
 pub fn use_appearance() -> Appearance {
     let theme = remembered("null-agent.mode", &THEMES);
     let skin = remembered("null-agent.skin", &SKINS);
+    let palette = remembered("null-agent.palette", &PALETTES);
+    let veil = remembered("null-agent.veil", &VEILS);
+    let backdrop = RwSignal::new(
+        window()
+            .local_storage()
+            .ok()
+            .flatten()
+            .and_then(|storage| storage.get_item(BACKDROP).ok().flatten()),
+    );
     let system_is_light = use_system_is_light();
 
-    // Apply initial theme/skin synchronously before first render (also pre-applied by boot.js)
-    let apply_now = move |mode: Theme, chosen_skin: Skin, sys_light: bool| {
+    // Apply the initial look synchronously before first render (also pre-applied by boot.js)
+    let apply_now = move |mode: Theme, chosen_skin: Skin, colors: Palette, sys_light: bool| {
         let light = match mode {
             Theme::System => sys_light,
             Theme::Light => true,
@@ -78,31 +198,40 @@ pub fn use_appearance() -> Appearance {
                 Skin::Modern => "modern",
             },
         );
+        mark_document("data-palette", &palette_mark(colors));
     };
     apply_now(
         theme.get_untracked(),
         skin.get_untracked(),
+        palette.get_untracked(),
         system_is_light.get_untracked(),
     );
 
-    Effect::new(move |prev: Option<(Theme, Skin, bool)>| {
+    Effect::new(move |prev: Option<(Theme, Skin, Palette, bool)>| {
         let mode = theme.get();
         let chosen_skin = skin.get();
+        let colors = palette.get();
         let sys_light = system_is_light.get();
-        let cur = (mode, chosen_skin, sys_light);
+        let cur = (mode, chosen_skin, colors, sys_light);
         if prev.is_some() {
-            apply_now(mode, chosen_skin, sys_light);
-            // Subsequent theme/skin changes wait one extra frame so the new ground is painted
+            apply_now(mode, chosen_skin, colors, sys_light);
+            // Later changes wait one extra frame so the new ground is painted
             request_animation_frame(|| request_animation_frame(dress_window));
         } else {
-            // Initial mount: boot.js already applied data-theme/data-skin before first paint,
+            // Initial mount: boot.js already applied the look before first paint,
             // so a single frame is enough to reveal the window without flicker.
             request_animation_frame(dress_window);
         }
         cur
     });
 
-    Appearance { theme, skin }
+    Appearance {
+        theme,
+        skin,
+        palette,
+        backdrop,
+        veil,
+    }
 }
 
 fn mark_document(attribute: &str, value: &str) {

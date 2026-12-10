@@ -65,3 +65,26 @@ where
         })
         .collect_view()
 }
+
+/// Same as `choices`, with a dot of color leading each option. The dot is the
+/// token `--swatch-` followed by the option's name.
+pub fn swatch_choices<T>(options: &[(&'static str, T)], chosen: RwSignal<T>) -> impl IntoView
+where
+    T: Copy + PartialEq + Send + Sync + 'static,
+{
+    options
+        .iter()
+        .map(|&(label, option)| {
+            let tone = Signal::derive(move || {
+                if chosen.get() == option {
+                    Tone::Secondary
+                } else {
+                    Tone::Quiet
+                }
+            });
+            let choose = Callback::new(move |()| chosen.set(option));
+            let swatch = format!("var(--swatch-{})", label.to_lowercase());
+            view! { <Button label=label swatch=swatch tone=tone size=Size::Small on_press=choose /> }
+        })
+        .collect_view()
+}

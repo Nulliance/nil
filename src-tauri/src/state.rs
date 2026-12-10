@@ -925,7 +925,8 @@ impl AppState {
         self.save();
     }
 
-    pub fn add_fact(&self, bot: Option<u32>, text: String, source: String) -> FactDto {
+    /// Keeps something learned, unless it is already in memory. None if it is.
+    pub fn add_fact(&self, bot: Option<u32>, text: String, source: String) -> Option<FactDto> {
         let id = self.next_id();
         let fact = FactDto {
             id,
@@ -936,11 +937,19 @@ impl AppState {
         {
             let mut guard = self.data.lock().expect("state mutex poisoned");
             let max_facts = guard.bootstrap.settings.memory.max_facts.max(10) as usize;
+            // A bot also reads global memory, unless that is switched off
+            let reads_global = guard.bootstrap.settings.memory.global_memory_enabled;
+            let known = guard.bootstrap.facts.iter().any(|f| {
+                (f.bot == bot || (f.bot.is_none() && reads_global)) && same_fact(&f.text, &fact.text)
+            });
+            if known {
+                return None;
+            }
             guard.bootstrap.facts.insert(0, fact.clone());
             guard.bootstrap.facts.truncate(max_facts);
         }
         self.save();
-        fact
+        Some(fact)
     }
 
     pub fn push_subagent_message(
@@ -1330,8 +1339,75 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Whether two memories say the same thing in nearly the same words: ignoring
+/// case, punctuation, plurals and who it is about ("User prefers…" and
+/// "Prefers…"), with at most one word more in one of them. Rewordings that go
+/// further are left to the model, which is told what is already remembered.
+fn same_fact(a: &str, b: &str) -> bool {
+    const FILLER: [&str; 13] = [
+        "a", "an", "the", "user", "they", "their", "he", "she", "i", "is", "are", "to", "s",
+    ];
+    const NEGATIONS: [&str; 4] = ["not", "no", "never", "without"];
+    let words = |text: &str| -> Vec<String> {
+        text.to_lowercase()
+            .replace('\u{2019}', "'")
+            .replace("n't", " not")
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty() && !FILLER.contains(w))
+            .map(|w| match w.strip_suffix('s') {
+                Some(one) if one.len() > 2 && !one.ends_with('s') => one.to_string(),
+                _ => w.to_string(),
+            })
+            .filter(|w| w != "user")
+            .collect()
+    };
+    let (a, b) = (words(a), words(b));
+    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    if short == long {
+        return !short.is_empty();
+    }
+    if short.len() < 3 || long.len() != short.len() + 1 {
+        return false;
+    }
+    let at = short
+        .iter()
+        .zip(&long)
+        .position(|(x, y)| x != y)
+        .unwrap_or(short.len());
+    let extra = &long[at];
+    // A "not" or a number changes what is said
+    short[at..] == long[at + 1..]
+        && !NEGATIONS.contains(&extra.as_str())
+        && !extra.chars().any(|c| c.is_ascii_digit())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_same_memory_in_other_words_is_recognised() {
+        use super::same_fact;
+
+        let kept = "User prefers maximally succinct responses.";
+        for again in [
+            "Prefers maximally succinct responses.",
+            "The user prefers maximally succinct responses",
+            "user prefers succinct responses",
+        ] {
+            assert!(same_fact(kept, again), "{again}");
+        }
+        for (a, b) in [
+            (kept, "User prefers detailed responses."),
+            ("Likes dark mode", "Does not like dark mode"),
+            ("User likes using emojis", "User doesn't like using emojis"),
+            ("Prefers Rust over Python", "Prefers Python over Rust"),
+            ("Deploy target is fly.io", "Deploy target is Vercel"),
+            ("Project database is Postgres", "Project database is Postgres 16"),
+            ("Uses tabs", "Uses spaces"),
+        ] {
+            assert!(!same_fact(a, b), "{a} / {b}");
+        }
+    }
+
     use super::*;
 
     #[test]

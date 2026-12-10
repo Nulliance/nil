@@ -2784,7 +2784,12 @@ fn tool_remember_fact(ctx: &ToolContext, args: &Value) -> Result<(String, String
     }
     let target_bot = if global { None } else { ctx.bot_id };
     let source = if global { "Chat" } else { "Conversation" }.to_string();
-    let fact = ctx.state.add_fact(target_bot, text.clone(), source.clone());
+    let Some(fact) = ctx.state.add_fact(target_bot, text.clone(), source.clone()) else {
+        return Ok((
+            "already known".into(),
+            "That is already in memory, so nothing new was saved.".into(),
+        ));
+    };
     ctx.state.emit(BackendEvent::FactRemembered {
         session_id: ctx.session_id,
         bot_id: target_bot,

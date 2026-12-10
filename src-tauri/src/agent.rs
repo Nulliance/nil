@@ -29,62 +29,188 @@ use crate::{
 const STREAM_FLUSH_INTERVAL: Duration = Duration::from_millis(16);
 const STREAM_FLUSH_BYTES: usize = 256;
 
+/// One stretch of a model's stream: all thinking, or all words.
+struct Part {
+    id: u32,
+    thought: bool,
+    text: String,
+    started: Instant,
+}
+
+/// What the stream asks to have done, in order.
+enum Out {
+    Save(EntryDto),
+    Send(BackendEvent),
+}
+
+/// Cuts a model's stream into entries, a new one each time it goes from
+/// thinking to words or back, so the chat keeps the order they came in.
+/// Claude Code and Codex use their tools within one stream, so one stream can
+/// hold several of each.
 struct StreamBatch {
-    thinking_started: Option<Instant>,
-    emitted_thinking: bool,
-    thinking_completed_emitted: bool,
-    pending_thinking: String,
-    pending_text: String,
+    session_id: u32,
+    bot_id: Option<u32>,
+    stream_replies: bool,
+    open: Option<Part>,
+    /// The words of the last part saved before the stream ended.
+    said: Option<String>,
+    /// Text of the open part that has not been sent yet.
+    pending: String,
     last_flush: Instant,
+    out: Vec<Out>,
 }
 
 impl StreamBatch {
-    fn new() -> Self {
+    fn new(session_id: u32, bot_id: Option<u32>, stream_replies: bool) -> Self {
         Self {
-            thinking_started: None,
-            emitted_thinking: false,
-            thinking_completed_emitted: false,
-            pending_thinking: String::new(),
-            pending_text: String::new(),
+            session_id,
+            bot_id,
+            stream_replies,
+            open: None,
+            said: None,
+            pending: String::new(),
             last_flush: Instant::now() - STREAM_FLUSH_INTERVAL,
+            out: Vec::new(),
         }
     }
 
-    fn flush_thinking(
-        &mut self,
-        state: &AppState,
-        session_id: u32,
-        entry_id: u32,
-        bot_id: Option<u32>,
-    ) {
-        if !self.pending_thinking.is_empty() {
-            let chunk = std::mem::take(&mut self.pending_thinking);
-            self.last_flush = Instant::now();
-            state.emit(BackendEvent::ThinkingChunk {
+    fn push(&mut self, delta: StreamDelta, next_id: impl FnOnce() -> u32) {
+        let (thought, mut chunk) = match delta {
+            StreamDelta::Thinking(chunk) => (true, chunk),
+            StreamDelta::Text(chunk) => (false, chunk),
+        };
+        if self.open.as_ref().is_none_or(|part| part.thought != thought) {
+            // Blank space alone never starts a part
+            if chunk.trim().is_empty() {
+                return;
+            }
+            self.close();
+            chunk = chunk.trim_start_matches(['\r', '\n']).to_string();
+            self.open = Some(Part {
+                id: next_id(),
+                thought,
+                text: String::new(),
+                started: Instant::now(),
+            });
+        }
+        if let Some(part) = &mut self.open {
+            part.text.push_str(&chunk);
+        }
+        if thought || self.stream_replies {
+            self.pending.push_str(&chunk);
+            if self.last_flush.elapsed() >= STREAM_FLUSH_INTERVAL
+                || self.pending.len() >= STREAM_FLUSH_BYTES
+            {
+                self.flush();
+            }
+        }
+    }
+
+    fn flush(&mut self) {
+        let Some(part) = &self.open else {
+            return;
+        };
+        if self.pending.is_empty() {
+            return;
+        }
+        let (session_id, entry_id, bot_id) = (self.session_id, part.id, self.bot_id);
+        let chunk = std::mem::take(&mut self.pending);
+        self.last_flush = Instant::now();
+        self.out.push(Out::Send(if part.thought {
+            BackendEvent::ThinkingChunk {
                 session_id,
                 entry_id,
                 chunk,
                 bot_id,
-            });
-        }
-    }
-
-    fn flush_text(
-        &mut self,
-        state: &AppState,
-        session_id: u32,
-        entry_id: u32,
-        bot_id: Option<u32>,
-    ) {
-        if !self.pending_text.is_empty() {
-            let chunk = std::mem::take(&mut self.pending_text);
-            self.last_flush = Instant::now();
-            state.emit(BackendEvent::TokenChunk {
+            }
+        } else {
+            BackendEvent::TokenChunk {
                 session_id,
                 entry_id,
                 chunk,
                 bot_id,
-            });
+            }
+        }));
+    }
+
+    /// Finishes and saves the open part, because something else follows it.
+    fn close(&mut self) {
+        self.flush();
+        let Some(part) = self.open.take() else {
+            return;
+        };
+        if !part.thought {
+            self.save_reply(part.id, part.text);
+            return;
+        }
+        let elapsed_ms = Some(part.started.elapsed().as_millis() as u64);
+        self.out.push(Out::Send(BackendEvent::ThinkingCompleted {
+            session_id: self.session_id,
+            entry_id: part.id,
+            elapsed_ms,
+        }));
+        self.out.push(Out::Save(self.entry(
+            part.id,
+            EntryKindDto::Thinking {
+                text: part.text,
+                elapsed_ms,
+            },
+        )));
+    }
+
+    /// Saves words that are not the end of the turn.
+    fn save_reply(&mut self, id: u32, text: String) {
+        self.said = Some(text.clone());
+        self.out.push(Out::Save(
+            self.entry(id, EntryKindDto::Reply { text: text.clone() }),
+        ));
+        self.out.push(Out::Send(BackendEvent::ReplyCompleted {
+            session_id: self.session_id,
+            entry_id: id,
+            text,
+            bot_id: self.bot_id,
+            usage: None,
+            interim: true,
+        }));
+    }
+
+    /// Ends the stream. If it ended in words, they are given back unsaved, with
+    /// their entry id. `whole` is the reply as the provider put it together,
+    /// which stands for those words when nothing cut them.
+    fn end(&mut self, whole: &str) -> Option<(u32, String)> {
+        self.flush();
+        if self.open.as_ref().is_none_or(|part| part.thought) {
+            self.close();
+            return None;
+        }
+        let part = self.open.take()?;
+        let text = if self.said.is_none() {
+            whole.to_string()
+        } else {
+            part.text
+        };
+        Some((part.id, text))
+    }
+
+    fn entry(&self, id: u32, body: EntryKindDto) -> EntryDto {
+        EntryDto {
+            id,
+            body,
+            at: None,
+            read: true,
+            from: self.bot_id,
+            reactions: Vec::new(),
+            reply_to: None,
+            edited: false,
+        }
+    }
+
+    fn deliver(&mut self, state: &AppState) {
+        for out in self.out.drain(..) {
+            match out {
+                Out::Save(entry) => state.record_entry(self.session_id, entry),
+                Out::Send(event) => state.emit(event),
+            }
         }
     }
 }
@@ -713,7 +839,10 @@ async fn run_single_turn(
         .clamp(crate::protocol::STEP_LIMITS.0, crate::protocol::STEP_LIMITS.1) as usize;
     let mut final_reply_text = String::new();
     let mut final_usage = UsageStats::default();
-    let mut reply_entry_id = state.next_id();
+    // The entry for the words that end the turn, once there is one
+    let mut reply_entry_id = None;
+    // Set when those words are already saved, because thinking came after them
+    let mut reply_saved = false;
     let mut last_tool_sig = String::new();
     let mut repeat_count = 0u8;
 
@@ -726,9 +855,11 @@ async fn run_single_turn(
         // only fires once significant bloat has accumulated, keeping prefix cache warm.
         prune_stale_tool_outputs(&mut messages);
 
-        let thinking_entry_id = state.next_id();
-        let stream_enabled = settings.stream_replies;
-        let batch_state = std::sync::Arc::new(std::sync::Mutex::new(StreamBatch::new()));
+        let batch_state = std::sync::Arc::new(std::sync::Mutex::new(StreamBatch::new(
+            session_id,
+            bot_id,
+            settings.stream_replies,
+        )));
         let batch_cb = batch_state.clone();
         let state_ref = state.clone();
 
@@ -743,85 +874,33 @@ async fn run_single_turn(
             cancel,
             move |delta| {
                 let mut b = batch_cb.lock().unwrap_or_else(|p| p.into_inner());
-                match delta {
-                    StreamDelta::Thinking(chunk) => {
-                        if b.thinking_started.is_none() {
-                            b.thinking_started = Some(Instant::now());
-                        }
-                        b.emitted_thinking = true;
-                        b.pending_thinking.push_str(&chunk);
-                        if b.last_flush.elapsed() >= STREAM_FLUSH_INTERVAL
-                            || b.pending_thinking.len() >= STREAM_FLUSH_BYTES
-                        {
-                            b.flush_thinking(&state_ref, session_id, thinking_entry_id, bot_id);
-                        }
-                    }
-                    StreamDelta::Text(chunk) => {
-                        if b.emitted_thinking {
-                            b.flush_thinking(&state_ref, session_id, thinking_entry_id, bot_id);
-                            if let Some(started) = b.thinking_started.take() {
-                                b.thinking_completed_emitted = true;
-                                state_ref.emit(BackendEvent::ThinkingCompleted {
-                                    session_id,
-                                    entry_id: thinking_entry_id,
-                                    elapsed_ms: Some(started.elapsed().as_millis() as u64),
-                                });
-                            }
-                        }
-                        if stream_enabled {
-                            b.pending_text.push_str(&chunk);
-                            if b.last_flush.elapsed() >= STREAM_FLUSH_INTERVAL
-                                || b.pending_text.len() >= STREAM_FLUSH_BYTES
-                            {
-                                b.flush_text(&state_ref, session_id, reply_entry_id, bot_id);
-                            }
-                        }
-                    }
-                }
+                b.push(delta, || state_ref.next_id());
+                b.deliver(&state_ref);
             },
         )
         .await?;
 
-        let thinking_already_completed = {
+        let (unsaved, said) = {
             let mut b = batch_state.lock().unwrap_or_else(|p| p.into_inner());
-            b.flush_thinking(&state, session_id, thinking_entry_id, bot_id);
-            if stream_enabled {
-                b.flush_text(&state, session_id, reply_entry_id, bot_id);
-            }
-            b.thinking_completed_emitted
+            let unsaved = b.end(&response.text);
+            b.deliver(&state);
+            (unsaved, b.said.take())
         };
-
-        if !response.thinking.is_empty() {
-            let elapsed_ms = Some(response.usage.elapsed_ms);
-            if !thinking_already_completed {
-                state.emit(BackendEvent::ThinkingCompleted {
-                    session_id,
-                    entry_id: thinking_entry_id,
-                    elapsed_ms,
-                });
-            }
-            state.record_entry(
-                session_id,
-                EntryDto {
-                    id: thinking_entry_id,
-                    body: EntryKindDto::Thinking {
-                        text: response.thinking.clone(),
-                        elapsed_ms,
-                    },
-                    at: None,
-                    read: true,
-                    from: bot_id,
-                    reactions: Vec::new(),
-                    reply_to: None,
-                    edited: false,
-                },
-            );
-        }
 
         final_usage = response.usage.clone();
 
         if response.tool_calls.is_empty() {
-            final_reply_text = response.text;
+            match (unsaved, said) {
+                (Some((id, text)), _) => {
+                    reply_entry_id = Some(id);
+                    final_reply_text = text;
+                }
+                (None, Some(text)) => {
+                    reply_saved = true;
+                    final_reply_text = text;
+                }
+                (None, None) => final_reply_text = response.text,
+            }
             break;
         }
 
@@ -833,32 +912,11 @@ async fn run_single_turn(
             tool_calls: response.tool_calls.clone(),
         });
 
-        // If the model wrote interim text before tools, finalize it cleanly and start a fresh entry ID for the post-tool answer
-        if !response.text.trim().is_empty() {
-            state.record_entry(
-                session_id,
-                EntryDto {
-                    id: reply_entry_id,
-                    body: EntryKindDto::Reply {
-                        text: response.text.clone(),
-                    },
-                    at: None,
-                    read: true,
-                    from: bot_id,
-                    reactions: Vec::new(),
-                    reply_to: None,
-                    edited: false,
-                },
-            );
-            state.emit(BackendEvent::ReplyCompleted {
-                session_id,
-                entry_id: reply_entry_id,
-                text: response.text,
-                bot_id,
-                usage: None,
-                interim: true,
-            });
-            reply_entry_id = state.next_id();
+        // Words written before the tools are finished; what follows gets its own entry
+        if let Some((id, text)) = unsaved {
+            let mut b = batch_state.lock().unwrap_or_else(|p| p.into_inner());
+            b.save_reply(id, text);
+            b.deliver(&state);
         }
 
         // Images and PDFs the tools opened, shown to the model after the results
@@ -978,6 +1036,8 @@ async fn run_single_turn(
         }
     }
 
+    let reply_entry_id = reply_entry_id.unwrap_or_else(|| state.next_id());
+
     // Mark prior user messages as read and persist the final reply
     let mut reaction_target = None;
     {
@@ -1014,18 +1074,20 @@ async fn run_single_turn(
             }
             session.fault = None;
             session.usage = Some(final_usage.clone());
-            session.entries.push(EntryDto {
-                id: reply_entry_id,
-                body: EntryKindDto::Reply {
-                    text: final_reply_text.clone(),
-                },
-                at: None,
-                read: true,
-                from: bot_id,
-                reactions: Vec::new(),
-                reply_to: None,
-                edited: false,
-            });
+            if !reply_saved {
+                session.entries.push(EntryDto {
+                    id: reply_entry_id,
+                    body: EntryKindDto::Reply {
+                        text: final_reply_text.clone(),
+                    },
+                    at: None,
+                    read: true,
+                    from: bot_id,
+                    reactions: Vec::new(),
+                    reply_to: None,
+                    edited: false,
+                });
+            }
         }
     }
     state.save();
@@ -1086,7 +1148,12 @@ async fn run_single_turn(
     state.emit(BackendEvent::ReplyCompleted {
         session_id,
         entry_id: reply_entry_id,
-        text: final_reply_text,
+        // Nothing left to show if the words are already there; this ends the run
+        text: if reply_saved {
+            String::new()
+        } else {
+            final_reply_text
+        },
         bot_id,
         usage: Some(final_usage),
         interim: false,
@@ -1497,6 +1564,49 @@ pub async fn run_subagent(
 
 // ---------- Cache-Friendly Conversation Compaction ----------
 
+/// The conversations being compacted right now. Each is let go when dropped.
+struct Compacting(u32);
+
+static COMPACTING: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+
+impl Compacting {
+    /// None if this conversation is already being compacted.
+    fn start(session_id: u32) -> Option<Self> {
+        let mut running = COMPACTING.lock().unwrap_or_else(|p| p.into_inner());
+        if running.contains(&session_id) {
+            return None;
+        }
+        running.push(session_id);
+        Some(Self(session_id))
+    }
+}
+
+impl Drop for Compacting {
+    fn drop(&mut self) {
+        let mut running = COMPACTING.lock().unwrap_or_else(|p| p.into_inner());
+        running.retain(|&id| id != self.0);
+    }
+}
+
+/// Whether anything has been said, since the last summary, that is old enough to
+/// be summarized. The latest four entries are always kept as they are.
+fn has_something_to_compact(entries: &[EntryDto]) -> bool {
+    let from = entries
+        .iter()
+        .rposition(|e| matches!(&e.body, EntryKindDto::Note { text } if text.starts_with("Compacted summary:")))
+        .unwrap_or(0);
+    entries
+        .get(from..entries.len().saturating_sub(4))
+        .is_some_and(|older| {
+            older.iter().any(|e| {
+                matches!(
+                    e.body,
+                    EntryKindDto::Said { .. } | EntryKindDto::Reply { .. }
+                )
+            })
+        })
+}
+
 /// Compacts older turns using OpenCode's "summarize by appending" strategy:
 /// - **Normal chats**: condenses older turns into a task-focused handoff summary.
 /// - **Persistent bots & groups**: **non-destructive checkpoint compaction** — keeps
@@ -1504,6 +1614,14 @@ pub async fn run_subagent(
 ///   pull archived turns on demand via `search_history` / `read_history`, while rolling
 ///   durable facts into Memory and a concise note into the bot's Work log.
 pub async fn compact_session(state: Arc<AppState>, session_id: u32) -> Result<()> {
+    // Asked again while still at it, as by pressing twice: one run is enough
+    let Some(_running) = Compacting::start(session_id) else {
+        state.emit(BackendEvent::Notice {
+            message: "Already compacting this conversation.".into(),
+            fault: false,
+        });
+        return Ok(());
+    };
     let (settings, model_id, mut append_messages, fallback_len, is_persistent, bot_id, split_at) = {
         let guard = state.data.lock().expect("state mutex poisoned");
         let settings = guard.bootstrap.settings.clone();
@@ -1519,8 +1637,7 @@ pub async fn compact_session(state: Arc<AppState>, session_id: u32) -> Result<()
             .iter()
             .rposition(|e| matches!(&e.body, EntryKindDto::Note { text } if text.starts_with("Compacted summary:")))
             .unwrap_or(0);
-        let active_len = session.entries.len().saturating_sub(prev_checkpoint);
-        if active_len <= 4 {
+        if !has_something_to_compact(&session.entries) {
             state.emit(BackendEvent::Notice {
                 message: "Active context is already compact — nothing to compact.".into(),
                 fault: false,
@@ -1595,12 +1712,14 @@ pub async fn compact_session(state: Arc<AppState>, session_id: u32) -> Result<()
         "Create a concise continuity checkpoint of our recent conversation in bullet points \
          (key decisions, ongoing projects, exact file paths, and open commitments). \
          If you noticed any durable user preferences or long-term facts worth keeping permanently, \
-         add up to 3 lines at the end prefixed with `MEMORY: `. Omit small talk."
+         add up to 3 lines at the end prefixed with `MEMORY: `, only for things not already in \
+         your memory, even in other words. Omit small talk."
     } else if should_extract_memories {
         "Create a concise handoff summary of our conversation so far in bullet points. \
          Preserve key decisions, exact file paths, symbol names, completed changes, and open tasks. \
          If you noticed any durable user preferences or project facts worth remembering across chats, \
-         add up to 3 lines at the end prefixed with `MEMORY: `. Omit small talk and redundant logs."
+         add up to 3 lines at the end prefixed with `MEMORY: `, only for things not already in \
+         your memory, even in other words. Omit small talk and redundant logs."
     } else {
         "Create a concise handoff summary of our conversation so far in bullet points. \
          Preserve key decisions, exact file paths, symbol names, completed changes, and open tasks. \
@@ -1632,12 +1751,20 @@ pub async fn compact_session(state: Arc<AppState>, session_id: u32) -> Result<()
         // The utility model is the documented home for small memory chores. If it
         // is configured, use it to turn the checkpoint into durable facts; if the
         // call fails, keep the facts the main model already marked.
-        let utility_facts = extract_memory_facts_with_utility(&state, &settings, &summary).await;
-        let facts = if utility_facts.is_empty() {
-            model_facts
-        } else {
-            utility_facts
+        let target_bot = if is_persistent { bot_id } else { None };
+        let known: Vec<String> = {
+            let guard = state.data.lock().expect("state mutex poisoned");
+            guard
+                .bootstrap
+                .facts
+                .iter()
+                .filter(|f| f.bot.is_none() || f.bot == target_bot)
+                .map(|f| f.text.clone())
+                .collect()
         };
+        let facts = extract_memory_facts_with_utility(&state, &settings, &summary, &known)
+            .await
+            .unwrap_or(model_facts);
         (summary, facts)
     } else {
         (raw_summary, Vec::new())
@@ -1652,7 +1779,9 @@ pub async fn compact_session(state: Arc<AppState>, session_id: u32) -> Result<()
             "Chat".to_string()
         };
         for fact_text in extracted_facts.into_iter().take(3) {
-            let fact = state.add_fact(target_bot, fact_text.clone(), source.clone());
+            let Some(fact) = state.add_fact(target_bot, fact_text, source.clone()) else {
+                continue;
+            };
             state.emit(BackendEvent::FactRemembered {
                 session_id,
                 bot_id: target_bot,
@@ -1770,24 +1899,28 @@ fn split_summary_and_memories(raw: &str) -> (String, Vec<String>) {
 }
 
 /// Asks the configured utility model for up to three durable facts from a
-/// checkpoint. Returns an empty list on any failure so callers can fall back to
-/// the main model's `MEMORY:` lines.
+/// checkpoint that are not among those `known`. None if there is no such model
+/// or it fails, so callers can fall back to the main model's `MEMORY:` lines.
 async fn extract_memory_facts_with_utility(
     state: &Arc<AppState>,
     settings: &AppSettings,
     summary: &str,
-) -> Vec<String> {
+    known: &[String],
+) -> Option<Vec<String>> {
     let model = settings.utility_model.trim();
     if model.is_empty() || summary.trim().is_empty() {
-        return Vec::new();
+        return None;
+    }
+    let mut ask = "Extract up to 3 durable user preferences or project facts worth keeping across \
+                   conversations. Return one plain fact per line with no bullets, numbering, \
+                   quotes or commentary. If nothing is worth keeping, return nothing."
+        .to_string();
+    if !known.is_empty() {
+        ask.push_str("\n\nThese are already remembered. Do not repeat any, even in other words:\n");
+        ask.push_str(&tools::truncate_str(&known.join("\n"), 6_000));
     }
     let messages = vec![
-        ChatMessage::System(
-            "Extract up to 3 durable user preferences or project facts worth keeping across \
-             conversations. Return one plain fact per line with no bullets, numbering, \
-             quotes or commentary. If nothing is worth keeping, return nothing."
-                .into(),
-        ),
+        ChatMessage::System(ask),
         ChatMessage::user(tools::truncate_str(summary, 12_000)),
     ];
     let (_tx, mut rx) = watch::channel(false);
@@ -1804,8 +1937,8 @@ async fn extract_memory_facts_with_utility(
     )
     .await
     {
-        Ok(response) => parse_utility_facts(&response.text),
-        Err(_) => Vec::new(),
+        Ok(response) => Some(parse_utility_facts(&response.text)),
+        Err(_) => None,
     }
 }
 
@@ -2104,6 +2237,78 @@ fn derive_title(prompt: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn compacting_twice_in_a_row_does_nothing_the_second_time() {
+        use super::{apply_compaction_checkpoint, has_something_to_compact, EntryDto, EntryKindDto};
+
+        let said = |id: u32| EntryDto {
+            id,
+            body: EntryKindDto::Said {
+                text: "hi".into(),
+                files: Vec::new(),
+            },
+            at: None,
+            read: true,
+            from: None,
+            reactions: Vec::new(),
+            reply_to: None,
+            edited: false,
+        };
+        for keeps_history in [true, false] {
+            let mut entries: Vec<EntryDto> = (1..=8).map(said).collect();
+            assert!(has_something_to_compact(&entries));
+            apply_compaction_checkpoint(&mut entries, 9, "summary".into(), 4, keeps_history);
+            assert!(!has_something_to_compact(&entries));
+            // Once there is more to fold away, it can be done again
+            entries.push(said(10));
+            assert!(has_something_to_compact(&entries));
+        }
+    }
+
+    #[test]
+    fn a_stream_is_saved_in_the_order_it_came() {
+        use super::{EntryKindDto, Out, StreamBatch, StreamDelta};
+
+        let mut batch = StreamBatch::new(1, None, true);
+        let mut id = 0;
+        for delta in [
+            StreamDelta::Text("I'll look.".into()),
+            StreamDelta::Thinking("Searched the web\n".into()),
+            // The break before the next words does not end the thought by itself
+            StreamDelta::Text("\n\n".into()),
+            StreamDelta::Thinking("Read a page\n".into()),
+            StreamDelta::Text("\n\n".into()),
+            StreamDelta::Text("Yes, they have.".into()),
+        ] {
+            batch.push(delta, || {
+                id += 1;
+                id
+            });
+        }
+        let unsaved = batch.end("I'll look.\n\nYes, they have.");
+        assert_eq!(unsaved, Some((3, "Yes, they have.".to_string())));
+
+        let saved: Vec<(u32, String)> = batch
+            .out
+            .iter()
+            .filter_map(|out| match out {
+                Out::Save(entry) => match &entry.body {
+                    EntryKindDto::Reply { text } => Some((entry.id, text.clone())),
+                    EntryKindDto::Thinking { text, .. } => Some((entry.id, text.clone())),
+                    _ => None,
+                },
+                Out::Send(_) => None,
+            })
+            .collect();
+        assert_eq!(
+            saved,
+            [
+                (1, "I'll look.".to_string()),
+                (2, "Searched the web\nRead a page\n".to_string()),
+            ]
+        );
+    }
+
     use super::*;
 
     #[test]

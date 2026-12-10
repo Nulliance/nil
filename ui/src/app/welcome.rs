@@ -17,10 +17,10 @@ use crate::{
         RESPONSE_STYLES,
     },
     components::{
-        brand_choices, choices, icon_choices, transition, Brand, Button, Glyph, Model,
+        brand_choices, choices, icon_choices, swatch_choices, transition, Brand, Button, Glyph, Model,
         ModelPicker, Panel, Size, State, Status, TextField, Tone,
     },
-    theme::{Appearance, SKIN_CHOICES, THEME_CHOICES},
+    theme::{Appearance, PALETTES, SKIN_CHOICES, THEME_CHOICES},
 };
 
 /// Where in the welcome someone is, in order.
@@ -200,6 +200,13 @@ fn Look(store: Store, appearance: Appearance, steps: Steps, finish: Callback<()>
                         {icon_choices(&THEME_CHOICES, appearance.theme)}
                     </div>
                     <p class="welcome__hint">"System follows your computer, light by day and dark by night if it does."</p>
+                </section>
+                <section class="welcome__part" aria-label="Color">
+                    <h2 class="welcome__label">"Color"</h2>
+                    <div class="choice-row" role="group" aria-label="Color">
+                        {swatch_choices(&PALETTES, appearance.palette)}
+                    </div>
+                    <p class="welcome__hint">"Each color has its own light and dark."</p>
                 </section>
                 <section class="welcome__part" aria-label="Skin">
                     <h2 class="welcome__label">"Skin"</h2>

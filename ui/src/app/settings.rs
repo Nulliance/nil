@@ -22,10 +22,10 @@ use crate::{
         WEB_SEARCH_PROVIDERS,
     },
     components::{
-        choices, icon_choices, transition, Brand, Disclose, BrandMark, Button, Chip, Glyph, Icon, Panel, Size, State,
+        choices, icon_choices, swatch_choices, transition, Brand, Disclose, BrandMark, Button, Chip, Glyph, Icon, Panel, Size, State,
         Status, Switch, TextField, Tone,
     },
-    theme::{Appearance, SKIN_CHOICES, THEME_CHOICES},
+    theme::{read_backdrop, Appearance, PALETTES, SKIN_CHOICES, THEME_CHOICES, VEILS},
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -261,6 +261,62 @@ pub fn Settings(store: Store, frame: Frame, appearance: Appearance) -> impl Into
 
 // ---------- 1. General ----------
 
+/// The picture behind the main area: choosing one, and how strongly it shows.
+#[component]
+fn Backdrop(appearance: Appearance) -> impl IntoView {
+    let input = NodeRef::<leptos::html::Input>::new();
+    let failed = RwSignal::new(false);
+    let has = Signal::derive(move || appearance.backdrop.with(Option::is_some));
+    let choose = Callback::new(move |()| {
+        if let Some(input) = input.get_untracked() {
+            input.click();
+        }
+    });
+    let remove = Callback::new(move |()| {
+        appearance.set_backdrop(None);
+        failed.set(false);
+    });
+    let picked = move |event: leptos::ev::Event| {
+        let input = event_target::<web_sys::HtmlInputElement>(&event);
+        let Some(file) = input.files().and_then(|files| files.get(0)) else {
+            return;
+        };
+        // So that choosing the same file again still counts
+        input.set_value("");
+        wasm_bindgen_futures::spawn_local(async move {
+            let kept = match read_backdrop(file).await {
+                Some(picture) => appearance.set_backdrop(Some(picture)),
+                None => false,
+            };
+            failed.set(!kept);
+        });
+    };
+
+    view! {
+        <div class="choice-row choice-row--next" role="group" aria-label="Background image">
+            <Button label="Choose background image" icon=Glyph::File size=Size::Small on_press=choose />
+            <Show when=move || has.get()>
+                <Button label="Remove" tone=Tone::Quiet size=Size::Small on_press=remove />
+            </Show>
+        </div>
+        <input type="file" accept="image/*" hidden node_ref=input on:change=picked />
+        <Show when=move || has.get()>
+            <div class="choice-row" role="group" aria-label="Background strength">
+                {choices(&VEILS, appearance.veil)}
+            </div>
+        </Show>
+        <p>
+            {move || {
+                if failed.get() {
+                    "That picture couldn\u{2019}t be used. Try another one."
+                } else {
+                    "Shown behind the main area."
+                }
+            }}
+        </p>
+    }
+}
+
 #[component]
 fn GeneralSection(store: Store, appearance: Appearance) -> impl IntoView {
     let layout = expect_context::<Layout>();
@@ -373,7 +429,12 @@ fn GeneralSection(store: Store, appearance: Appearance) -> impl IntoView {
                 <div class="choice-row choice-row--next" role="group" aria-label="Skin">
                     {icon_choices(&SKIN_CHOICES, appearance.skin)}
                 </div>
-                <p>"The skin sets color, shape and type. Modern uses neutral surfaces, hairline borders and no light strips."</p>
+                <p>"The skin sets shape and type. Modern uses neutral surfaces, hairline borders and no light strips."</p>
+                <div class="choice-row choice-row--next" role="group" aria-label="Color">
+                    {swatch_choices(&PALETTES, appearance.palette)}
+                </div>
+                <p>"Each color has its own light and dark."</p>
+                <Backdrop appearance=appearance />
             </Panel>
 
             <Panel title="Interface & composer" subtitle="How conversations feel">

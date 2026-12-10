@@ -20,9 +20,15 @@
   color: var(--ink);
 }
 
+/* The extra pixel brings the capitals level with the middle of the logo;
+   without it they sit a pixel high */
+.model-trigger__name,
+.model-trigger__effort {
+  line-height: calc(var(--icon-lg) + 1px);
+}
+
 .model-trigger__name {
   overflow: hidden;
-  line-height: var(--icon-lg);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -31,7 +37,6 @@
 .model-trigger__effort {
   flex: none;
   color: var(--ink-3);
-  line-height: var(--icon-lg);
 }
 
 .brand-mark {

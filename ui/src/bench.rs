@@ -4,11 +4,11 @@ use leptos::prelude::*;
 
 use crate::{
     components::{
-        choices, Avatar, Bubble, Button, Chip, EmojiPicker, Faces, Glyph, Kbd, Logo, Look,
+        choices, swatch_choices, Avatar, Bubble, Button, Chip, EmojiPicker, Faces, Glyph, Kbd, Logo, Look,
         LookEditor, Note, Panel, Plan, PlanStep, Progress, Quote, Reaction, Size, State, Status,
         Switch, TextField, Tone, Typing,
     },
-    theme::{Appearance, SKINS, THEMES},
+    theme::{Appearance, PALETTES, SKINS, THEMES},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -44,6 +44,9 @@ pub fn Bench(
                 </div>
                 <div class="bench__choices" role="group" aria-label="Skin">
                     {choices(&SKINS, appearance.skin)}
+                </div>
+                <div class="bench__choices" role="group" aria-label="Color">
+                    {swatch_choices(&PALETTES, appearance.palette)}
                 </div>
                 <Button label="Back to the app" size=Size::Small icon=Glyph::Back on_press=on_back />
             </header>

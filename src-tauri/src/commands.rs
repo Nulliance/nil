@@ -1,6 +1,10 @@
 //! Complete Tauri IPC command layer matching every command in `ui/src/backend.rs`.
 
-use std::{fs, path::PathBuf, sync::Arc};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use chrono::Local;
 use tauri::State;
@@ -177,6 +181,17 @@ pub async fn open_release(url: String) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// Opens a link from a message in the browser. Only web addresses.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn open_link(url: String) -> Result<(), String> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("Not a web address".into());
+    }
+    crate::os::open_url_in_browser(&url)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// Makes the whole interface larger or smaller, as a browser's zoom does.
 #[tauri::command(rename_all = "snake_case")]
 pub fn set_zoom(window: tauri::WebviewWindow, scale: f64) -> Result<(), String> {
@@ -240,7 +255,29 @@ pub async fn open_file(workspace: String, file: String) -> Result<(), String> {
     if !target.exists() {
         return Err(format!("File not found: {}", target.display()));
     }
-    open_in_os(&target).await
+    // A link the agent wrote must not start a program: its folder opens instead
+    match target.parent() {
+        Some(folder) if target.is_file() && runs_when_opened(&target) => {
+            open_in_os(&folder.to_path_buf()).await
+        }
+        _ => open_in_os(&target).await,
+    }
+}
+
+/// Whether opening a file would run it rather than show it.
+fn runs_when_opened(path: &Path) -> bool {
+    const KINDS: [&str; 24] = [
+        "appref-ms", "bat", "cmd", "com", "cpl", "exe", "hta", "jar", "js", "jse", "lnk", "msc",
+        "msi", "pif", "ps1", "py", "pyw", "reg", "scr", "url", "vbe", "vbs", "wsf", "wsh",
+    ];
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    // Windows ignores dots and spaces left at the end of a name
+    name.trim_end_matches(['.', ' '])
+        .rsplit_once('.')
+        .is_some_and(|(_, kind)| KINDS.contains(&kind))
 }
 
 // ---------- Chats ----------
@@ -627,6 +664,41 @@ pub fn retry_run(state: State<'_, Shared>, session_id: u32) -> Result<(), String
     Ok(())
 }
 
+/// Takes out the whole reply that `entry_id` is part of, ready for another. A
+/// turn is saved in parts, so this is everything its speaker thought and said
+/// since they were last asked. What they did, such as file changes, stays.
+fn drop_turn(entries: &mut Vec<EntryDto>, entry_id: u32) {
+    let Some(at) = entries.iter().position(|e| e.id == entry_id) else {
+        return;
+    };
+    let speaker = entries[at].from;
+    let asks = |e: &EntryDto| {
+        matches!(
+            e.body,
+            EntryKindDto::Said { .. }
+                | EntryKindDto::Routine { .. }
+                | EntryKindDto::Handoff { .. }
+                | EntryKindDto::Note { .. }
+        )
+    };
+    let start = entries[..at].iter().rposition(asks).map_or(0, |i| i + 1);
+    let end = entries[at..]
+        .iter()
+        .position(asks)
+        .map_or(entries.len(), |i| at + i);
+    let mut index = 0;
+    entries.retain(|e| {
+        let in_turn = (start..end).contains(&index) && e.from == speaker;
+        index += 1;
+        e.id != entry_id
+            && !(in_turn
+                && matches!(
+                    e.body,
+                    EntryKindDto::Reply { .. } | EntryKindDto::Thinking { .. }
+                ))
+    });
+}
+
 #[tauri::command(rename_all = "snake_case")]
 pub fn regenerate_reply(
     state: State<'_, Shared>,
@@ -650,7 +722,7 @@ pub fn regenerate_reply(
             .and_then(|e| e.from)
             .or(bot_id)
             .or(session.bot);
-        session.entries.retain(|e| e.id != entry_id);
+        drop_turn(&mut session.entries, entry_id);
         session.fault = None;
         inferred
     };
@@ -1279,18 +1351,22 @@ pub fn clear_facts(state: State<'_, Shared>, scope: Option<Option<u32>>) -> Resu
 // ---------- Native OS Helpers (Zero extra crates required) ----------
 
 async fn open_in_os(path: &PathBuf) -> Result<(), String> {
-    let res = if cfg!(target_os = "windows") {
-        Command::new("cmd")
-            .args(["/C", "start", "", &path.to_string_lossy()])
-            .status()
-            .await
-    } else if cfg!(target_os = "macos") {
-        Command::new("open").arg(path).status().await
-    } else {
-        Command::new("xdg-open").arg(path).status().await
+    #[cfg(target_os = "windows")]
+    let res = {
+        // Windows wants its own slashes
+        let path: PathBuf = path.components().collect();
+        crate::os::shell_open(path.as_os_str())
     };
-    res.map_err(|e| format!("Could not open {}: {e}", path.display()))?;
-    Ok(())
+    #[cfg(not(target_os = "windows"))]
+    let res = {
+        let program = if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        Command::new(program).arg(path).status().await.map(drop)
+    };
+    res.map_err(|e| format!("Could not open {}: {e}", path.display()))
 }
 
 async fn native_pick_folder() -> Result<Option<String>, String> {
@@ -1377,6 +1453,62 @@ if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $d.FileNames 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn programs_are_not_started_by_opening_a_link() {
+        use super::runs_when_opened;
+        use std::path::Path;
+
+        for program in ["a/setup.EXE", "a/run.bat", "a/x & y.js", "a/run.cmd. "] {
+            assert!(runs_when_opened(Path::new(program)), "{program}");
+        }
+        for document in ["a/notes.txt", "a/main.rs", "a/chart.png", "a/exe", "a.bat/readme"] {
+            assert!(!runs_when_opened(Path::new(document)), "{document}");
+        }
+    }
+
+    #[test]
+    fn regenerating_takes_out_the_whole_turn() {
+        use super::{drop_turn, EntryDto, EntryKindDto};
+
+        let entry = |id: u32, body: EntryKindDto| EntryDto {
+            id,
+            body,
+            at: None,
+            read: true,
+            from: None,
+            reactions: Vec::new(),
+            reply_to: None,
+            edited: false,
+        };
+        let said = || EntryKindDto::Said {
+            text: "hi".into(),
+            files: Vec::new(),
+        };
+        let reply = || EntryKindDto::Reply { text: "ok".into() };
+        let thought = || EntryKindDto::Thinking {
+            text: "hm".into(),
+            elapsed_ms: None,
+        };
+        let change = EntryKindDto::Change {
+            file: "a.rs".into(),
+            removed: Vec::new(),
+            added: Vec::new(),
+            reverted: false,
+        };
+        let mut entries = vec![
+            entry(1, said()),
+            entry(2, reply()),
+            entry(3, said()),
+            entry(4, reply()),
+            entry(5, thought()),
+            entry(6, change),
+            entry(7, reply()),
+        ];
+        drop_turn(&mut entries, 7);
+        let left: Vec<u32> = entries.iter().map(|e| e.id).collect();
+        assert_eq!(left, [1, 2, 3, 6]);
+    }
+
     use super::{permission_decision, PermissionDecision};
 
     #[test]

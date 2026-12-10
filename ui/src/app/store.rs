@@ -3087,7 +3087,7 @@ impl Store {
             if !is_chat {
                 t.typing = speaker;
             }
-            t.entries.retain(|e| e.id != entry_id);
+            drop_turn(&mut t.entries, entry_id);
         });
         if self.backend_ready.get_untracked() {
             self.dispatch(
@@ -3377,7 +3377,15 @@ impl Store {
                             return;
                         }
                     }
-                    store.push_from(s, bot_id.or(s.bot), Kind::Reply(text));
+                    // With no words, this only says the run is over
+                    if !text.is_empty() {
+                        store.push_from(s, bot_id.or(s.bot), Kind::Reply(text));
+                        // Kept under the backend's id, so that regenerating or
+                        // deleting it here does the same there
+                        if let Some(entry) = s.entries.last_mut() {
+                            entry.id = entry_id;
+                        }
+                    }
                 });
             }
             BackendEvent::PlanUpdated { session_id, steps } => {
@@ -3977,6 +3985,37 @@ impl Store {
             store.finish_turn_or_drain(id, run);
         });
     }
+}
+
+/// Takes out the whole reply that `entry_id` is part of, as the backend does:
+/// everything its speaker thought and said since they were last asked.
+fn drop_turn(entries: &mut Vec<Entry>, entry_id: u32) {
+    let Some(at) = entries.iter().position(|e| e.id == entry_id) else {
+        return;
+    };
+    let speaker = entries[at].from;
+    let asks = |e: &Entry| {
+        matches!(
+            e.kind,
+            Kind::Said { .. } | Kind::Routine(_) | Kind::Handoff { .. } | Kind::Note(_)
+        )
+    };
+    let start = entries[..at].iter().rposition(asks).map_or(0, |i| i + 1);
+    let end = entries[at..]
+        .iter()
+        .position(asks)
+        .map_or(entries.len(), |i| at + i);
+    let mut index = 0;
+    entries.retain(|e| {
+        let in_turn = (start..end).contains(&index) && e.from == speaker;
+        index += 1;
+        e.id != entry_id
+            && !(in_turn
+                && matches!(
+                    e.kind,
+                    Kind::Reply(_) | Kind::Streaming(_) | Kind::Thinking(_)
+                ))
+    });
 }
 
 /// Inserts a queued message in priority order: `Steer` items stay ahead of `Queue` items,

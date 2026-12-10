@@ -88,6 +88,7 @@ fn main() {
             commands::set_zoom,
             commands::check_update,
             commands::open_release,
+            commands::open_link,
             commands::save_attachment,
             commands::read_image,
             commands::open_data_dir,

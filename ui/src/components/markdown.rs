@@ -35,6 +35,18 @@ fn open_file(path: String) {
     });
 }
 
+/// Opens a web link in the person's own browser, which the app's window cannot
+/// do by itself.
+fn open_link(url: String) {
+    wasm_bindgen_futures::spawn_local(async move {
+        let _ = backend::invoke::<_, ()>(
+            backend::commands::OPEN_LINK,
+            &serde_json::json!({ "url": url }),
+        )
+        .await;
+    });
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Block {
     Heading { level: u8, text: String },
@@ -611,10 +623,27 @@ fn render_inlines(text: &str) -> impl IntoView {
             Inline::Strong(s) => view! { <strong>{s}</strong> }.into_any(),
             Inline::Em(s) => view! { <em>{s}</em> }.into_any(),
             Inline::Strike(s) => view! { <del class="md__del">{s}</del> }.into_any(),
-            Inline::Link { label, url } => view! {
-                <a class="md__link" href=url target="_blank" rel="noopener noreferrer">{label}</a>
+            Inline::Link { label, url } => {
+                let target = url.clone();
+                view! {
+                    <a
+                        class="md__link"
+                        href=url
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        // In a plain browser the link works as it is
+                        on:click=move |event| {
+                            if backend::is_tauri() {
+                                event.prevent_default();
+                                open_link(target.clone());
+                            }
+                        }
+                    >
+                        {label}
+                    </a>
+                }
+                .into_any()
             }
-            .into_any(),
             Inline::Image { alt, src } => view! { <Picture src=src alt=alt /> }.into_any(),
             Inline::Math(tex) => math(&tex, false).into_any(),
             Inline::File { label, path } => {
