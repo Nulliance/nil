@@ -4,6 +4,7 @@ use leptos::prelude::*;
 
 use super::{
     models,
+    rail::{ContextMenu, Target},
     settings::SettingsTab,
     store::{Answer, Store, Talk},
     Frame,
@@ -95,6 +96,13 @@ pub fn SessionCard(store: Store, frame: Frame, id: u32, state: State) -> impl In
     let standing = Memo::new(move |_| store.standing(id));
     let request = untrack(|| store.read(id, |s| s.request()));
     let open = Callback::new(move |()| frame.open_session(store, id));
+    // Right-clicked, a card offers what its row in the sidebar does
+    let target = match bot {
+        Some(bot) => Target::Bot(bot),
+        None if group => Target::Group(id),
+        None => Target::Chat(id),
+    };
+    let menu = Callback::new(move |at| frame.menu.set(Some(ContextMenu { target, at })));
 
     let action = move || match state {
         State::Waiting => match request.as_ref() {
@@ -134,6 +142,7 @@ pub fn SessionCard(store: Store, frame: Frame, id: u32, state: State) -> impl In
             subtitle=about
             actions=action
             on_open=open
+            on_contextmenu=menu
             working=state == State::Working
             waiting=state == State::Waiting
             fault=state == State::Fault

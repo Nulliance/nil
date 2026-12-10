@@ -33,6 +33,9 @@ pub fn Panel(
     /// Pressing the title, or anywhere that is not another control, opens it.
     #[prop(optional)]
     on_open: Option<Callback<()>>,
+    /// Optional right-click handler receiving pointer `(client_x, client_y)`.
+    #[prop(optional)]
+    on_contextmenu: Option<Callback<(i32, i32)>>,
     children: Children,
 ) -> impl IntoView {
     let selectable = on_select.is_some();
@@ -66,6 +69,12 @@ pub fn Panel(
             on:pointermove=follow_pointer
             on:click=move |_| select()
             on:keydown=on_keydown
+            on:contextmenu=move |event: ev::MouseEvent| {
+                if let Some(cb) = on_contextmenu {
+                    event.prevent_default();
+                    cb.run((event.client_x(), event.client_y()));
+                }
+            }
         >
             <span class="panel__strip edge-light" aria-hidden="true"></span>
             {has_head.then(|| view! {

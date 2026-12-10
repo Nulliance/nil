@@ -1,5 +1,6 @@
 //! The sidebar: the places in the app, with your chats, bots, and groups kept
-//! under theirs — plus native right-click context menus for every item.
+//! under theirs — plus native right-click context menus for every item. The
+//! cards for chats, bots and groups open the same menus, through `Frame::menu`.
 
 use leptos::prelude::*;
 
@@ -15,9 +16,9 @@ const CHATS_SHOWN: usize = 5;
 /// Quick category suggestions offered alongside any user-created categories.
 const PRESET_CATEGORIES: [&str; 4] = ["Work", "Research", "Personal", "Archive"];
 
-/// What was right-clicked in the sidebar.
+/// What was right-clicked.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Target {
+pub enum Target {
     Chat(u32),
     Bot(u32),
     Group(u32),
@@ -28,15 +29,16 @@ enum Target {
     SettingsHeader,
 }
 
+/// A menu asked for, and where.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct ContextMenu {
-    target: Target,
-    at: (i32, i32),
+pub struct ContextMenu {
+    pub target: Target,
+    pub at: (i32, i32),
 }
 
 #[component]
 pub fn Rail(store: Store, frame: Frame) -> impl IntoView {
-    let menu = RwSignal::new(None::<ContextMenu>);
+    let menu = frame.menu;
     let open_menu = move |target: Target| {
         Callback::new(move |at: (i32, i32)| menu.set(Some(ContextMenu { target, at })))
     };

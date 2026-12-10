@@ -62,6 +62,8 @@ pub struct Frame {
     pub view: RwSignal<View>,
     /// The finder, over whatever is showing.
     pub finding: RwSignal<bool>,
+    /// The right-click menu that is open, which the sidebar draws.
+    pub menu: RwSignal<Option<rail::ContextMenu>>,
     /// Which section of Settings is active.
     pub settings_tab: RwSignal<SettingsTab>,
 }
@@ -129,6 +131,7 @@ pub fn App() -> impl IntoView {
     let frame = Frame {
         view: RwSignal::new(View::Dashboard),
         finding: RwSignal::new(false),
+        menu: RwSignal::new(None),
         settings_tab: RwSignal::new(SettingsTab::General),
     };
     let on_bench = Memo::new(move |_| frame.view.get() == View::Components);
