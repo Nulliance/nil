@@ -354,9 +354,12 @@ Choose the search service in **Settings → Tools & MCP servers**:
 | **SearXNG** (your own instance) | A base URL |
 
 Searches go to the service you choose, so choose **SearXNG** (your own
-instance) or turn off **Web search** if queries must not leave your network. The agent can also
-fetch a page as clean text, open one and read its forms and links, submit a
-form, or open a link in your normal browser.
+instance) or turn off **Web search** if queries must not leave your network.
+
+Pages are fetched by the app itself, straight from your computer, whichever
+search service you choose. The agent reads a long page in parts, as far as it
+needs. With the **Browser** capability on, it can also read a page's forms and
+links, submit a form, or open a link in your normal browser.
 
 ### MCP servers
 
@@ -509,8 +512,8 @@ analytics and no telemetry.
 - **Your messages and any file contents the agent reads** go to the model
   provider you chose. A local server on your own machine keeps them on your
   machine. Read the provider's privacy terms for the rest.
-- **Web searches and fetched URLs** go to the search service and to the sites
-  involved.
+- **Web searches** go to the search service. **Pages the agent fetches** are
+  requested from your computer, so only those sites see them.
 - **Attachments** go to the model provider with your message, and again with
   later messages in the same conversation, as the conversation so far does.
 - **Voice input** recordings go to the speech service you chose. The

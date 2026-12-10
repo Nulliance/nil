@@ -138,11 +138,12 @@ pub fn builtin_tool_definitions(
         });
         tools.push(ToolDefinition {
             name: "fetch_url".into(),
-            description: "Fetch the text content of an http(s) URL.".into(),
+            description: "Fetch an http(s) URL and return its text, with links. A long page comes in parts: pass `offset` to read on.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "url": { "type": "string", "description": "HTTP or HTTPS URL to fetch" }
+                    "url": { "type": "string", "description": "HTTP or HTTPS URL to fetch" },
+                    "offset": { "type": "integer", "description": "Where to start reading, as given at the end of the part before. Leave out for the beginning." }
                 },
                 "required": ["url"]
             }),
@@ -152,12 +153,13 @@ pub fn builtin_tool_definitions(
     if skills_on.browser {
         tools.push(ToolDefinition {
             name: "browse_page".into(),
-            description: "Load a web page (optionally rendering JavaScript via local headless Chrome/Edge) and extract its title, clean text, hyperlinks, and HTML forms/fields.".into(),
+            description: "Load a web page (optionally rendering JavaScript via local headless Chrome/Edge) and extract its title, clean text, hyperlinks, and HTML forms/fields. A long page comes in parts: pass `offset` to read on.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "url": { "type": "string", "description": "HTTP or HTTPS URL to inspect" },
-                    "render_js": { "type": "boolean", "description": "If true, render JavaScript DOM using local headless Chrome/Edge/Chromium when installed" }
+                    "render_js": { "type": "boolean", "description": "If true, render JavaScript DOM using local headless Chrome/Edge/Chromium when installed" },
+                    "offset": { "type": "integer", "description": "Where to start reading the text, as given at the end of the part before. Leave out for the beginning." }
                 },
                 "required": ["url"]
             }),
@@ -431,7 +433,10 @@ pub async fn execute_tool(
     match outcome {
         Ok((detail, output)) => {
             let ui_preview = retain_head_tail(&output, 4_000, 2_000, 1_500, None);
-            let model_output = if output.len() > 8_192 {
+            // Web pages come in parts of their own, and trimming one here would
+            // lose its middle for good
+            let in_parts = matches!(name, "fetch_url" | "browse_page" | "submit_form");
+            let model_output = if output.len() > 8_192 && !in_parts {
                 let spill_dir = crate::state::data_dir_for(&ctx.state.settings()).join("spill");
                 let spill_id = ctx.state.next_id();
                 retain_head_tail(&output, 8_192, 4_096, 3_072, Some((&spill_dir, spill_id)))
@@ -1658,85 +1663,229 @@ async fn tool_fetch_url(
     )
     .await?;
 
-    let cfg = ctx.state.settings().web_search;
-    match cfg.provider {
-        WebSearchProvider::Parallel => {
-            if !cfg.api_key.trim().is_empty() {
-                if let Ok(resp) = ctx
-                    .state
-                    .http()
-                    .post("https://api.parallel.ai/v1/extract")
-                    .header("x-api-key", cfg.api_key.trim())
-                    .json(&json!({
-                        "urls": [url],
-                        "objective": "Extract main readable content"
-                    }))
-                    .timeout(Duration::from_secs(20))
-                    .send()
-                    .await
-                {
-                    if resp.status().is_success() {
-                        if let Ok(v) = resp.json::<Value>().await {
-                            let extracted = extract_parallel_page_text(&v);
-                            if !extracted.is_empty() {
-                                return Ok((
-                                    "Parallel extract".into(),
-                                    truncate_str(&extracted, 10_000),
-                                ));
-                            }
-                        }
-                    }
-                }
-            } else if let Ok(text) =
-                call_parallel_keyless_mcp(ctx.state.http(), "web_fetch", json!({ "urls": [url] }))
-                    .await
-            {
-                if !text.trim().is_empty() {
-                    return Ok(("Parallel fetch".into(), truncate_str(&text, 10_000)));
-                }
-            }
-        }
-        WebSearchProvider::TinyFish if !cfg.api_key.trim().is_empty() => {
-            if let Ok(resp) = ctx
-                .state
-                .http()
-                .post("https://api.fetch.tinyfish.ai")
-                .header("X-API-Key", cfg.api_key.trim())
-                .json(&json!({
-                    "urls": [url],
-                    "format": "markdown"
-                }))
-                .timeout(Duration::from_secs(25))
-                .send()
-                .await
-            {
-                if resp.status().is_success() {
-                    if let Ok(v) = resp.json::<Value>().await {
-                        if let Some(md) = v
-                            .pointer("/results/0/text")
-                            .and_then(Value::as_str)
-                            .filter(|s| !s.trim().is_empty())
-                        {
-                            return Ok(("TinyFetch".into(), truncate_str(md, 10_000)));
-                        }
-                    }
-                }
-            }
-        }
-        _ => {}
-    }
+    let (source, text) = read_page(&ctx.state.browser_for(ctx.session_id), url, cancel).await?;
+    Ok((source, page_part(&text, offset_of(args), "fetch_url")))
+}
 
-    let resp = ctx
-        .state
-        .browser_for(ctx.session_id)
+/// The whole text of a page, fetched from this computer, and how it was got.
+async fn read_page(
+    browser: &reqwest::Client,
+    url: &str,
+    cancel: &mut watch::Receiver<bool>,
+) -> Result<(String, String)> {
+    let resp = browser
         .get(url)
         .timeout(Duration::from_secs(20))
         .send()
         .await?;
     let status = resp.status();
+    let address = resp.url().clone();
+    let kind = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let readable = kind.is_empty()
+        || ["text", "json", "xml", "javascript", "yaml"]
+            .iter()
+            .any(|k| kind.contains(k));
+    if !readable {
+        return Err(anyhow!("That is a {kind} file, not a page of text."));
+    }
     let body = read_response_text(resp, BROWSER_MAX_BYTES).await?;
-    let text = strip_html_tags(&body);
-    Ok((format!("HTTP {status}"), truncate_str(&text, 10_000)))
+    let is_html = kind.contains("html") || (kind.is_empty() && body.trim_start().starts_with('<'));
+    if !is_html {
+        return Ok((format!("HTTP {status}"), body));
+    }
+    let text = html_to_text(&body, Some(&address));
+    // Some pages are blank until their scripts run, or turn plain requests away
+    if (!status.is_success() || text.len() < 500) && body.contains("<script") {
+        if let Ok(dom) = render_dom_headless(address.as_str(), cancel).await {
+            let rendered = html_to_text(&dom, Some(&address));
+            if rendered.len() > text.len() {
+                return Ok(("headless browser".into(), rendered));
+            }
+        }
+    }
+    Ok((format!("HTTP {status}"), text))
+}
+
+/// How much of a page is handed over at once.
+const PAGE_PART: usize = 10_000;
+
+/// Where a tool was asked to start reading.
+fn offset_of(args: &Value) -> usize {
+    args.get("offset")
+        .and_then(|v| v.as_u64().or_else(|| v.as_str()?.trim().parse().ok()))
+        .unwrap_or(0) as usize
+}
+
+/// The part of a long text that starts at `offset`, ending between lines where
+/// it can, and saying how to read on.
+fn page_part(text: &str, offset: usize, tool: &str) -> String {
+    let total = text.len();
+    if offset > 0 && offset >= total {
+        return format!("[Nothing at offset {offset}: the page ends at {total}.]");
+    }
+    let mut start = offset;
+    while !text.is_char_boundary(start) {
+        start -= 1;
+    }
+    let mut end = (start + PAGE_PART).min(total);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    if end < total {
+        if let Some(line) = text[start..end].rfind('\n') {
+            if line > PAGE_PART / 2 {
+                end = start + line + 1;
+            }
+        }
+    }
+    if start == 0 && end == total {
+        return text.to_string();
+    }
+    let next = if end < total {
+        format!("Call {tool} again with offset {end} to read on.")
+    } else {
+        "This is the end of the page.".into()
+    };
+    format!(
+        "{}\n\n[Showing {start} to {end} of {total}. {next}]",
+        &text[start..end]
+    )
+}
+
+/// A page's words, laid out as it reads: a line for each block, headings and
+/// list items marked, and links kept as `[words](address)` to be followed.
+fn html_to_text(html: &str, base: Option<&reqwest::Url>) -> String {
+    let cleaned = strip_html_blocks(html, &["script", "style", "noscript", "svg", "template"]);
+    let mut out = String::new();
+    // Where the words of the open link begin, and where it goes
+    let mut link: Option<(usize, String)> = None;
+    let mut preformatted = false;
+    let mut rest = cleaned.as_str();
+    while !rest.is_empty() {
+        let at = rest.find('<').unwrap_or(rest.len());
+        push_words(&mut out, &rest[..at], preformatted);
+        rest = &rest[at..];
+        if rest.is_empty() {
+            break;
+        }
+        if let Some(comment) = rest.strip_prefix("<!--") {
+            rest = comment.find("-->").map_or("", |end| &comment[end + 3..]);
+            continue;
+        }
+        // A "<" on its own is just a character
+        if !rest[1..].starts_with(|c: char| c.is_ascii_alphabetic() || c == '/' || c == '!') {
+            push_words(&mut out, "<", preformatted);
+            rest = &rest[1..];
+            continue;
+        }
+        let (tag, after) = rest.split_at(tag_length(rest));
+        rest = after;
+        let closing = tag.starts_with("</");
+        let name = tag[if closing { 2 } else { 1 }..]
+            .chars()
+            .take_while(char::is_ascii_alphanumeric)
+            .collect::<String>()
+            .to_ascii_lowercase();
+        match name.as_str() {
+            "a" if !closing => {
+                link = extract_attr(tag, "href")
+                    .map(|href| decode_html_entities(href.trim()))
+                    .filter(|href| {
+                        !href.is_empty()
+                            && !href.starts_with('#')
+                            && !href.starts_with("javascript:")
+                    })
+                    .map(|href| (out.len(), resolve_href(base, &href)));
+            }
+            "a" => {
+                if let Some((from, address)) = link.take() {
+                    let inside = out.split_off(from);
+                    let words = inside.split_whitespace().collect::<Vec<_>>().join(" ");
+                    if !words.is_empty() {
+                        out.push_str(&format!("[{words}]({address})"));
+                        if inside.ends_with(char::is_whitespace) {
+                            out.push(' ');
+                        }
+                    }
+                }
+            }
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" if !closing => {
+                let level = usize::from(name.as_bytes()[1] - b'0');
+                out.push_str("\n\n");
+                out.push_str(&"#".repeat(level));
+                out.push(' ');
+            }
+            "li" if !closing => out.push_str("\n- "),
+            "td" | "th" if !closing => push_words(&mut out, " ", false),
+            "pre" => {
+                preformatted = !closing;
+                out.push('\n');
+            }
+            "p" | "div" | "section" | "article" | "header" | "footer" | "main" | "nav"
+            | "aside" | "ul" | "ol" | "table" | "tr" | "br" | "hr" | "blockquote" | "form"
+            | "figure" | "figcaption" | "dt" | "dd" | "title" | "h1" | "h2" | "h3" | "h4"
+            | "h5" | "h6" => out.push('\n'),
+            _ => {}
+        }
+    }
+
+    let mut tidy = String::with_capacity(out.len());
+    let mut blank = false;
+    for line in out.lines().map(str::trim_end) {
+        if line.is_empty() || line == "-" {
+            blank = !tidy.is_empty();
+            continue;
+        }
+        if blank {
+            tidy.push('\n');
+            blank = false;
+        }
+        tidy.push_str(line);
+        tidy.push('\n');
+    }
+    tidy.trim_end().to_string()
+}
+
+/// Adds text from a page, with each run of white space made one space, unless
+/// it is set out as it should stay.
+fn push_words(out: &mut String, raw: &str, preformatted: bool) {
+    let text = decode_html_entities(raw);
+    if preformatted {
+        out.push_str(&text);
+        return;
+    }
+    for c in text.chars() {
+        if !c.is_whitespace() {
+            out.push(c);
+        } else if !out.is_empty() && !out.ends_with([' ', '\n']) {
+            out.push(' ');
+        }
+    }
+}
+
+/// How long the tag at the start of `html` is. A ">" inside a quoted value does
+/// not end it.
+fn tag_length(html: &str) -> usize {
+    let mut quote = None;
+    let mut before = b' ';
+    for (i, b) in html.bytes().enumerate() {
+        match quote {
+            Some(q) if b == q => quote = None,
+            Some(_) => {}
+            None if b == b'>' => return i + 1,
+            None if (b == b'"' || b == b'\'') && before == b'=' => quote = Some(b),
+            None => {}
+        }
+        if !b.is_ascii_whitespace() {
+            before = b;
+        }
+    }
+    html.len()
 }
 
 /// Upper bound for a fetched page. Prevents a hostile or broken server from
@@ -1752,27 +1901,6 @@ async fn read_response_text(resp: reqwest::Response, max: usize) -> Result<Strin
         return Err(anyhow!("Response is larger than the {max} byte limit."));
     }
     Ok(String::from_utf8_lossy(&bytes).into_owned())
-}
-
-fn extract_parallel_page_text(v: &Value) -> String {
-    let Some(first) = v.pointer("/results/0") else {
-        return String::new();
-    };
-    if let Some(full) = first.get("full_content").and_then(Value::as_str) {
-        if !full.trim().is_empty() {
-            return full.to_string();
-        }
-    }
-    first
-        .get("excerpts")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .collect::<Vec<_>>()
-                .join("\n\n")
-        })
-        .unwrap_or_default()
 }
 
 fn strip_html_tags(input: &str) -> String {
@@ -1860,7 +1988,7 @@ async fn tool_browse_page(
         )
     };
 
-    let parsed = parse_html_page(url, &html);
+    let parsed = parse_html_page(url, &html, offset_of(args));
     Ok((source_label, parsed))
 }
 
@@ -1871,7 +1999,6 @@ async fn render_dom_headless(url: &str, cancel: &mut watch::Receiver<bool>) -> R
     cmd.args([
         "--headless=new",
         "--disable-gpu",
-        "--no-sandbox",
         "--virtual-time-budget=4000",
         "--dump-dom",
         url,
@@ -2090,7 +2217,7 @@ async fn tool_submit_form(
     let status = resp.status();
     let final_url = resp.url().to_string();
     let body = read_response_text(resp, BROWSER_MAX_BYTES).await?;
-    let summary = parse_html_page(&final_url, &body);
+    let summary = parse_html_page(&final_url, &body, 0);
     Ok((format!("HTTP {status}"), summary))
 }
 
@@ -2201,12 +2328,16 @@ async fn tool_open_url(
 
 /// Extracts page title, readable text, top links, and HTML `<form>` definitions
 /// so agents can inspect pages and fill/submit forms reliably.
-pub fn parse_html_page(base_url: &str, html: &str) -> String {
+pub fn parse_html_page(base_url: &str, html: &str, offset: usize) -> String {
     let base = reqwest::Url::parse(base_url).ok();
+    let text = page_part(&html_to_text(html, base.as_ref()), offset, "browse_page");
+    // Later parts are only more of the words
+    if offset > 0 {
+        return format!("URL: {base_url}\n\nText:\n{text}");
+    }
     let title = extract_tag_inner(html, "title").unwrap_or_default();
     let links = extract_links(html, base.as_ref(), 25);
     let forms = extract_forms(html, base.as_ref(), 10);
-    let text = strip_html_tags(html);
 
     let mut out = String::new();
     out.push_str(&format!("URL: {base_url}\n"));
@@ -2226,7 +2357,7 @@ pub fn parse_html_page(base_url: &str, html: &str) -> String {
         }
     }
     out.push_str("\nText:\n");
-    out.push_str(&truncate_str(&text, 6_000));
+    out.push_str(&text);
     out
 }
 
@@ -3298,6 +3429,39 @@ mod tests {
     }
 
     #[test]
+    fn pages_keep_their_shape_and_links_as_text() {
+        let html = r##"<h2>Setup</h2><!-- <p>hidden</p> --><p>Read the
+            <a href="/guide?a=1&amp;b=2" title="x > y">full   guide</a> first, if 2 < 3.</p>
+            <ul><li>One</li><li><a href="#top">Two</a></li></ul><pre>a  b
+  c</pre><script>var no = 1;</script>"##;
+        let base = reqwest::Url::parse("https://nulliance.com/docs/").unwrap();
+        assert_eq!(
+            html_to_text(html, Some(&base)),
+            "## Setup\n\nRead the [full guide](https://nulliance.com/guide?a=1&b=2) first, if 2 < 3.\n\n- One\n- Two\n\na  b\n  c"
+        );
+    }
+
+    #[test]
+    fn a_long_page_can_be_read_to_the_end_in_parts() {
+        let page: String = (0..3_000).map(|n| format!("line {n} é\n")).collect();
+        let (mut offset, mut read, mut parts) = (0, String::new(), 0);
+        loop {
+            let part = page_part(&page, offset, "fetch_url");
+            let (words, note) = part.rsplit_once("\n\n[Showing ").unwrap();
+            read.push_str(words);
+            parts += 1;
+            match note.split_once("with offset ") {
+                Some((_, next)) => offset = next.split(' ').next().unwrap().parse().unwrap(),
+                None => break,
+            }
+        }
+        assert_eq!(read, page);
+        assert!(parts > 2);
+        assert_eq!(page_part("short", 0, "fetch_url"), "short");
+        assert!(page_part("short", 99, "fetch_url").starts_with("[Nothing"));
+    }
+
+    #[test]
     fn html_parser_extracts_title_forms_links_and_strips_scripts() {
         let html = r#"<html><head><title>Nulliance &amp; Docs</title><style>body{color:red}</style></head>
             <body><script>var secret = 1;</script>
@@ -3307,7 +3471,7 @@ mod tests {
               <input type="text" name="email" placeholder="you@nulliance.com" />
               <textarea name="notes"></textarea>
             </form></body></html>"#;
-        let parsed = parse_html_page("https://nulliance.com/start", html);
+        let parsed = parse_html_page("https://nulliance.com/start", html, 0);
         assert!(parsed.contains("Title: Nulliance & Docs"));
         assert!(parsed.contains("POST https://nulliance.com/submit"));
         assert!(parsed.contains("email (text placeholder=\"you@nulliance.com\")"));

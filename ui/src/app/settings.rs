@@ -1974,7 +1974,7 @@ fn ToolsSection(store: Store, frame: Frame) -> impl IntoView {
                     </div>
                     {move || match search_provider.get() {
                         WebSearchProvider::Parallel => view! {
-                            <p>"Free keyless web search and page extraction via Parallel — no API key required."</p>
+                            <p>"Free keyless web search via Parallel — no API key required."</p>
                             <TextField
                                 label="Parallel API key (optional)"
                                 value=search_key
@@ -1991,7 +1991,7 @@ fn ToolsSection(store: Store, frame: Frame) -> impl IntoView {
                                 label="TinyFish API key"
                                 value=search_key
                                 placeholder="Enter your TinyFish API key"
-                                hint="Free daily tier at agent.tinyfish.ai/api-keys (powers TinySearch & TinyFetch)."
+                                hint="Free daily tier at agent.tinyfish.ai/api-keys (powers TinySearch)."
                                 icon=Glyph::Key
                                 secret=true
                                 mono=true
