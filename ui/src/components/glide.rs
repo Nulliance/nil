@@ -13,7 +13,7 @@
 //! all layout reads are strictly batched ahead of writes, observers coalesce
 //! per animation frame, and off-screen lines are skipped.
 
-use std::{cell::RefCell, rc::Rc};
+use std::cell::RefCell;
 
 use leptos::{
     html,
@@ -505,13 +505,6 @@ fn observe_new_lines(thread: &HtmlElement, sizes: &ResizeObserver) {
     }
 }
 
-/// Coalesces MutationObserver and ResizeObserver bursts into a single rAF pass.
-struct PendingSettle {
-    scheduled: bool,
-    moving: bool,
-    observe_lines: bool,
-}
-
 /// The watch kept on a thread. Dropping it ends it.
 struct Watch {
     changes: MutationObserver,
@@ -523,98 +516,29 @@ struct Watch {
 impl Watch {
     fn on(thread: HtmlElement) -> Option<Self> {
         let scroller = thread.parent_element()?;
-        let pending = Rc::new(RefCell::new(PendingSettle {
-            scheduled: false,
-            moving: false,
-            observe_lines: false,
-        }));
 
-        let schedule = |pending: Rc<RefCell<PendingSettle>>,
-                        thread: HtmlElement,
-                        scroller: Element,
-                        sizes: ResizeObserver,
-                        moving: bool,
-                        observe_lines: bool| {
-            let should_raf = {
-                let mut p = pending.borrow_mut();
-                p.moving |= moving;
-                p.observe_lines |= observe_lines;
-                if p.scheduled {
-                    false
-                } else {
-                    p.scheduled = true;
-                    true
-                }
-            };
-            if should_raf {
-                request_animation_frame(move || {
-                    let (do_move, do_obs) = {
-                        let mut p = pending.borrow_mut();
-                        p.scheduled = false;
-                        let res = (p.moving, p.observe_lines);
-                        p.moving = false;
-                        p.observe_lines = false;
-                        res
-                    };
-                    settle(&thread, &scroller, do_move);
-                    if do_obs {
-                        observe_new_lines(&thread, &sizes);
-                    }
-                });
-            }
-        };
-
+        // Run synchronously in ResizeObserver (already fires once per frame
+        // right before paint) so FLIP measurements never lag a frame behind.
         let resized = {
-            let (thread, scroller, pending) = (thread.clone(), scroller.clone(), pending.clone());
+            let (thread, scroller) = (thread.clone(), scroller.clone());
             let mut room = Room::of(&scroller);
-            // Sizes observer handle populated via deferred capture? We only need `settle` here
             Closure::<dyn FnMut()>::new(move || {
                 let now = Room::of(&scroller);
                 let squeezed = now.height != room.height && now.window == room.window;
                 room = now;
-                let should_raf = {
-                    let mut p = pending.borrow_mut();
-                    p.moving |= squeezed;
-                    if p.scheduled {
-                        false
-                    } else {
-                        p.scheduled = true;
-                        true
-                    }
-                };
-                if should_raf {
-                    let (t, s, pend) = (thread.clone(), scroller.clone(), pending.clone());
-                    request_animation_frame(move || {
-                        let do_move = {
-                            let mut p = pend.borrow_mut();
-                            p.scheduled = false;
-                            let m = p.moving;
-                            p.moving = false;
-                            p.observe_lines = false;
-                            m
-                        };
-                        settle(&t, &s, do_move);
-                    });
-                }
+                settle(&thread, &scroller, squeezed);
             })
         };
         let sizes = ResizeObserver::new(resized.as_ref().unchecked_ref()).ok()?;
+
+        // Run synchronously in MutationObserver (fires as a microtask before
+        // paint) so resize/carry WAAPI animations attach before frame 1 paints
+        // and never measure mid-transition `.disclose` heights.
         let changed = {
-            let (thread, scroller, sizes, pending) = (
-                thread.clone(),
-                scroller.clone(),
-                sizes.clone(),
-                pending.clone(),
-            );
+            let (thread, scroller, sizes) = (thread.clone(), scroller.clone(), sizes.clone());
             Closure::<dyn FnMut()>::new(move || {
-                schedule(
-                    pending.clone(),
-                    thread.clone(),
-                    scroller.clone(),
-                    sizes.clone(),
-                    true,
-                    true,
-                );
+                settle(&thread, &scroller, true);
+                observe_new_lines(&thread, &sizes);
             })
         };
         let changes = MutationObserver::new(changed.as_ref().unchecked_ref()).ok()?;
