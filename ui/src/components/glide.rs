@@ -13,7 +13,10 @@
 //! all layout reads are strictly batched ahead of writes, observers coalesce
 //! per animation frame, and off-screen lines are skipped.
 
-use std::cell::RefCell;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use leptos::{
     html,
@@ -85,6 +88,15 @@ impl Place {
             left: arr.get(2).as_f64()?,
             right: arr.get(3).as_f64()?,
         })
+    }
+
+    fn shifted(self, dx: f64, dy: f64) -> Self {
+        Self {
+            top: self.top + dy,
+            bottom: self.bottom + dy,
+            left: self.left + dx,
+            right: self.right + dx,
+        }
     }
 
     /// How far back it has to start to be where it was. Of two opposite sides
@@ -277,10 +289,15 @@ fn all(within: &Element, selector: &str) -> Vec<HtmlElement> {
     out
 }
 
+fn thread_origin(thread: &HtmlElement) -> (f64, f64) {
+    let rect = thread.get_bounding_client_rect();
+    (rect.left(), rect.top())
+}
+
 /// Takes the lines that are going out of the layout and leaves them where they
 /// stood, so that the rest can close up at once instead of waiting for them and
 /// then shifting again.
-fn lift(thread: &HtmlElement) {
+fn lift(thread: &HtmlElement, prev_origin: (f64, f64)) {
     // One that has come back takes its place again
     for line in all(thread, ".line[data-lifted]:not(.is-leaving)") {
         let _ = line.remove_attribute("data-lifted");
@@ -301,15 +318,24 @@ fn lift(thread: &HtmlElement) {
         put(line, "position", "absolute");
         put(line, "margin", "0");
         put(line, "width", &format!("{}px", at.right - at.left));
-        put(line, "left", &format!("{}px", at.left));
-        put(line, "top", &format!("{}px", at.top));
+    }
+    // Only now that they are all out is it known where the thread starts
+    let origin = thread_origin(thread);
+    for (line, at) in &going {
+        put(line, "left", &format!("{}px", prev_origin.0 + at.left - origin.0));
+        put(line, "top", &format!("{}px", prev_origin.1 + at.top - origin.1));
     }
 }
 
 /// Sizes what has changed under its border: bubbles with new words, replies that
 /// have just taken the place of the sign of writing, and cards that have more or
 /// less to show. Strictly batches all layout reads before any animations start.
-fn size(thread: &HtmlElement, timing: Option<&Timing>, vis_range: Option<(f64, f64)>) {
+fn size(
+    thread: &HtmlElement,
+    timing: Option<&Timing>,
+    vis_range: Option<(f64, f64)>,
+    prev_origin: (f64, f64),
+) {
     enum ResizeOp {
         Typing(HtmlElement, (i32, i32), Option<(HtmlElement, i32)>),
         From(
@@ -337,7 +363,7 @@ fn size(thread: &HtmlElement, timing: Option<&Timing>, vis_range: Option<(f64, f
         let changed = prev_sig.is_some_and(|old| old != sig);
         let prev_place = seen(&held);
         if let (Some((lo, hi)), Some(p)) = (vis_range, prev_place) {
-            if p.bottom < lo || p.top > hi {
+            if prev_origin.1 + p.bottom < lo || prev_origin.1 + p.top > hi {
                 continue;
             }
         }
@@ -392,27 +418,36 @@ fn size(thread: &HtmlElement, timing: Option<&Timing>, vis_range: Option<(f64, f
 /// Notes where everything is and, if asked to, carries whatever has moved from
 /// where it was before. All layout reads finish in Pass 1 before any animations
 /// are triggered in Pass 2 — zero forced synchronous layouts!
-fn settle(thread: &HtmlElement, scroller: &Element, moving: bool) {
+fn settle(
+    thread: &HtmlElement,
+    scroller: &Element,
+    last_origin: &Cell<(f64, f64)>,
+    moving: bool,
+) {
     // Hidden (e.g. cached in background LRU tab): do zero work
     if thread.offset_height() == 0 {
         return;
     }
+    let prev_origin = last_origin.get();
     let timing = moving.then(|| Timing::of(thread)).flatten();
     let vis_range = if moving {
-        let top = f64::from(scroller.scroll_top());
-        let h = f64::from(scroller.client_height());
-        Some((top - VIEWPORT_MARGIN, top + h + VIEWPORT_MARGIN))
+        let rect = scroller.get_bounding_client_rect();
+        Some((rect.top() - VIEWPORT_MARGIN, rect.bottom() + VIEWPORT_MARGIN))
     } else {
         None
     };
 
     // Lift & size before measuring final coordinates
     if timing.is_some() {
-        lift(thread);
+        lift(thread, prev_origin);
     }
-    size(thread, timing.as_ref(), vis_range);
+    size(thread, timing.as_ref(), vis_range, prev_origin);
 
-    // Pass 1: Read all thread-local geometry with ZERO DOM writes
+    // Pass 1: Read thread origin ONCE + all thread-local geometry with ZERO DOM writes
+    let cur_origin = thread_origin(thread);
+    last_origin.set(cur_origin);
+    let shift = (cur_origin.0 - prev_origin.0, cur_origin.1 - prev_origin.1);
+
     let pieces = all(thread, PIECES);
     let mut measured: Vec<(HtmlElement, Option<Place>, Option<Place>)> =
         Vec::with_capacity(pieces.len());
@@ -430,12 +465,18 @@ fn settle(thread: &HtmlElement, scroller: &Element, moving: bool) {
     let mut row = (0.0, 0.0);
     for (piece, before, now) in measured {
         let in_view = match (vis_range, now, before) {
-            (Some((lo, hi)), Some(p), _) => p.bottom >= lo && p.top <= hi,
-            (Some((lo, hi)), None, Some(p)) => p.bottom >= lo && p.top <= hi,
+            (Some((lo, hi)), Some(p), _) => {
+                cur_origin.1 + p.bottom >= lo && cur_origin.1 + p.top <= hi
+            }
+            (Some((lo, hi)), None, Some(p)) => {
+                prev_origin.1 + p.bottom >= lo && prev_origin.1 + p.top <= hi
+            }
             _ => true,
         };
         let classes = piece.class_list();
-        let moved = before.zip(now).map(|(b, n)| n.since(&b));
+        let moved = before
+            .zip(now)
+            .map(|(b, n)| n.since(&b.shifted(-shift.0, -shift.1)));
         if classes.contains("reactions") {
             row = moved.unwrap_or_default();
         }
@@ -509,24 +550,40 @@ fn observe_new_lines(thread: &HtmlElement, sizes: &ResizeObserver) {
 struct Watch {
     changes: MutationObserver,
     sizes: ResizeObserver,
+    scroller: Element,
     _changed: Closure<dyn FnMut()>,
     _resized: Closure<dyn FnMut()>,
+    scrolled: Closure<dyn FnMut()>,
 }
 
 impl Watch {
     fn on(thread: HtmlElement) -> Option<Self> {
         let scroller = thread.parent_element()?;
+        let last_origin = Rc::new(Cell::new(thread_origin(&thread)));
+
+        // O(1) scroll handler: updates only the thread's viewport origin (zero
+        // DOM queries or loops) so column-reverse upward growth is distinguished
+        // from scrolling without per-piece scroll work.
+        let scrolled = {
+            let (thread, last_origin) = (thread.clone(), last_origin.clone());
+            Closure::<dyn FnMut()>::new(move || {
+                if thread.offset_height() > 0 {
+                    last_origin.set(thread_origin(&thread));
+                }
+            })
+        };
 
         // Run synchronously in ResizeObserver (already fires once per frame
         // right before paint) so FLIP measurements never lag a frame behind.
         let resized = {
-            let (thread, scroller) = (thread.clone(), scroller.clone());
+            let (thread, scroller, last_origin) =
+                (thread.clone(), scroller.clone(), last_origin.clone());
             let mut room = Room::of(&scroller);
             Closure::<dyn FnMut()>::new(move || {
                 let now = Room::of(&scroller);
                 let squeezed = now.height != room.height && now.window == room.window;
                 room = now;
-                settle(&thread, &scroller, squeezed);
+                settle(&thread, &scroller, &last_origin, squeezed);
             })
         };
         let sizes = ResizeObserver::new(resized.as_ref().unchecked_ref()).ok()?;
@@ -535,9 +592,14 @@ impl Watch {
         // paint) so resize/carry WAAPI animations attach before frame 1 paints
         // and never measure mid-transition `.disclose` heights.
         let changed = {
-            let (thread, scroller, sizes) = (thread.clone(), scroller.clone(), sizes.clone());
+            let (thread, scroller, sizes, last_origin) = (
+                thread.clone(),
+                scroller.clone(),
+                sizes.clone(),
+                last_origin.clone(),
+            );
             Closure::<dyn FnMut()>::new(move || {
-                settle(&thread, &scroller, true);
+                settle(&thread, &scroller, &last_origin, true);
                 observe_new_lines(&thread, &sizes);
             })
         };
@@ -549,16 +611,21 @@ impl Watch {
         wanted.set_attributes(true);
         wanted.set_attribute_filter(&js_sys::Array::of1(&JsValue::from_str("class")));
 
-        settle(&thread, &scroller, false);
+        settle(&thread, &scroller, &last_origin, false);
         changes.observe_with_options(&thread, &wanted).ok()?;
         sizes.observe(&scroller);
         sizes.observe(&thread);
         observe_new_lines(&thread, &sizes);
+        scroller
+            .add_event_listener_with_callback("scroll", scrolled.as_ref().unchecked_ref())
+            .ok()?;
         Some(Self {
             changes,
             sizes,
+            scroller,
             _changed: changed,
             _resized: resized,
+            scrolled,
         })
     }
 }
@@ -567,6 +634,9 @@ impl Drop for Watch {
     fn drop(&mut self) {
         self.changes.disconnect();
         self.sizes.disconnect();
+        let _ = self
+            .scroller
+            .remove_event_listener_with_callback("scroll", self.scrolled.as_ref().unchecked_ref());
     }
 }
 
