@@ -300,7 +300,7 @@ impl AppState {
     pub fn http(&self) -> &reqwest::Client {
         self.http.get_or_init(|| {
             reqwest::Client::builder()
-                .user_agent("NilAgent/0.1")
+                .user_agent(concat!("NilAgent/", env!("CARGO_PKG_VERSION")))
                 .connect_timeout(Duration::from_secs(15))
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new())
@@ -310,7 +310,7 @@ impl AppState {
     pub fn mcp_http(&self) -> &reqwest::Client {
         self.mcp_http.get_or_init(|| {
             reqwest::Client::builder()
-                .user_agent("NilAgent/0.1")
+                .user_agent(concat!("NilAgent/", env!("CARGO_PKG_VERSION")))
                 .redirect(reqwest::redirect::Policy::custom(|attempt| {
                     if attempt.previous().len() >= 5 {
                         return attempt.error("too many MCP redirects");
@@ -1118,10 +1118,11 @@ impl Drop for ScheduledSlot {
 
 fn new_browser_client() -> reqwest::Client {
     reqwest::Client::builder()
-        .user_agent(
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
-             (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 NilAgent/0.1",
-        )
+        .user_agent(concat!(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ",
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 NilAgent/",
+            env!("CARGO_PKG_VERSION")
+        ))
         .cookie_store(true)
         .redirect(reqwest::redirect::Policy::limited(8))
         .connect_timeout(Duration::from_secs(15))

@@ -273,7 +273,7 @@ async fn spawn_stdio_conn(server: &McpServerConfig) -> Result<StdioConn> {
         "params": {
             "protocolVersion": "2024-11-05",
             "capabilities": {},
-            "clientInfo": { "name": "nil-agent", "version": "0.1.0" }
+            "clientInfo": { "name": "nil-agent", "version": env!("CARGO_PKG_VERSION") }
         }
     });
     let initialized_notif = json!({
@@ -489,7 +489,7 @@ async fn http_initialize(http: &reqwest::Client, url: &str) -> Result<Option<Str
         "params": {
             "protocolVersion": MCP_PROTOCOL_VERSION,
             "capabilities": {},
-            "clientInfo": { "name": "nil-agent", "version": "0.1.0" }
+            "clientInfo": { "name": "nil-agent", "version": env!("CARGO_PKG_VERSION") }
         }
     });
     let (init_reply, session_id) =

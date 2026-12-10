@@ -1493,7 +1493,7 @@ async fn call_parallel_keyless_mcp(
                     "params": {
                         "protocolVersion": "2024-11-05",
                         "capabilities": {},
-                        "clientInfo": { "name": "nil-agent", "version": "0.1.0" }
+                        "clientInfo": { "name": "nil-agent", "version": env!("CARGO_PKG_VERSION") }
                     }
                 }))
                 .timeout(Duration::from_secs(15))

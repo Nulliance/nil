@@ -462,8 +462,8 @@ mode**, with no Rust backend and settings kept in the browser's local storage.
 2. Tag and push it:
 
    ```sh
-   git tag v0.1.0
-   git push origin v0.1.0
+   git tag v0.2.0
+   git push origin v0.2.0
    ```
 
 3. The [Release workflow](.github/workflows/release.yml) builds Windows, macOS
