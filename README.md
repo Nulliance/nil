@@ -447,7 +447,7 @@ cargo tauri build      # optimised installers for your platform
 `cargo tauri build` writes the installers to `target/release/bundle/`.
 
 To work on the interface alone, run `trunk serve` and open
-[http://localhost:1420](http://localhost:1420). It runs in **browser preview
+[http://localhost:14210](http://localhost:14210). It runs in **browser preview
 mode**, with no Rust backend and settings kept in the browser's local storage.
 
 ### Make a release

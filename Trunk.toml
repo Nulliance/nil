@@ -3,7 +3,7 @@ target = "ui/index.html"
 dist = "ui/dist"
 
 [serve]
-port = 1420
+port = 14210
 open = false
 
 [watch]

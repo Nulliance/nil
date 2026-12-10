@@ -5,7 +5,7 @@
   "identifier": "dev.nilagent.desktop",
   "build": {
     "beforeDevCommand": "trunk serve",
-    "devUrl": "http://localhost:1420",
+    "devUrl": "http://localhost:14210",
     "beforeBuildCommand": "trunk build --release",
     "frontendDist": "../ui/dist"
   },
