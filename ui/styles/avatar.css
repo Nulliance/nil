@@ -10,6 +10,7 @@
   width: var(--control-sm);
   height: var(--control-sm);
   padding: 3px;
+  contain: layout style;
   border-radius: var(--radius-sm);
   corner-shape: var(--corner);
   background: var(--fill-mark);

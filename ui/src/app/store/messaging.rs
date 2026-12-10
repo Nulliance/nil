@@ -209,6 +209,7 @@ impl Store {
         let payload_text = submission.text.clone();
         let payload_files = submission.files.clone();
         let store = *self;
+        let ready = self.backend_ready.get_untracked();
         let mut sent = 0;
         self.edit(id, |s| {
             let Submission { text, files } = submission;
@@ -221,26 +222,30 @@ impl Store {
             if let Some(entry) = s.entries.last_mut() {
                 entry.reply_to = reply_to;
             }
+            if ready {
+                if let Some(lead) = lead {
+                    if busy {
+                        if let Some((routine_id, label)) = s.active_routine.take() {
+                            let task_id = store.next_id();
+                            s.background_queue.push(BackgroundTask {
+                                id: task_id,
+                                routine_id: Some(routine_id),
+                                label,
+                            });
+                        }
+                    } else {
+                        s.run += 1;
+                        s.busy = true;
+                        s.fault = None;
+                    }
+                    s.typing = Some(lead);
+                }
+            }
         });
         let Some(lead) = lead else {
             return;
         };
-        if self.backend_ready.get_untracked() {
-            if busy {
-                self.edit(id, |s| {
-                    if let Some((routine_id, label)) = s.active_routine.take() {
-                        let task_id = store.next_id();
-                        s.background_queue.push(BackgroundTask {
-                            id: task_id,
-                            routine_id: Some(routine_id),
-                            label,
-                        });
-                    }
-                    s.typing = Some(lead);
-                });
-            } else {
-                self.begin(id, |s| s.typing = Some(lead));
-            }
+        if ready {
             self.dispatch(
                 commands::SEND_MESSAGE,
                 serde_json::json!({

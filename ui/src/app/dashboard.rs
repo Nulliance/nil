@@ -128,6 +128,13 @@ pub fn Dashboard(store: Store, frame: Frame) -> impl IntoView {
 fn TeamPanel(store: Store, frame: Frame) -> impl IntoView {
     let add = Callback::new(move |()| frame.go(View::NewBot));
 
+    let bots = Memo::new(move |_| {
+        store
+            .bots
+            .with(|all| all.iter().map(|b| b.id).collect::<Vec<_>>())
+    });
+    let groups = Memo::new(move |_| store.groups());
+
     view! {
         <Panel
             title="Bots"
@@ -143,11 +150,7 @@ fn TeamPanel(store: Store, frame: Frame) -> impl IntoView {
             }
         >
             <div class="list">
-                <For
-                    each=move || store.bots.with(|all| all.iter().map(|b| b.id).collect::<Vec<_>>())
-                    key=|id| *id
-                    let:id
-                >
+                <For each=move || bots.get() key=|id| *id let:id>
                     <Link
                         title=Signal::derive(move || store.bot_name(id))
                         meta=Signal::derive(move || store.bot_doing(id))
@@ -156,7 +159,7 @@ fn TeamPanel(store: Store, frame: Frame) -> impl IntoView {
                         on_press=Callback::new(move |()| frame.open_bot(store, id))
                     />
                 </For>
-                <For each=move || store.groups() key=|id| *id let:id>
+                <For each=move || groups.get() key=|id| *id let:id>
                     <Link
                         title=Signal::derive(move || store.group_name(id))
                         meta=Signal::derive(move || store.names(id))

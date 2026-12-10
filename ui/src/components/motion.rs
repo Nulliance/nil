@@ -146,13 +146,38 @@ where
     })
 }
 
-/// Whether the person has asked for less movement.
+/// Whether the person has asked for less movement. Cached via a single
+/// `MediaQueryList` listener so transitions, menus, and `glide` never re-parse
+/// the media query on every interaction.
+pub(crate) fn prefers_reduced_motion() -> bool {
+    thread_local! {
+        static REDUCED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    }
+    REDUCED.with(|cell| {
+        if let Some(val) = cell.get() {
+            return val;
+        }
+        let query = window()
+            .match_media("(prefers-reduced-motion: reduce)")
+            .ok()
+            .flatten();
+        let initial = query.as_ref().is_some_and(|q| q.matches());
+        cell.set(Some(initial));
+        if let Some(query) = query {
+            let on_change = Closure::<dyn FnMut(web_sys::MediaQueryListEvent)>::new(
+                move |event: web_sys::MediaQueryListEvent| {
+                    REDUCED.with(|c| c.set(Some(event.matches())));
+                },
+            );
+            query.set_onchange(Some(on_change.as_ref().unchecked_ref()));
+            on_change.forget();
+        }
+        initial
+    })
+}
+
 fn still() -> bool {
-    window()
-        .match_media("(prefers-reduced-motion: reduce)")
-        .ok()
-        .flatten()
-        .is_some_and(|query| query.matches())
+    prefers_reduced_motion()
 }
 
 /// Makes a change that swaps what a page shows, with the old page fading out as

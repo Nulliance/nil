@@ -14,7 +14,6 @@ body {
 
 body {
   background: var(--fill-room);
-  background-attachment: fixed;
   color: var(--ink);
   accent-color: rgb(var(--key));
   font-family: var(--font-text);
@@ -102,6 +101,7 @@ textarea {
   border-radius: inherit;
   corner-shape: inherit;
   pointer-events: none;
+  contain: layout style paint;
   -webkit-mask:
     linear-gradient(to top, var(--mask-solid) calc(var(--radius-lg) / 3), transparent var(--radius-lg)),
     linear-gradient(var(--mask-solid) 0 0) content-box,
@@ -150,6 +150,7 @@ textarea {
   display: flow-root;
   height: auto;
   overflow: clip;
+  contain: layout style;
   interpolate-size: allow-keywords;
   transition:
     height var(--glide) var(--ease),

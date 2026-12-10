@@ -327,9 +327,16 @@ where
         ProviderKind::ClaudeCode | ProviderKind::Codex => settings.max_output_tokens,
     };
 
-    // Deterministic tool order keeps prefix hashes byte-identical across turns
-    let mut sorted_tools: Vec<ToolDefinition> = tools.to_vec();
-    sorted_tools.sort_by(|a, b| a.name.cmp(&b.name));
+    // Deterministic tool order keeps prefix hashes byte-identical across turns;
+    // avoid cloning & re-sorting on every step when caller already sorted `tools`.
+    let sorted_tools: std::borrow::Cow<'_, [ToolDefinition]> =
+        if tools.windows(2).all(|w| w[0].name <= w[1].name) {
+            std::borrow::Cow::Borrowed(tools)
+        } else {
+            let mut owned = tools.to_vec();
+            owned.sort_by(|a, b| a.name.cmp(&b.name));
+            std::borrow::Cow::Owned(owned)
+        };
 
     let ollama = route.is_local && settings.local_server.protocol == LocalProtocol::Ollama;
     let mut resp = match route.kind {
@@ -492,11 +499,11 @@ where
     let mut thinking = String::new();
     let mut tool_calls: Vec<ToolCall> = Vec::new();
     let mut usage = UsageStats::default();
-    let mut buf = String::new();
+    let mut buf: Vec<u8> = Vec::with_capacity(4096);
     let mut in_think_tag = false;
 
     let mut stream = response.bytes_stream();
-    loop {
+    'read: loop {
         let next_chunk = tokio::select! {
             chunk = stream.next() => chunk,
             _ = cancel.changed() => return Err(anyhow!("Cancelled")),
@@ -505,11 +512,15 @@ where
             break;
         };
         let bytes = item.map_err(|e| anyhow!("Stream read error: {e}"))?;
-        buf.push_str(&String::from_utf8_lossy(&bytes));
+        buf.extend_from_slice(&bytes);
 
-        while let Some(pos) = buf.find('\n') {
-            let line = buf[..pos].trim().to_string();
-            buf.drain(..=pos);
+        let mut cursor = 0usize;
+        while let Some(rel) = buf[cursor..].iter().position(|&b| b == b'\n') {
+            let end = cursor + rel;
+            let raw = &buf[cursor..end];
+            cursor = end + 1;
+            let line_cow = String::from_utf8_lossy(raw);
+            let line = line_cow.trim();
             if line.is_empty() || line.starts_with(':') {
                 continue;
             }
@@ -518,7 +529,7 @@ where
             };
             let data = data.trim();
             if data == "[DONE]" {
-                break;
+                break 'read;
             }
             let Ok(v) = serde_json::from_str::<Value>(data) else {
                 continue;
@@ -598,6 +609,9 @@ where
                     }
                 }
             }
+        }
+        if cursor > 0 {
+            buf.drain(..cursor);
         }
     }
 
@@ -924,7 +938,7 @@ where
     }
 
     let mut reply = OllamaReply::default();
-    let mut buf = String::new();
+    let mut buf: Vec<u8> = Vec::with_capacity(4096);
     let mut stream = response.bytes_stream();
     'read: loop {
         let next_chunk = tokio::select! {
@@ -935,17 +949,31 @@ where
             break;
         };
         let bytes = item.map_err(|e| anyhow!("Stream read error: {e}"))?;
-        buf.push_str(&String::from_utf8_lossy(&bytes));
-        while let Some(pos) = buf.find('\n') {
-            let line = buf[..pos].to_string();
-            buf.drain(..=pos);
+        buf.extend_from_slice(&bytes);
+        let mut cursor = 0usize;
+        let mut done = false;
+        while let Some(rel) = buf[cursor..].iter().position(|&b| b == b'\n') {
+            let end = cursor + rel;
+            let raw = &buf[cursor..end];
+            cursor = end + 1;
+            let line = String::from_utf8_lossy(raw);
             if reply.feed(&line, &mut on_delta)? {
-                break 'read;
+                done = true;
+                break;
             }
+        }
+        if cursor > 0 {
+            buf.drain(..cursor);
+        }
+        if done {
+            break 'read;
         }
     }
     // A last line the server did not end with a newline
-    reply.feed(&buf, &mut on_delta)?;
+    if !buf.is_empty() {
+        let tail = String::from_utf8_lossy(&buf);
+        reply.feed(&tail, &mut on_delta)?;
+    }
     Ok(reply.finish())
 }
 
@@ -1037,7 +1065,7 @@ where
     let mut thinking = String::new();
     let mut tool_calls: Vec<ToolCall> = Vec::new();
     let mut usage = UsageStats::default();
-    let mut buf = String::new();
+    let mut buf: Vec<u8> = Vec::with_capacity(4096);
     let mut active_tool_idx: Option<usize> = None;
 
     let mut stream = response.bytes_stream();
@@ -1050,11 +1078,15 @@ where
             break;
         };
         let bytes = item.map_err(|e| anyhow!("Anthropic stream error: {e}"))?;
-        buf.push_str(&String::from_utf8_lossy(&bytes));
+        buf.extend_from_slice(&bytes);
 
-        while let Some(pos) = buf.find('\n') {
-            let line = buf[..pos].trim().to_string();
-            buf.drain(..=pos);
+        let mut cursor = 0usize;
+        while let Some(rel) = buf[cursor..].iter().position(|&b| b == b'\n') {
+            let end = cursor + rel;
+            let raw = &buf[cursor..end];
+            cursor = end + 1;
+            let line_cow = String::from_utf8_lossy(raw);
+            let line = line_cow.trim();
             let Some(data) = line.strip_prefix("data:") else {
                 continue;
             };
@@ -1140,6 +1172,9 @@ where
                 }
                 _ => {}
             }
+        }
+        if cursor > 0 {
+            buf.drain(..cursor);
         }
     }
 
@@ -1267,7 +1302,7 @@ where
     let mut thinking = String::new();
     let mut tool_calls = Vec::new();
     let mut usage = UsageStats::default();
-    let mut buf = String::new();
+    let mut buf: Vec<u8> = Vec::with_capacity(4096);
 
     let mut stream = response.bytes_stream();
     loop {
@@ -1279,11 +1314,15 @@ where
             break;
         };
         let bytes = item.map_err(|e| anyhow!("Gemini stream error: {e}"))?;
-        buf.push_str(&String::from_utf8_lossy(&bytes));
+        buf.extend_from_slice(&bytes);
 
-        while let Some(pos) = buf.find('\n') {
-            let line = buf[..pos].trim().to_string();
-            buf.drain(..=pos);
+        let mut cursor = 0usize;
+        while let Some(rel) = buf[cursor..].iter().position(|&b| b == b'\n') {
+            let end = cursor + rel;
+            let raw = &buf[cursor..end];
+            cursor = end + 1;
+            let line_cow = String::from_utf8_lossy(raw);
+            let line = line_cow.trim();
             let Some(data) = line.strip_prefix("data:") else {
                 continue;
             };
@@ -1342,6 +1381,9 @@ where
                     }
                 }
             }
+        }
+        if cursor > 0 {
+            buf.drain(..cursor);
         }
     }
 
@@ -1460,12 +1502,18 @@ async fn test_opencode_go(http: &reqwest::Client, api_key: &str, base: &str) -> 
         windows: Default::default(),
     };
     let started = Instant::now();
-    let usage = http
+    // Run usage verification and model list fetch concurrently (halves startup probe latency)
+    let usage_fut = http
         .get(format!("{base}/v1/usage"))
         .bearer_auth(api_key)
         .timeout(Duration::from_secs(12))
-        .send()
-        .await;
+        .send();
+    let models_fut = http
+        .get(format!("{base}/v1/models"))
+        .bearer_auth(api_key)
+        .timeout(Duration::from_secs(12))
+        .send();
+    let (usage, listed) = tokio::join!(usage_fut, models_fut);
     let latency_ms = Some(started.elapsed().as_millis() as u64);
     match usage {
         Ok(resp) if resp.status().is_success() => {}
@@ -1480,12 +1528,6 @@ async fn test_opencode_go(http: &reqwest::Client, api_key: &str, base: &str) -> 
         Err(err) => return failed(format!("Could not reach {base}: {err}"), None),
     }
 
-    let listed = http
-        .get(format!("{base}/v1/models"))
-        .bearer_auth(api_key)
-        .timeout(Duration::from_secs(12))
-        .send()
-        .await;
     let (named_models, windows) = match listed {
         Ok(resp) if resp.status().is_success() => {
             let text = resp.text().await.unwrap_or_default();

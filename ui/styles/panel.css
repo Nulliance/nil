@@ -242,6 +242,7 @@
 .panel.is-working .panel__strip::after {
   width: 45%;
   animation: light-sweep var(--sweep) var(--ease) infinite;
+  will-change: transform;
 }
 
 /* ---------- Fault ---------- */

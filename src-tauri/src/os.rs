@@ -5,7 +5,8 @@
 use std::{
     fs::{self, OpenOptions},
     io::Write,
-    path::Path,
+    path::{Path, PathBuf},
+    sync::{mpsc, OnceLock},
 };
 
 use chrono::Local;
@@ -213,7 +214,8 @@ pub fn restrict_secret_file(path: &Path) {
 
 // ---------- Structured File Logging ----------
 
-fn level_rank(level: LogLevel) -> u8 {
+/// Fast rank comparison used to skip log formatting/cloning when filtered out.
+pub fn level_rank(level: LogLevel) -> u8 {
     match level {
         LogLevel::Error => 0,
         LogLevel::Warn => 1,
@@ -231,14 +233,28 @@ fn level_tag(level: LogLevel) -> &'static str {
     }
 }
 
-/// Appends a timestamped log line to `<data_dir>/nil-agent.log` when `level`
-/// meets or exceeds `settings.diagnostics.log_level`. Rotates cleanly at 2 MB.
-pub fn log_event(settings: &AppSettings, level: LogLevel, target: &str, message: &str) {
-    if level_rank(level) > level_rank(settings.diagnostics.log_level) {
-        return;
-    }
-    let dir = crate::state::data_dir_for(settings);
-    let _ = fs::create_dir_all(&dir);
+struct LogJob {
+    dir: PathBuf,
+    line: String,
+}
+
+fn log_sender() -> &'static mpsc::Sender<LogJob> {
+    static TX: OnceLock<mpsc::Sender<LogJob>> = OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<LogJob>();
+        let _ = std::thread::Builder::new()
+            .name("nil-logger".into())
+            .spawn(move || {
+                while let Ok(job) = rx.recv() {
+                    write_log_line(&job.dir, &job.line);
+                }
+            });
+        tx
+    })
+}
+
+fn write_log_line(dir: &Path, line: &str) {
+    let _ = fs::create_dir_all(dir);
     let log_path = dir.join("nil-agent.log");
 
     // Simple 2 MB rotation so logs never grow unbounded
@@ -251,10 +267,21 @@ pub fn log_event(settings: &AppSettings, level: LogLevel, target: &str, message:
     }
 
     if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&log_path) {
-        let ts = Local::now().format("%Y-%m-%d %H:%M:%S");
-        let clean = message.replace(['\r', '\n'], " ");
-        let _ = writeln!(file, "{ts} [{}] {target}: {clean}", level_tag(level));
+        let _ = writeln!(file, "{line}");
     }
+}
+
+/// Appends a timestamped log line to `<data_dir>/nil-agent.log` asynchronously when `level`
+/// meets or exceeds `settings.diagnostics.log_level`. Rotates cleanly at 2 MB.
+pub fn log_event(settings: &AppSettings, level: LogLevel, target: &str, message: &str) {
+    if level_rank(level) > level_rank(settings.diagnostics.log_level) {
+        return;
+    }
+    let dir = crate::state::data_dir_for(settings);
+    let ts = Local::now().format("%Y-%m-%d %H:%M:%S");
+    let clean = message.replace(['\r', '\n'], " ");
+    let line = format!("{ts} [{}] {target}: {clean}", level_tag(level));
+    let _ = log_sender().send(LogJob { dir, line });
 }
 
 // ---------- Secret Protection at Rest (Windows DPAPI + Cross-Platform Envelope) ----------
@@ -437,64 +464,23 @@ fn dpapi_unprotect(cipher: &[u8]) -> Option<Vec<u8>> {
 
 #[cfg(any(target_os = "windows", test))]
 fn base64_encode(data: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
-        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((n >> 18) & 63) as usize] as char);
-        out.push(TABLE[((n >> 12) & 63) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            TABLE[((n >> 6) & 63) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            TABLE[(n & 63) as usize] as char
-        } else {
-            '='
-        });
-    }
-    out
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(data)
 }
 
 #[cfg(any(target_os = "windows", test))]
 fn base64_decode(input: &str) -> Option<Vec<u8>> {
-    let bytes: Vec<u8> = input
-        .bytes()
-        .filter(|b| !b.is_ascii_whitespace())
-        .collect();
-    if bytes.len() % 4 != 0 {
-        return None;
+    use base64::Engine;
+    let trimmed = input.trim();
+    if trimmed.bytes().any(|b| b.is_ascii_whitespace()) {
+        let cleaned: Vec<u8> = trimmed
+            .bytes()
+            .filter(|b| !b.is_ascii_whitespace())
+            .collect();
+        base64::engine::general_purpose::STANDARD.decode(cleaned).ok()
+    } else {
+        base64::engine::general_purpose::STANDARD.decode(trimmed).ok()
     }
-    let val = |b: u8| -> Option<u8> {
-        match b {
-            b'A'..=b'Z' => Some(b - b'A'),
-            b'a'..=b'z' => Some(b - b'a' + 26),
-            b'0'..=b'9' => Some(b - b'0' + 52),
-            b'+' => Some(62),
-            b'/' => Some(63),
-            _ => None,
-        }
-    };
-    let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
-    for chunk in bytes.chunks_exact(4) {
-        let a = val(chunk[0])? as u32;
-        let b = val(chunk[1])? as u32;
-        let c = if chunk[2] == b'=' { 0 } else { val(chunk[2])? as u32 };
-        let d = if chunk[3] == b'=' { 0 } else { val(chunk[3])? as u32 };
-        let n = (a << 18) | (b << 12) | (c << 6) | d;
-        out.push(((n >> 16) & 0xff) as u8);
-        if chunk[2] != b'=' {
-            out.push(((n >> 8) & 0xff) as u8);
-        }
-        if chunk[3] != b'=' {
-            out.push((n & 0xff) as u8);
-        }
-    }
-    Some(out)
 }
 
 #[cfg(target_os = "windows")]

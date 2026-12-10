@@ -63,24 +63,43 @@ pub fn use_appearance() -> Appearance {
     let skin = remembered("null-agent.skin", &SKINS);
     let system_is_light = use_system_is_light();
 
-    Effect::new(move |_| {
-        let light = match theme.get() {
-            Theme::System => system_is_light.get(),
+    // Apply initial theme/skin synchronously before first render (also pre-applied by boot.js)
+    let apply_now = move |mode: Theme, chosen_skin: Skin, sys_light: bool| {
+        let light = match mode {
+            Theme::System => sys_light,
             Theme::Light => true,
             Theme::Dark => false,
         };
         mark_document("data-theme", if light { "light" } else { "dark" });
         mark_document(
             "data-skin",
-            match skin.get() {
+            match chosen_skin {
                 Skin::Default => "default",
                 Skin::Modern => "modern",
             },
         );
-        // Only once a frame in the new look is painted. The second callback comes
-        // after the first frame is done; told any sooner, the window would come up
-        // still holding the page as it was before.
-        request_animation_frame(|| request_animation_frame(dress_window));
+    };
+    apply_now(
+        theme.get_untracked(),
+        skin.get_untracked(),
+        system_is_light.get_untracked(),
+    );
+
+    Effect::new(move |prev: Option<(Theme, Skin, bool)>| {
+        let mode = theme.get();
+        let chosen_skin = skin.get();
+        let sys_light = system_is_light.get();
+        let cur = (mode, chosen_skin, sys_light);
+        if prev.is_some() {
+            apply_now(mode, chosen_skin, sys_light);
+            // Subsequent theme/skin changes wait one extra frame so the new ground is painted
+            request_animation_frame(|| request_animation_frame(dress_window));
+        } else {
+            // Initial mount: boot.js already applied data-theme/data-skin before first paint,
+            // so a single frame is enough to reveal the window without flicker.
+            request_animation_frame(dress_window);
+        }
+        cur
     });
 
     Appearance { theme, skin }
@@ -108,12 +127,15 @@ where
             .map(|(_, value)| *value)
             .unwrap_or_default(),
     );
-    Effect::new(move |_| {
+    Effect::new(move |prev: Option<T>| {
         let now = choice.get();
-        let name = offered.iter().find(|(_, value)| *value == now);
-        if let (Some(storage), Some((name, _))) = (storage(), name) {
-            let _ = storage.set_item(key, name);
+        if prev.is_some() && prev != Some(now) {
+            let name = offered.iter().find(|(_, value)| *value == now);
+            if let (Some(storage), Some((name, _))) = (storage(), name) {
+                let _ = storage.set_item(key, name);
+            }
         }
+        now
     });
     choice
 }

@@ -560,6 +560,12 @@
   flex: none;
 }
 
+/* Skip layout & paint for off-screen messages in long chat threads */
+.thread__column:not(.thread__column--messages) > * {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 96px;
+}
+
 /* Inset exactly as the thread's column is (its padding and the room kept for
    a scrollbar), so the composer's edges are the conversation's edges */
 .dock {

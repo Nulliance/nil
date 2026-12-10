@@ -148,7 +148,14 @@ pub fn catalog(
     codex_models: &[NamedModel],
     custom: &[CustomModelConfig],
 ) -> Vec<Model> {
-    let mut all = vec![
+    let mut all = Vec::with_capacity(
+        20 + discovered_local.len() + go_models.len() + codex_models.len() + custom.len(),
+    );
+    let mut seen = std::collections::HashSet::with_capacity(all.capacity());
+
+    // Prepend discovered local models first without O(L*M) Vec::insert(0, ...) shifts
+    // (preserve original reverse-prepend order where the last discovered ends up first)
+    let builtins = [
         builtin(QWEN, "Qwen4 35B", QWEN_MARK, LOCAL_PROVIDER),
         builtin("muse-glimmer-30b", "Muse Glimmer 30B", META, LOCAL_PROVIDER),
         builtin("gpt-oss-120b", "gpt-oss 120B", GPT, LOCAL_PROVIDER),
@@ -177,8 +184,6 @@ pub fn catalog(
         builtin("claude-code/claude-haiku-5-5", "Claude Haiku 5.5", CLAUDE_CODE, CLAUDE_CODE_PROVIDER),
     ];
 
-    // Codex's models are the ones Codex lists for the signed-in plan; until that
-    // list has loaded, the current line stands in for it
     let codex: Vec<(String, String)> = if codex_models.is_empty() {
         CODEX_LINE
             .iter()
@@ -187,6 +192,31 @@ pub fn catalog(
     } else {
         codex_models.iter().map(|m| (m.id.clone(), m.name.clone())).collect()
     };
+
+    for m in &builtins {
+        seen.insert(m.id.clone());
+    }
+    for (id, _) in &codex {
+        seen.insert(id.clone());
+    }
+
+    // Collect unique discovered local models in reverse so order matches original `insert(0)`
+    let mut local_prepends = Vec::new();
+    for local_id in discovered_local {
+        if seen.insert(local_id.clone()) {
+            local_prepends.push(Model {
+                id: local_id.clone(),
+                name: local_id.clone(),
+                maker: infer_brand(local_id),
+                provider: provider_by_name(LOCAL_PROVIDER),
+                efforts: &[],
+            });
+        }
+    }
+    local_prepends.reverse();
+    all.extend(local_prepends);
+    all.extend(builtins);
+
     for (id, name) in codex {
         all.push(Model {
             id,
@@ -197,24 +227,9 @@ pub fn catalog(
         });
     }
 
-    for local_id in discovered_local {
-        if !all.iter().any(|m| m.id == *local_id) {
-            all.insert(
-                0,
-                Model {
-                    id: local_id.clone(),
-                    name: local_id.clone(),
-                    maker: infer_brand(local_id),
-                    provider: provider_by_name(LOCAL_PROVIDER),
-                    efforts: &[],
-                },
-            );
-        }
-    }
-
     for go in go_models {
         let id = format!("{OPENCODE_GO_PREFIX}{}", go.id);
-        if !all.iter().any(|m| m.id == id) {
+        if seen.insert(id.clone()) {
             all.push(Model {
                 id,
                 name: go.name.clone(),
@@ -230,7 +245,7 @@ pub fn catalog(
         if item.id.trim().is_empty() {
             continue;
         }
-        if !all.iter().any(|m| m.id == item.id) {
+        if seen.insert(item.id.clone()) {
             let prov_name = if item.provider_name.trim().is_empty() {
                 "Custom endpoint"
             } else {

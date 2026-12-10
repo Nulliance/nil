@@ -387,7 +387,9 @@ pub async fn execute_tool(
     cancel: &mut watch::Receiver<bool>,
 ) -> String {
     let args: Value = serde_json::from_str(raw_args).unwrap_or_else(|_| json!({}));
-    let pretty_input = serde_json::to_string_pretty(&args).unwrap_or_else(|_| raw_args.to_string());
+    let pretty_input_raw =
+        serde_json::to_string_pretty(&args).unwrap_or_else(|_| raw_args.to_string());
+    let pretty_input = retain_head_tail(&pretty_input_raw, 4_000, 2_000, 1_500, None);
     let title = step_title(name, &args);
 
     ctx.state.emit(BackendEvent::StepUpdated {
@@ -428,11 +430,14 @@ pub async fn execute_tool(
 
     match outcome {
         Ok((detail, output)) => {
-            let spill_dir = crate::state::data_dir_for(&ctx.state.settings()).join("spill");
-            let spill_id = ctx.state.next_id();
             let ui_preview = retain_head_tail(&output, 4_000, 2_000, 1_500, None);
-            let model_output =
-                retain_head_tail(&output, 8_192, 4_096, 3_072, Some((&spill_dir, spill_id)));
+            let model_output = if output.len() > 8_192 {
+                let spill_dir = crate::state::data_dir_for(&ctx.state.settings()).join("spill");
+                let spill_id = ctx.state.next_id();
+                retain_head_tail(&output, 8_192, 4_096, 3_072, Some((&spill_dir, spill_id)))
+            } else {
+                output
+            };
             ctx.state.emit(BackendEvent::StepUpdated {
                 session_id: ctx.session_id,
                 title,
@@ -1008,7 +1013,11 @@ fn walk_dir(
             .unwrap_or(&path)
             .to_string_lossy()
             .replace('\\', "/");
-        if path.is_dir() {
+        let is_dir = entry
+            .file_type()
+            .map(|ft| ft.is_dir())
+            .unwrap_or_else(|_| path.is_dir());
+        if is_dir {
             out.push(format!("{rel}/"));
             walk_dir(base, &path, depth + 1, max_depth, ignored, out, limit);
         } else {
@@ -1017,12 +1026,41 @@ fn walk_dir(
     }
 }
 
+/// Zero-allocation ASCII case-insensitive substring check (`needle_lower` must be lowercase ASCII).
+#[inline]
+fn contains_ascii_icase(haystack: &str, needle_lower: &str) -> bool {
+    let n = needle_lower.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    let h = haystack.as_bytes();
+    if h.len() < n.len() {
+        return false;
+    }
+    let first = n[0];
+    let last_start = h.len() - n.len();
+    let mut i = 0;
+    while i <= last_start {
+        if h[i].to_ascii_lowercase() == first
+            && h[i + 1..i + n.len()]
+                .iter()
+                .zip(&n[1..])
+                .all(|(&a, &b)| a.to_ascii_lowercase() == b)
+        {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
 fn tool_search_files(ctx: &ToolContext, args: &Value) -> Result<(String, String)> {
     let query = args
         .get("query")
         .and_then(Value::as_str)
         .ok_or_else(|| anyhow!("Missing 'query' argument"))?;
     let needle = query.to_ascii_lowercase();
+    let is_ascii = needle.is_ascii();
     let rel = args.get("path").and_then(Value::as_str).unwrap_or(".");
     let (root, _) = resolve_workspace_path(ctx, rel, true)?;
     let ignored = ctx.state.settings().ignored_patterns;
@@ -1046,7 +1084,12 @@ fn tool_search_files(ctx: &ToolContext, args: &Value) -> Result<(String, String)
             continue;
         };
         for (idx, line) in content.lines().enumerate() {
-            if line.to_ascii_lowercase().contains(&needle) {
+            let matched = if is_ascii {
+                contains_ascii_icase(line, &needle)
+            } else {
+                line.to_lowercase().contains(&needle)
+            };
+            if matched {
                 let snippet = truncate_str(line.trim(), 180);
                 hits.push(format!("{rel_file}:{}: {snippet}", idx + 1));
                 if hits.len() >= 50 {
@@ -1146,7 +1189,7 @@ async fn tool_run_command(
 }
 
 fn build_shell_command(shell: ShellKind, command: &str) -> Command {
-    match shell {
+    let mut c = match shell {
         ShellKind::PowerShell => {
             let mut c = Command::new("powershell");
             c.args(["-NoProfile", "-Command", command]);
@@ -1173,7 +1216,11 @@ fn build_shell_command(shell: ShellKind, command: &str) -> Command {
                 c
             }
         }
-    }
+    };
+    c.kill_on_drop(true);
+    #[cfg(target_os = "windows")]
+    crate::os::hide_windows_console(&mut c);
+    c
 }
 
 async fn tool_web_search(
@@ -1203,7 +1250,7 @@ async fn tool_web_search(
             if !cfg.api_key.trim().is_empty() {
                 let resp = ctx
                     .state
-                    .http
+                    .http()
                     .post("https://api.parallel.ai/v1/search")
                     .header("x-api-key", cfg.api_key.trim())
                     .json(&json!({
@@ -1230,7 +1277,7 @@ async fn tool_web_search(
             } else {
                 // Free keyless Parallel Search via Streamable HTTP MCP (no API key required)
                 let text = call_parallel_keyless_mcp(
-                    &ctx.state.http,
+                    ctx.state.http(),
                     "web_search",
                     json!({
                         "objective": query,
@@ -1255,7 +1302,7 @@ async fn tool_web_search(
             )?;
             let resp = ctx
                 .state
-                .http
+                .http()
                 .get(url)
                 .header("X-API-Key", api_key)
                 .timeout(Duration::from_secs(20))
@@ -1282,7 +1329,7 @@ async fn tool_web_search(
             )?;
             let resp = ctx
                 .state
-                .http
+                .http()
                 .get(url)
                 .header("X-Subscription-Token", cfg.api_key.trim())
                 .timeout(Duration::from_secs(12))
@@ -1311,7 +1358,7 @@ async fn tool_web_search(
         WebSearchProvider::Tavily if !cfg.api_key.trim().is_empty() => {
             let resp = ctx
                 .state
-                .http
+                .http()
                 .post("https://api.tavily.com/search")
                 .json(&json!({
                     "api_key": cfg.api_key.trim(),
@@ -1349,7 +1396,7 @@ async fn tool_web_search(
             )?;
             let resp = ctx
                 .state
-                .http
+                .http()
                 .get(url)
                 .timeout(Duration::from_secs(12))
                 .send()
@@ -1382,7 +1429,7 @@ async fn tool_web_search(
             )?;
             let resp = ctx
                 .state
-                .http
+                .http()
                 .get(url)
                 .timeout(Duration::from_secs(12))
                 .send()
@@ -1412,8 +1459,11 @@ async fn tool_web_search(
     }
 }
 
+static PARALLEL_MCP_SESSION: std::sync::LazyLock<std::sync::Mutex<Option<String>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+
 /// Calls Parallel's free keyless Streamable HTTP MCP server (`https://search.parallel.ai/mcp`)
-/// for `web_search` or `web_fetch` without requiring an API key.
+/// for `web_search` or `web_fetch` without requiring an API key, reusing the initialized session.
 async fn call_parallel_keyless_mcp(
     http: &reqwest::Client,
     tool_name: &str,
@@ -1421,71 +1471,95 @@ async fn call_parallel_keyless_mcp(
 ) -> Result<String> {
     const ENDPOINT: &str = "https://search.parallel.ai/mcp";
 
-    let init_resp = http
-        .post(ENDPOINT)
-        .header("Accept", "application/json, text/event-stream")
-        .json(&json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": "2024-11-05",
-                "capabilities": {},
-                "clientInfo": { "name": "nil-agent", "version": "0.1.0" }
-            }
-        }))
-        .timeout(Duration::from_secs(15))
-        .send()
-        .await?;
-    let session_id = init_resp
-        .headers()
-        .get("mcp-session-id")
-        .and_then(|h| h.to_str().ok())
-        .map(ToOwned::to_owned);
+    let mut session_id = PARALLEL_MCP_SESSION
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
 
-    let mut req = http
-        .post(ENDPOINT)
-        .header("Accept", "application/json, text/event-stream")
-        .json(&json!({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "tools/call",
-            "params": {
-                "name": tool_name,
-                "arguments": arguments
+    for attempt in 0..2 {
+        if session_id.is_none() {
+            let init_resp = http
+                .post(ENDPOINT)
+                .header("Accept", "application/json, text/event-stream")
+                .json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2024-11-05",
+                        "capabilities": {},
+                        "clientInfo": { "name": "nil-agent", "version": "0.1.0" }
+                    }
+                }))
+                .timeout(Duration::from_secs(15))
+                .send()
+                .await?;
+            let sid = init_resp
+                .headers()
+                .get("mcp-session-id")
+                .and_then(|h| h.to_str().ok())
+                .map(ToOwned::to_owned);
+            // Drain body so reqwest returns the connection to the keep-alive pool
+            let _ = init_resp.bytes().await;
+            if let Ok(mut g) = PARALLEL_MCP_SESSION.lock() {
+                *g = sid.clone();
             }
-        }))
-        .timeout(Duration::from_secs(25));
-    if let Some(sid) = session_id {
-        req = req.header("Mcp-Session-Id", sid);
-    }
-
-    let resp = req.send().await?;
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        return Err(anyhow!("Parallel MCP returned HTTP {status}: {body}"));
-    }
-    let body = resp.text().await?;
-    let payload = parse_mcp_http_payload(&body)?;
-    if let Some(err) = payload.get("error") {
-        return Err(anyhow!("Parallel MCP error: {err}"));
-    }
-    let result = payload.get("result").unwrap_or(&payload);
-    if let Some(content) = result.get("content").and_then(Value::as_array) {
-        let parts: Vec<String> = content
-            .iter()
-            .filter_map(|c| c.get("text").and_then(Value::as_str).map(ToOwned::to_owned))
-            .collect();
-        if !parts.is_empty() {
-            return Ok(parts.join("\n\n"));
+            session_id = sid;
         }
+
+        let mut req = http
+            .post(ENDPOINT)
+            .header("Accept", "application/json, text/event-stream")
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": tool_name,
+                    "arguments": &arguments
+                }
+            }))
+            .timeout(Duration::from_secs(25));
+        if let Some(ref sid) = session_id {
+            req = req.header("Mcp-Session-Id", sid);
+        }
+
+        let resp = req.send().await?;
+        if (resp.status().as_u16() == 400 || resp.status().as_u16() == 404) && attempt == 0 {
+            let _ = resp.bytes().await;
+            if let Ok(mut g) = PARALLEL_MCP_SESSION.lock() {
+                *g = None;
+            }
+            session_id = None;
+            continue;
+        }
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            return Err(anyhow!("Parallel MCP returned HTTP {status}: {body}"));
+        }
+        let body = resp.text().await?;
+        let payload = parse_mcp_http_payload(&body)?;
+        if let Some(err) = payload.get("error") {
+            return Err(anyhow!("Parallel MCP error: {err}"));
+        }
+        let result = payload.get("result").unwrap_or(&payload);
+        if let Some(content) = result.get("content").and_then(Value::as_array) {
+            let parts: Vec<String> = content
+                .iter()
+                .filter_map(|c| c.get("text").and_then(Value::as_str).map(ToOwned::to_owned))
+                .collect();
+            if !parts.is_empty() {
+                return Ok(parts.join("\n\n"));
+            }
+        }
+        let formatted = format_parallel_results(result);
+        if !formatted.is_empty() {
+            return Ok(formatted.join("\n"));
+        }
+        return Ok(result.to_string());
     }
-    let formatted = format_parallel_results(result);
-    if !formatted.is_empty() {
-        return Ok(formatted.join("\n"));
-    }
-    Ok(result.to_string())
+    Err(anyhow!("Parallel MCP session expired"))
 }
 
 /// Parses either a plain JSON-RPC response or a Streamable HTTP SSE (`data: {...}`) body.
@@ -1590,7 +1664,7 @@ async fn tool_fetch_url(
             if !cfg.api_key.trim().is_empty() {
                 if let Ok(resp) = ctx
                     .state
-                    .http
+                    .http()
                     .post("https://api.parallel.ai/v1/extract")
                     .header("x-api-key", cfg.api_key.trim())
                     .json(&json!({
@@ -1614,7 +1688,7 @@ async fn tool_fetch_url(
                     }
                 }
             } else if let Ok(text) =
-                call_parallel_keyless_mcp(&ctx.state.http, "web_fetch", json!({ "urls": [url] }))
+                call_parallel_keyless_mcp(ctx.state.http(), "web_fetch", json!({ "urls": [url] }))
                     .await
             {
                 if !text.trim().is_empty() {
@@ -1625,7 +1699,7 @@ async fn tool_fetch_url(
         WebSearchProvider::TinyFish if !cfg.api_key.trim().is_empty() => {
             if let Ok(resp) = ctx
                 .state
-                .http
+                .http()
                 .post("https://api.fetch.tinyfish.ai")
                 .header("X-API-Key", cfg.api_key.trim())
                 .json(&json!({
@@ -1801,7 +1875,8 @@ async fn render_dom_headless(url: &str, cancel: &mut watch::Receiver<bool>) -> R
         "--virtual-time-budget=4000",
         "--dump-dom",
         url,
-    ]);
+    ])
+    .kill_on_drop(true);
     #[cfg(target_os = "windows")]
     crate::os::hide_windows_console(&mut cmd);
 
@@ -2155,24 +2230,57 @@ pub fn parse_html_page(base_url: &str, html: &str) -> String {
     out
 }
 
+/// Single-pass O(N) removal of `<script>`, `<style>`, `<noscript>`, `<svg>` blocks
+/// without quadratic full-document `to_ascii_lowercase` + `replace_range` loops.
 fn strip_html_blocks(html: &str, tags: &[&str]) -> String {
-    let mut cur = html.to_string();
-    for tag in tags {
-        let open_pat = format!("<{tag}");
-        let close_pat = format!("</{tag}>");
-        loop {
-            let lower = cur.to_ascii_lowercase();
-            let Some(start) = lower.find(&open_pat) else {
-                break;
-            };
-            let end = lower[start..]
-                .find(&close_pat)
-                .map(|rel| start + rel + close_pat.len())
-                .unwrap_or(cur.len());
-            cur.replace_range(start..end, " ");
+    let bytes = html.as_bytes();
+    let mut out = String::with_capacity(html.len());
+    let mut i = 0;
+    let mut last_kept = 0;
+
+    while i < bytes.len() {
+        if bytes[i] == b'<' {
+            let mut matched_tag: Option<&str> = None;
+            for &tag in tags {
+                let t = tag.as_bytes();
+                let after = i + 1 + t.len();
+                if after <= bytes.len()
+                    && bytes[i + 1..after].eq_ignore_ascii_case(t)
+                    && bytes
+                        .get(after)
+                        .is_none_or(|&b| !b.is_ascii_alphanumeric() && b != b'-' && b != b'_')
+                {
+                    matched_tag = Some(tag);
+                    break;
+                }
+            }
+            if let Some(tag) = matched_tag {
+                out.push_str(&html[last_kept..i]);
+                out.push(' ');
+                let close_len = 2 + tag.len() + 1; // </tag>
+                let t = tag.as_bytes();
+                let mut j = i + 1 + t.len();
+                let mut end = bytes.len();
+                while j + close_len <= bytes.len() {
+                    if bytes[j] == b'<'
+                        && bytes[j + 1] == b'/'
+                        && bytes[j + 2..j + 2 + t.len()].eq_ignore_ascii_case(t)
+                        && bytes[j + 2 + t.len()] == b'>'
+                    {
+                        end = j + close_len;
+                        break;
+                    }
+                    j += 1;
+                }
+                i = end;
+                last_kept = end;
+                continue;
+            }
         }
+        i += 1;
     }
-    cur
+    out.push_str(&html[last_kept..]);
+    out
 }
 
 fn extract_tag_inner(html: &str, tag: &str) -> Option<String> {
@@ -2320,14 +2428,37 @@ fn extract_forms(html: &str, base: Option<&reqwest::Url>, limit: usize) -> Vec<S
     out
 }
 
+/// Single-pass HTML entity decoder (avoids 7 chained full-string `.replace()` allocations).
 fn decode_html_entities(s: &str) -> String {
-    s.replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&apos;", "'")
-        .replace("&nbsp;", " ")
+    if !s.contains('&') {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        rest = &rest[amp..];
+        let matched = [
+            ("&amp;", "&"),
+            ("&lt;", "<"),
+            ("&gt;", ">"),
+            ("&quot;", "\""),
+            ("&#39;", "'"),
+            ("&apos;", "'"),
+            ("&nbsp;", " "),
+        ]
+        .iter()
+        .find_map(|&(pat, repl)| rest.strip_prefix(pat).map(|after| (repl, after)));
+        if let Some((repl, after)) = matched {
+            out.push_str(repl);
+            rest = after;
+        } else {
+            out.push('&');
+            rest = &rest[1..];
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 // ---------- Messages Skill Tool (`send_message_update`) ----------
@@ -2367,7 +2498,7 @@ async fn tool_send_message_update(
         .await?;
     }
 
-    let detail = deliver_message_update(&ctx.state.http, &cfg, title, message).await?;
+    let detail = deliver_message_update(ctx.state.http(), &cfg, title, message).await?;
     ctx.state.emit(BackendEvent::Notice {
         message: format!("{title}: {}", truncate_str(message, 100)),
         fault: false,
@@ -2778,13 +2909,31 @@ pub fn search_session_entries(
     limit: usize,
 ) -> Vec<String> {
     let needle = query.to_ascii_lowercase();
+    let is_ascii = needle.is_ascii();
     let mut hits = Vec::new();
     // Search newest-to-oldest so the most relevant recent archived context appears first
     for (idx, entry) in entries.iter().enumerate().rev() {
-        let Some((prefix, body)) = format_history_entry(idx, entry, bots) else {
+        let raw_text: Option<&str> = match &entry.body {
+            EntryKindDto::Said { text, .. } if !text.trim().is_empty() => Some(text.as_str()),
+            EntryKindDto::Reply { text } if !text.trim().is_empty() => Some(text.as_str()),
+            EntryKindDto::Routine { name } => Some(name.as_str()),
+            EntryKindDto::Note { text } if !text.starts_with("Compacted summary:") => {
+                Some(text.as_str())
+            }
+            _ => None,
+        };
+        let Some(raw) = raw_text else {
             continue;
         };
-        if body.to_ascii_lowercase().contains(&needle) {
+        let matched = if is_ascii {
+            contains_ascii_icase(raw, &needle)
+        } else {
+            raw.to_lowercase().contains(&needle)
+        };
+        if !matched {
+            continue;
+        }
+        if let Some((prefix, body)) = format_history_entry(idx, entry, bots) {
             let one_line = body.replace('\n', " ");
             hits.push(format!("{prefix} {}", truncate_str(&one_line, 200)));
             if hits.len() >= limit {
@@ -2987,7 +3136,7 @@ async fn tool_mcp(ctx: &ToolContext, name: &str, args: Value) -> Result<(String,
         .into_iter()
         .find(|s| s.id == remote.server_id)
         .ok_or_else(|| anyhow!("MCP server `{}` not found", remote.server_id))?;
-    let out = mcp::call_server_tool(&ctx.state.mcp_http, &server, &remote.tool_name, args).await?;
+    let out = mcp::call_server_tool(ctx.state.mcp_http(), &server, &remote.tool_name, args).await?;
     Ok((format!("MCP · {}", server.name), out))
 }
 

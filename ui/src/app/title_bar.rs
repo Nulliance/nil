@@ -3,7 +3,9 @@
 //! On a Mac the system's traffic lights stay, at the top of the rail.
 //! Its looks are defined in `app.css`.
 
-use leptos::{ev, prelude::*, task::spawn_local};
+use std::time::Duration;
+
+use leptos::{ev, leptos_dom::helpers::set_timeout_with_handle, prelude::*, task::spawn_local};
 
 use crate::{
     backend::{on_mac, window_action, window_is_maximized, WindowAction},
@@ -14,14 +16,28 @@ use crate::{
 pub fn TitleBar() -> impl IntoView {
     let mac = on_mac();
     let maximized = RwSignal::new(false);
+    let pending_resize = StoredValue::new(None::<TimeoutHandle>);
+
     let check = move || {
         spawn_local(async move {
-            maximized.try_set(window_is_maximized().await);
+            let next = window_is_maximized().await;
+            if maximized.try_get_untracked() != Some(next) {
+                maximized.try_set(next);
+            }
         });
     };
-    check();
-    // Maximizing or restoring resizes the page too, which is the cue to look again
-    let _resized = window_event_listener(ev::resize, move |_| check());
+    if !mac {
+        check();
+        // Debounce resize IPC checks so window dragging doesn't flood Tauri at 60+ IPCs/sec
+        let _resized = window_event_listener(ev::resize, move |_| {
+            if let Some(handle) = pending_resize.try_update_value(Option::take).flatten() {
+                handle.clear();
+            }
+            if let Ok(handle) = set_timeout_with_handle(move || check(), Duration::from_millis(100)) {
+                let _ = pending_resize.try_set_value(Some(handle));
+            }
+        });
+    }
 
     let press = |action| Callback::new(move |()| window_action(action));
 

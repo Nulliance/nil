@@ -23,19 +23,36 @@ pub struct Layout {
 
 impl Layout {
     pub fn new() -> Self {
-        let rail = RwSignal::new(read_width(RAIL_KEY, DEFAULT_RAIL, MIN_RAIL, MAX_RAIL));
-        let side = RwSignal::new(read_width(SIDE_KEY, DEFAULT_SIDE, MIN_SIDE, MAX_SIDE));
+        let rail_init = read_width(RAIL_KEY, DEFAULT_RAIL, MIN_RAIL, MAX_RAIL);
+        let side_init = read_width(SIDE_KEY, DEFAULT_SIDE, MIN_SIDE, MAX_SIDE);
+        let rail = RwSignal::new(rail_init);
+        let side = RwSignal::new(side_init);
 
-        Effect::new(move |_| {
-            let rail_w = rail.get().round();
-            let side_w = side.get().round();
-            set_css_px("--rail-width", rail_w);
-            set_css_px("--side-width", side_w);
-            save_width(RAIL_KEY, rail_w);
-            save_width(SIDE_KEY, side_w);
+        set_css_px("--rail-width", rail_init);
+        set_css_px("--side-width", side_init);
+
+        // Live CSS var updates only; localStorage writes happen on drag end / explicit changes
+        Effect::new(move |prev: Option<f64>| {
+            let w = rail.get().round();
+            if prev.is_some() && prev != Some(w) {
+                set_css_px("--rail-width", w);
+            }
+            w
+        });
+        Effect::new(move |prev: Option<f64>| {
+            let w = side.get().round();
+            if prev.is_some() && prev != Some(w) {
+                set_css_px("--side-width", w);
+            }
+            w
         });
 
         Self { rail, side }
+    }
+
+    pub fn persist(&self) {
+        save_width(RAIL_KEY, self.rail.get_untracked().round());
+        save_width(SIDE_KEY, self.side.get_untracked().round());
     }
 
     pub fn is_default(&self) -> bool {
@@ -45,6 +62,7 @@ impl Layout {
     pub fn reset(&self) {
         self.rail.set(DEFAULT_RAIL);
         self.side.set(DEFAULT_SIDE);
+        self.persist();
     }
 }
 
@@ -104,6 +122,7 @@ pub fn ResizeHandle(edge: Edge) -> impl IntoView {
         drag.set_value(None);
         dragging.set(false);
         set_resizing(false);
+        layout.persist();
         if let (Some(el), Some(pid)) = (el, pointer_id) {
             let _ = el.release_pointer_capture(pid);
         }
@@ -154,7 +173,10 @@ pub fn ResizeHandle(edge: Edge) -> impl IntoView {
         }
         .clamp(min, max_w)
         .round();
-        edge.signal(layout).set(next);
+        let sig = edge.signal(layout);
+        if (sig.get_untracked() - next).abs() >= 0.5 {
+            sig.set(next);
+        }
     };
 
     let on_up = move |event: ev::PointerEvent| {
@@ -171,6 +193,7 @@ pub fn ResizeHandle(edge: Edge) -> impl IntoView {
     let on_dblclick = move |_| {
         let (default, _, _) = edge.bounds();
         edge.signal(layout).set(default);
+        layout.persist();
     };
 
     let on_keydown = move |event: ev::KeyboardEvent| {
@@ -184,6 +207,7 @@ pub fn ResizeHandle(edge: Edge) -> impl IntoView {
                     Edge::Side => KEY_STEP,
                 };
                 signal.update(|w| *w = (*w + delta).clamp(min, max).round());
+                layout.persist();
             }
             "ArrowRight" => {
                 event.prevent_default();
@@ -192,10 +216,12 @@ pub fn ResizeHandle(edge: Edge) -> impl IntoView {
                     Edge::Side => -KEY_STEP,
                 };
                 signal.update(|w| *w = (*w + delta).clamp(min, max).round());
+                layout.persist();
             }
             "Home" => {
                 event.prevent_default();
                 signal.set(default);
+                layout.persist();
             }
             _ => {}
         }

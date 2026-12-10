@@ -232,14 +232,74 @@ fn language(name: &str) -> Option<Language> {
     })
 }
 
+/// Emits highlighted HTML directly into a single escaped `String` so `CodeBlock`
+/// mounts via one `<code inner_html=...>` call instead of hundreds of WASM->JS
+/// DOM `createElement` + `setAttribute` + `createTextNode` calls.
+pub fn highlight_html(lang: &str, code: &str) -> String {
+    let mut out = String::with_capacity(code.len() + code.len() / 2);
+    let Some(language) = language(lang) else {
+        push_escaped_html(&mut out, code);
+        return out;
+    };
+    let mut active_class: Option<&'static str> = None;
+    let flush = |out: &mut String, active: &mut Option<&'static str>, kind: Kind, text: &str| {
+        if text.is_empty() {
+            return;
+        }
+        let cls = kind.class();
+        if *active != cls {
+            if active.is_some() {
+                out.push_str("</span>");
+            }
+            if let Some(c) = cls {
+                out.push_str("<span class=\"");
+                out.push_str(c);
+                out.push_str("\">");
+            }
+            *active = cls;
+        }
+        push_escaped_html(out, text);
+    };
+
+    tokenize(&language, code, |kind, slice| {
+        flush(&mut out, &mut active_class, kind, slice);
+    });
+    if active_class.is_some() {
+        out.push_str("</span>");
+    }
+    out
+}
+
+fn push_escaped_html(out: &mut String, s: &str) {
+    let bytes = s.as_bytes();
+    let mut last = 0;
+    for (i, &b) in bytes.iter().enumerate() {
+        let repl = match b {
+            b'&' => "&amp;",
+            b'<' => "&lt;",
+            b'>' => "&gt;",
+            _ => continue,
+        };
+        if i > last {
+            out.push_str(&s[last..i]);
+        }
+        out.push_str(repl);
+        last = i + 1;
+    }
+    if last < s.len() {
+        out.push_str(&s[last..]);
+    }
+}
+
 /// Splits code into pieces, each with what it is. Joined back together the
 /// pieces are the code exactly.
+#[allow(dead_code)]
 pub fn highlight(lang: &str, code: &str) -> Vec<(Kind, String)> {
     let Some(language) = language(lang) else {
         return vec![(Kind::Plain, code.to_string())];
     };
     let mut pieces: Vec<(Kind, String)> = Vec::new();
-    let mut push = |kind: Kind, text: &str| {
+    tokenize(&language, code, |kind, text| {
         if text.is_empty() {
             return;
         }
@@ -247,37 +307,59 @@ pub fn highlight(lang: &str, code: &str) -> Vec<(Kind, String)> {
             Some((last, words)) if *last == kind => words.push_str(text),
             _ => pieces.push((kind, text.to_string())),
         }
+    });
+    pieces
+}
+
+/// Zero-copy single-pass tokenizer shared by `highlight` and `highlight_html`.
+fn tokenize<'a>(language: &Language, code: &'a str, mut emit: impl FnMut(Kind, &'a str)) {
+    let mut i = 0;
+    let mut plain_start = 0;
+    let mut prev_is_word = false;
+    let mut after_angle = false;
+    let mut in_tag = false;
+
+    let flush_plain = |code: &'a str, plain_start: &mut usize, i: usize, emit: &mut dyn FnMut(Kind, &'a str)| {
+        if i > *plain_start {
+            emit(Kind::Plain, &code[*plain_start..i]);
+            *plain_start = i;
+        }
     };
 
-    let mut i = 0;
-    let mut after_angle = false;
-    // Inside `<...>`, where quotes hold an attribute's value
-    let mut in_tag = false;
     while i < code.len() {
         let rest = &code[i..];
         let c = rest.chars().next().unwrap_or_default();
 
         if let Some((open, close)) = language.block_comment.filter(|(open, _)| rest.starts_with(open)) {
+            flush_plain(code, &mut plain_start, i, &mut emit);
             let end = rest[open.len()..]
                 .find(close)
                 .map_or(rest.len(), |at| open.len() + at + close.len());
-            push(Kind::Comment, &rest[..end]);
+            emit(Kind::Comment, &rest[..end]);
             i += end;
+            plain_start = i;
+            prev_is_word = false;
             continue;
         }
 
         if language.line_comments.iter().any(|mark| rest.starts_with(mark)) {
+            flush_plain(code, &mut plain_start, i, &mut emit);
             let end = rest.find('\n').unwrap_or(rest.len());
-            push(Kind::Comment, &rest[..end]);
+            emit(Kind::Comment, &rest[..end]);
             i += end;
+            plain_start = i;
+            prev_is_word = false;
             continue;
         }
 
         if language.triple_quotes && (rest.starts_with("\"\"\"") || rest.starts_with("'''")) {
+            flush_plain(code, &mut plain_start, i, &mut emit);
             let close = &rest[..3];
             let end = rest[3..].find(close).map_or(rest.len(), |at| 3 + at + 3);
-            push(Kind::Text, &rest[..end]);
+            emit(Kind::Text, &rest[..end]);
             i += end;
+            plain_start = i;
+            prev_is_word = false;
             continue;
         }
 
@@ -288,47 +370,53 @@ pub fn highlight(lang: &str, code: &str) -> Vec<(Kind, String)> {
             let third = chars.next();
             let is_char = second == Some('\\') || third == Some('\'');
             if !is_char {
-                // A lifetime or label, read as a plain word
-                let end = 1 + word_len(&rest[1..], &language);
-                push(Kind::Plain, &rest[..end]);
+                let end = 1 + word_len(&rest[1..], language);
                 i += end;
+                prev_is_word = true;
                 continue;
             }
         }
 
         let quotes_count = !language.tags || in_tag;
         if quotes_count && (language.quotes.contains(&c) || (language.lifetimes && c == '\'')) {
+            flush_plain(code, &mut plain_start, i, &mut emit);
             let end = quoted_len(rest, c);
-            push(Kind::Text, &rest[..end]);
+            emit(Kind::Text, &rest[..end]);
             i += end;
+            plain_start = i;
+            prev_is_word = false;
             continue;
         }
 
-        let prev_is_word = code[..i]
-            .chars()
-            .next_back()
-            .is_some_and(|p| p.is_alphanumeric() || p == '_');
         if c.is_ascii_digit() && !prev_is_word {
+            flush_plain(code, &mut plain_start, i, &mut emit);
             let end = number_len(rest);
-            push(Kind::Number, &rest[..end]);
+            emit(Kind::Number, &rest[..end]);
             i += end;
+            plain_start = i;
+            prev_is_word = true;
             continue;
         }
 
         let starts_word = c.is_alphabetic() || c == '_' || (c == '$' && language.any_case);
         if starts_word && !prev_is_word {
-            let end = word_len(rest, &language);
+            let end = word_len(rest, language);
             let word = &rest[..end];
-            let kind = if (language.tags && after_angle) || is_keyword(word, &language) {
+            let kind = if (language.tags && after_angle) || is_keyword(word, language) {
                 Kind::Keyword
             } else if language.capital_names && word.starts_with(|w: char| w.is_uppercase()) {
                 Kind::Name
             } else {
                 Kind::Plain
             };
-            push(kind, word);
+            if kind != Kind::Plain {
+                flush_plain(code, &mut plain_start, i, &mut emit);
+                emit(kind, word);
+                plain_start = i + end;
+            }
             after_angle = false;
             i += end;
+            prev_is_word = true;
             continue;
         }
 
@@ -340,10 +428,10 @@ pub fn highlight(lang: &str, code: &str) -> Vec<(Kind, String)> {
                 in_tag = false;
             }
         }
-        push(Kind::Plain, &rest[..c.len_utf8()]);
+        prev_is_word = c.is_alphanumeric() || c == '_';
         i += c.len_utf8();
     }
-    pieces
+    flush_plain(code, &mut plain_start, code.len(), &mut emit);
 }
 
 fn is_keyword(word: &str, language: &Language) -> bool {

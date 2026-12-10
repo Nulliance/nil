@@ -21,7 +21,7 @@ use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     window::Color,
-    Manager, WebviewWindow, WindowEvent,
+    Manager, RunEvent, WebviewWindow, WindowEvent,
 };
 
 use crate::state::AppState;
@@ -58,14 +58,18 @@ fn show_and_focus(window: &WebviewWindow) {
 fn main() {
     let app_state = AppState::load();
     let tray_state = app_state.clone();
+    let exit_state = app_state.clone();
+    let quit_state = app_state.clone();
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .manage(app_state.clone())
         .on_window_event(move |window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 if tray_state.settings().run_in_tray {
                     api.prevent_close();
                     let _ = window.hide();
+                } else {
+                    tray_state.flush_sync();
                 }
             }
         })
@@ -139,7 +143,15 @@ fn main() {
                 "Nil Agent desktop runtime started",
             );
             scheduler::spawn_scheduler(app_state.clone());
-            os::sync_autostart(app_state.settings().launch_at_login);
+            // Only touch OS autostart on boot when enabled; toggling off happens in save_settings
+            if app_state.settings().launch_at_login {
+                os::sync_autostart(true);
+            }
+            // Pre-warm TLS/HTTP client off the main thread so window creation isn't delayed
+            let warm_state = app_state.clone();
+            thread::spawn(move || {
+                let _ = warm_state.http();
+            });
 
             // System tray icon & menu for running schedules/bots in the background
             let open_item = MenuItem::with_id(app, "open", "Open Nil Agent", true, None::<&str>)?;
@@ -149,13 +161,14 @@ fn main() {
                 .tooltip("Nil Agent")
                 .menu(&tray_menu)
                 .show_menu_on_left_click(false)
-                .on_menu_event(|app, event| match event.id.as_ref() {
+                .on_menu_event(move |app, event| match event.id.as_ref() {
                     "open" => {
                         if let Some(w) = app.get_webview_window("main") {
                             show_and_focus(&w);
                         }
                     }
                     "quit" => {
+                        quit_state.flush_sync();
                         app.exit(0);
                     }
                     _ => {}
@@ -187,6 +200,12 @@ fn main() {
             });
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("failed to run Nil Agent");
+        .build(tauri::generate_context!())
+        .expect("failed to build Nil Agent");
+
+    app.run(move |_app, event| {
+        if matches!(event, RunEvent::Exit) {
+            exit_state.flush_sync();
+        }
+    });
 }

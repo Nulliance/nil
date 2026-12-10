@@ -67,7 +67,7 @@
 }
 
 .reply__chunk {
-  animation: stream-in var(--stream-in) var(--ease) both;
+  animation: stream-in var(--stream-in) var(--ease) backwards;
 }
 
 .reply__stopped {
@@ -175,6 +175,7 @@
   position: relative;
   margin: var(--space-1) 0;
   overflow: hidden;
+  contain: layout style;
   border-radius: var(--radius-md);
   corner-shape: var(--corner);
   background: var(--fill-field);
@@ -244,6 +245,7 @@
 
   position: relative;
   overflow: hidden;
+  contain: layout style;
   padding: var(--space-1);
   border-radius: var(--radius-md);
   corner-shape: var(--corner);
@@ -278,6 +280,7 @@
   position: relative;
   margin: 0;
   overflow: hidden;
+  contain: layout style;
   border-radius: var(--radius-md);
   corner-shape: var(--corner);
   background: var(--fill-field);

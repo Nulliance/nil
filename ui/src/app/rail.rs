@@ -83,9 +83,9 @@ pub fn Rail(store: Store, frame: Frame) -> impl IntoView {
     };
     let none = Signal::stored(0);
     let quiet = Signal::stored(State::Idle);
-    let chats_waiting = Signal::derive(move || store.needs_you(false));
-    let bots_waiting = Signal::derive(move || store.needs_you(true));
-    let schedules = Signal::derive(move || {
+    let chats_waiting: Signal<usize> = Memo::new(move |_| store.needs_you(false)).into();
+    let bots_waiting: Signal<usize> = Memo::new(move |_| store.needs_you(true)).into();
+    let schedules: Signal<State> = Memo::new(move |_| {
         let failed = store
             .routines
             .with(|all| all.iter().any(|r| store.routine_failed(r)));
@@ -94,7 +94,8 @@ pub fn Rail(store: Store, frame: Frame) -> impl IntoView {
         } else {
             State::Idle
         }
-    });
+    })
+    .into();
     let find = Callback::new(move |()| frame.finding.set(true));
 
     // Pinned chats always stay at the top, followed by the newest unpinned chats + open chat.
@@ -151,9 +152,10 @@ pub fn Rail(store: Store, frame: Frame) -> impl IntoView {
                     Some(Target::ChatsHeader),
                 )}
                 <For each=move || chats.get() key=|id| *id let:id>
-                    <Row
-                        title=Signal::derive(move || store.read(id, |s| s.title.clone()))
-                        meta=Signal::derive(move || {
+                    {
+                        let title: Signal<String> =
+                            Memo::new(move |_| store.read(id, |s| s.title.clone())).into();
+                        let meta: Signal<String> = Memo::new(move |_| {
                             store.read(id, |s| match (s.pinned, s.category.as_deref()) {
                                 (true, Some(cat)) if !cat.is_empty() => format!("Pinned · {cat}"),
                                 (true, _) => "Pinned".to_string(),
@@ -161,14 +163,25 @@ pub fn Rail(store: Store, frame: Frame) -> impl IntoView {
                                 _ => String::new(),
                             })
                         })
-                        nested=true
-                        state=Signal::derive(move || store.read(id, |s| s.state()))
-                        selected=Signal::derive(move || {
+                        .into();
+                        let state: Signal<State> =
+                            Memo::new(move |_| store.read(id, |s| s.state())).into();
+                        let selected: Signal<bool> = Memo::new(move |_| {
                             frame.view.get() == View::Chat && store.current_chat.get() == id
                         })
-                        on_press=Callback::new(move |()| frame.open_chat(store, id))
-                        on_contextmenu=open_menu(Target::Chat(id))
-                    />
+                        .into();
+                        view! {
+                            <Row
+                                title=title
+                                meta=meta
+                                nested=true
+                                state=state
+                                selected=selected
+                                on_press=Callback::new(move |()| frame.open_chat(store, id))
+                                on_contextmenu=open_menu(Target::Chat(id))
+                            />
+                        }
+                    }
                 </For>
             </div>
             <div class="rail__group">
@@ -182,37 +195,56 @@ pub fn Rail(store: Store, frame: Frame) -> impl IntoView {
                     Some(Target::BotsHeader),
                 )}
                 <For each=move || bots.get() key=|id| *id let:id>
-                    <Row
-                        title=Signal::derive(move || store.bot_name(id))
-                        meta=Signal::derive(move || {
+                    {
+                        let title: Signal<String> = Memo::new(move |_| store.bot_name(id)).into();
+                        let meta: Signal<String> = Memo::new(move |_| {
                             if store.primary.get() == Some(id) {
                                 "Default".to_string()
                             } else {
                                 String::new()
                             }
                         })
-                        mark=Some(Mark::Bot(Signal::derive(move || store.look(id))))
-                        nested=true
-                        state=Signal::derive(move || store.bot_state(id))
-                        selected=Signal::derive(move || {
+                        .into();
+                        let state: Signal<State> = Memo::new(move |_| store.bot_state(id)).into();
+                        let selected: Signal<bool> = Memo::new(move |_| {
                             frame.view.get() == View::Bot && store.current_bot.get() == id
                         })
-                        on_press=Callback::new(move |()| frame.open_bot(store, id))
-                        on_contextmenu=open_menu(Target::Bot(id))
-                    />
+                        .into();
+                        view! {
+                            <Row
+                                title=title
+                                meta=meta
+                                mark=Some(Mark::Bot(Signal::derive(move || store.look(id))))
+                                nested=true
+                                state=state
+                                selected=selected
+                                on_press=Callback::new(move |()| frame.open_bot(store, id))
+                                on_contextmenu=open_menu(Target::Bot(id))
+                            />
+                        }
+                    }
                 </For>
                 <For each=move || groups.get() key=|id| *id let:id>
-                    <Row
-                        title=Signal::derive(move || store.group_name(id))
-                        mark=Some(Mark::Group(Signal::derive(move || store.looks(id))))
-                        nested=true
-                        state=Signal::derive(move || store.read(id, |s| s.state()))
-                        selected=Signal::derive(move || {
+                    {
+                        let title: Signal<String> = Memo::new(move |_| store.group_name(id)).into();
+                        let state: Signal<State> =
+                            Memo::new(move |_| store.read(id, |s| s.state())).into();
+                        let selected: Signal<bool> = Memo::new(move |_| {
                             frame.view.get() == View::Group && store.current_group.get() == id
                         })
-                        on_press=Callback::new(move |()| frame.open_group(store, id))
-                        on_contextmenu=open_menu(Target::Group(id))
-                    />
+                        .into();
+                        view! {
+                            <Row
+                                title=title
+                                mark=Some(Mark::Group(Signal::derive(move || store.looks(id))))
+                                nested=true
+                                state=state
+                                selected=selected
+                                on_press=Callback::new(move |()| frame.open_group(store, id))
+                                on_contextmenu=open_menu(Target::Group(id))
+                            />
+                        }
+                    }
                 </For>
             </div>
             </div>

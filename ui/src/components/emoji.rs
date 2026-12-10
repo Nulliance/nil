@@ -1,7 +1,9 @@
 //! Every emoji, by kind or by name. Looks are defined in `emoji.css`.
 
+use std::sync::LazyLock;
+
 use emojis::Group;
-use leptos::prelude::*;
+use leptos::{ev, prelude::*, wasm_bindgen::JsCast};
 
 use super::{Glyph, TextField};
 
@@ -29,6 +31,17 @@ fn drawable(emoji: &&emojis::Emoji) -> bool {
     emoji.unicode_version().major() <= NEWEST
 }
 
+/// Pre-filtered per-group emoji slices cached once on first picker open.
+static BY_KIND: LazyLock<[Vec<(&'static str, &'static str)>; 9]> = LazyLock::new(|| {
+    KINDS.map(|(group, _, _)| {
+        group
+            .emojis()
+            .filter(drawable)
+            .map(|e| (e.as_str(), e.name()))
+            .collect()
+    })
+});
+
 #[component]
 pub fn EmojiPicker(on_pick: Callback<String>) -> impl IntoView {
     let query = RwSignal::new(String::new());
@@ -37,18 +50,17 @@ pub fn EmojiPicker(on_pick: Callback<String>) -> impl IntoView {
         let typed = query.get();
         let needle = typed.trim().to_lowercase();
         if needle.is_empty() {
-            return KINDS[kind.get()]
-                .0
-                .emojis()
-                .filter(drawable)
-                .map(|e| (e.as_str(), e.name()))
-                .collect::<Vec<_>>();
+            return BY_KIND[kind.get()].clone();
         }
-        // An emoji typed or pasted into the search is found as itself
-        emojis::get(typed.trim())
+        // An emoji typed or pasted into the search is found as itself (deduplicated)
+        let exact = emojis::get(typed.trim());
+        let exact_str = exact.map(|e| e.as_str());
+        exact
             .into_iter()
             .chain(emojis::iter().filter(drawable).filter(|e| {
-                e.name().contains(&needle) || e.shortcodes().any(|code| code.contains(&needle))
+                Some(e.as_str()) != exact_str
+                    && (e.name().contains(&needle)
+                        || e.shortcodes().any(|code| code.contains(&needle)))
             }))
             .take(FOUND)
             .map(|e| (e.as_str(), e.name()))
@@ -75,6 +87,20 @@ pub fn EmojiPicker(on_pick: Callback<String>) -> impl IntoView {
         })
         .collect_view();
 
+    // Single delegated click listener instead of 350+ per-button WASM closures
+    let on_grid_click = move |event: ev::MouseEvent| {
+        let Some(btn) = event
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+            .and_then(|el| el.closest("button[data-emoji]").ok().flatten())
+        else {
+            return;
+        };
+        if let Some(sign) = btn.get_attribute("data-emoji") {
+            on_pick.run(sign);
+        }
+    };
+
     view! {
         <div class="emoji">
             <TextField
@@ -93,24 +119,18 @@ pub fn EmojiPicker(on_pick: Callback<String>) -> impl IntoView {
             >
                 {kinds}
             </div>
-            <div class="emoji__grid">
-                {move || {
-                    shown
-                        .get()
-                        .into_iter()
-                        .map(|(sign, name)| view! {
-                            <button
-                                type="button"
-                                class="emoji__choice"
-                                aria-label=name
-                                title=name
-                                on:click=move |_| on_pick.run(sign.to_string())
-                            >
-                                {sign}
-                            </button>
-                        })
-                        .collect_view()
-                }}
+            <div class="emoji__grid" on:click=on_grid_click>
+                <For each=move || shown.get() key=|(sign, _)| *sign let:item>
+                    <button
+                        type="button"
+                        class="emoji__choice"
+                        data-emoji=item.0
+                        aria-label=item.1
+                        title=item.1
+                    >
+                        {item.0}
+                    </button>
+                </For>
             </div>
             <Show when=move || shown.with(Vec::is_empty)>
                 <p class="emoji__none">"No emoji goes by that."</p>

@@ -179,16 +179,18 @@
   background: var(--fill-seam);
 }
 
-/* Slides to the tab that is open */
+/* Slides to the tab that is open (GPU-composited transform) */
 .picker__here {
   position: absolute;
-  top: calc(var(--space-1) + var(--at) * (var(--control-md) + var(--space-1)) + var(--space-2));
+  top: calc(var(--space-1) + var(--space-2));
   right: 2px;
   width: 2px;
   height: calc(var(--control-md) - var(--space-4));
   border-radius: var(--radius-xs);
   background: rgb(var(--key));
-  transition: top var(--quick) var(--ease);
+  transform: translateY(calc(var(--at, 0) * (var(--control-md) + var(--space-1))));
+  transition: transform var(--quick) var(--ease);
+  will-change: transform;
 }
 
 /* ---------- Search and list ---------- */
@@ -213,6 +215,7 @@
   margin: 0;
   padding: var(--space-2);
   overflow-y: auto;
+  contain: layout style paint;
   list-style: none;
 }
 
@@ -228,6 +231,8 @@
   gap: var(--space-1);
   min-height: var(--control-md);
   padding-right: var(--space-1);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 34px;
   border-radius: var(--radius-sm);
   corner-shape: var(--corner);
 }

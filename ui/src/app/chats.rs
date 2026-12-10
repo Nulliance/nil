@@ -40,42 +40,58 @@ pub fn Chats(store: Store, frame: Frame) -> impl IntoView {
         frame.open_chat(store, chat);
     });
 
-    let filtered = move |predicate: fn(State) -> bool| {
-        Memo::new(move |_| {
-            let needle = query.get().trim().to_lowercase();
-            let active_cat = category_filter.get();
-            store.sessions.with(|all| {
-                let mut rows: Vec<(bool, u32, State)> = all
-                    .iter()
-                    .filter(|s| s.is_chat() && predicate(s.state()))
-                    .filter(|s| match active_cat.as_deref() {
-                        None => true,
-                        Some("") => s.pinned,
-                        Some(cat) => s
-                            .category
-                            .as_deref()
-                            .is_some_and(|c| c.eq_ignore_ascii_case(cat)),
-                    })
-                    .filter(|s| {
-                        needle.is_empty()
-                            || s.title.to_lowercase().contains(&needle)
-                            || s.workspace.to_lowercase().contains(&needle)
-                            || s.category
-                                .as_deref()
-                                .is_some_and(|c| c.to_lowercase().contains(&needle))
-                    })
-                    .map(|s| (s.pinned, s.id, s.state()))
-                    .collect();
-                // Keep pinned chats at the top of each section while preserving recency order
-                rows.sort_by_key(|(pinned, _, _)| !*pinned);
-                rows.into_iter().map(|(_, id, st)| (id, st)).collect::<Vec<_>>()
-            })
-        })
-    };
+    // Single-pass filter partitioning all 3 state buckets once per query/session update
+    let buckets = Memo::new(move |_| {
+        let needle = query.get().trim().to_lowercase();
+        let active_cat = category_filter.get();
+        let mut needs_rows: Vec<(bool, u32, State)> = Vec::new();
+        let mut working_rows: Vec<(bool, u32, State)> = Vec::new();
+        let mut earlier_rows: Vec<(bool, u32, State)> = Vec::new();
+        store.sessions.with(|all| {
+            for s in all.iter().filter(|s| s.is_chat()) {
+                let cat_ok = match active_cat.as_deref() {
+                    None => true,
+                    Some("") => s.pinned,
+                    Some(cat) => s
+                        .category
+                        .as_deref()
+                        .is_some_and(|c| c.eq_ignore_ascii_case(cat)),
+                };
+                if !cat_ok {
+                    continue;
+                }
+                if !needle.is_empty()
+                    && !s.title.to_lowercase().contains(&needle)
+                    && !s.workspace.to_lowercase().contains(&needle)
+                    && !s
+                        .category
+                        .as_deref()
+                        .is_some_and(|c| c.to_lowercase().contains(&needle))
+                {
+                    continue;
+                }
+                let st = s.state();
+                match st {
+                    State::Waiting | State::Fault => needs_rows.push((s.pinned, s.id, st)),
+                    State::Working => working_rows.push((s.pinned, s.id, st)),
+                    State::Idle => earlier_rows.push((s.pinned, s.id, st)),
+                }
+            }
+        });
+        let finalize = |mut rows: Vec<(bool, u32, State)>| -> Vec<(u32, State)> {
+            rows.sort_by_key(|(pinned, _, _)| !*pinned);
+            rows.into_iter().map(|(_, id, st)| (id, st)).collect()
+        };
+        (
+            finalize(needs_rows),
+            finalize(working_rows),
+            finalize(earlier_rows),
+        )
+    });
 
-    let needs = filtered(|state| matches!(state, State::Waiting | State::Fault));
-    let working = filtered(|state| state == State::Working);
-    let earlier = filtered(|state| state == State::Idle);
+    let needs = Memo::new(move |_| buckets.with(|b| b.0.clone()));
+    let working = Memo::new(move |_| buckets.with(|b| b.1.clone()));
+    let earlier = Memo::new(move |_| buckets.with(|b| b.2.clone()));
 
     let count = Signal::derive(move || {
         let chats = store

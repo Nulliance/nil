@@ -39,6 +39,7 @@ fn run_key(run: &[Entry]) -> Vec<(u32, u32)> {
 }
 
 /// Two readings of an entry are the same if nothing has changed it or its place.
+/// Zero-allocation comparison (avoids building temporary `Vec<(u32, u32)>` per line).
 impl PartialEq for Line {
     fn eq(&self, other: &Self) -> bool {
         let of = |l: &Line| {
@@ -51,7 +52,13 @@ impl PartialEq for Line {
                 l.folded,
             )
         };
-        of(self) == of(other) && run_key(&self.run) == run_key(&other.run)
+        of(self) == of(other)
+            && self.run.len() == other.run.len()
+            && self
+                .run
+                .iter()
+                .zip(other.run.iter())
+                .all(|(a, b)| a.id == b.id && a.revision == b.revision)
     }
 }
 

@@ -81,6 +81,15 @@ struct Thread {
 static THREADS: LazyLock<Mutex<HashMap<String, Thread>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// Drops cached CLI agent thread resumes belonging to a deleted session.
+pub fn forget_session(session_id: u32) {
+    if let Ok(mut map) = THREADS.lock() {
+        let needle_a = format!("session-{session_id}");
+        let needle_b = format!(":{session_id}");
+        map.retain(|k, _| !k.contains(&needle_a) && !k.ends_with(&needle_b));
+    }
+}
+
 fn thread_key(kind: ProviderKind, cache_key: &str) -> String {
     format!("{kind:?}:{cache_key}")
 }
@@ -189,15 +198,34 @@ fn program_name(kind: ProviderKind) -> &'static str {
     }
 }
 
+static PROGRAM_CACHE: LazyLock<Mutex<HashMap<(ProviderKind, String), (Instant, Option<PathBuf>)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
 /// The path set in Settings, or the program as found on PATH or where its own
-/// installer puts it.
+/// installer puts it. Cached briefly to avoid repeated PATH × PATHEXT stat storms.
 pub fn find_program(provider: &ProviderConfig) -> Option<PathBuf> {
     let set = provider.base_url.trim();
+    let cache_key = (provider.kind, set.to_string());
+    if let Ok(guard) = PROGRAM_CACHE.lock() {
+        if let Some((at, cached)) = guard.get(&cache_key) {
+            if at.elapsed() < Duration::from_secs(60) {
+                return cached.clone();
+            }
+        }
+    }
+    let found = find_program_uncached(provider.kind, set);
+    if let Ok(mut guard) = PROGRAM_CACHE.lock() {
+        guard.insert(cache_key, (Instant::now(), found.clone()));
+    }
+    found
+}
+
+fn find_program_uncached(kind: ProviderKind, set: &str) -> Option<PathBuf> {
     if !set.is_empty() {
         let path = PathBuf::from(set);
         return path.is_file().then_some(path);
     }
-    let name = program_name(provider.kind);
+    let name = program_name(kind);
     let exts: Vec<String> = if cfg!(windows) {
         std::env::var("PATHEXT")
             .unwrap_or_else(|_| ".EXE;.CMD;.BAT".into())
@@ -407,28 +435,41 @@ fn tidy_codex_name(raw: &str) -> String {
     words.join(" ")
 }
 
-/// Picker IDs saved before the programs' models were listed by name: Claude
-/// Code's aliases, and Codex's "whatever it defaults to". Each becomes the model
-/// it stood for, so saved chats, bots and settings keep working and show it.
-pub fn upgrade_saved_models(raw: &str) -> String {
-    if !raw.contains(CLAUDE_CODE_PREFIX) && !raw.contains(CODEX_PREFIX) {
-        return raw.to_string();
+/// Zero-allocation fast path for `upgrade_saved_models`: only allocates when a
+/// legacy alias actually appears in `raw`.
+pub fn upgrade_saved_models_cow(raw: &str) -> std::borrow::Cow<'_, str> {
+    let has_claude_alias = raw.contains(CLAUDE_CODE_PREFIX)
+        && ["opus", "sonnet", "haiku"]
+            .iter()
+            .any(|alias| raw.contains(&format!("\"{CLAUDE_CODE_PREFIX}{alias}\"")));
+    let old_codex = format!("\"{CODEX_PREFIX}default\"");
+    let has_codex_alias = raw.contains(&old_codex);
+    if !has_claude_alias && !has_codex_alias {
+        return std::borrow::Cow::Borrowed(raw);
     }
     let mut out = raw.to_string();
-    for (alias, (id, _)) in ["opus", "sonnet", "haiku"].iter().zip(CLAUDE_CODE_MODELS) {
-        out = out.replace(
-            &format!("\"{CLAUDE_CODE_PREFIX}{alias}\""),
-            &format!("\"{CLAUDE_CODE_PREFIX}{id}\""),
-        );
+    if has_claude_alias {
+        for (alias, (id, _)) in ["opus", "sonnet", "haiku"].iter().zip(CLAUDE_CODE_MODELS) {
+            out = out.replace(
+                &format!("\"{CLAUDE_CODE_PREFIX}{alias}\""),
+                &format!("\"{CLAUDE_CODE_PREFIX}{id}\""),
+            );
+        }
     }
-    let old_codex = format!("\"{CODEX_PREFIX}default\"");
-    if out.contains(&old_codex) {
+    if has_codex_alias {
         let (listed, _) = program_models(ProviderKind::Codex);
         if let Some(first) = listed.first() {
             out = out.replace(&old_codex, &format!("\"{}\"", first.id));
         }
     }
-    out
+    std::borrow::Cow::Owned(out)
+}
+
+/// Picker IDs saved before the programs' models were listed by name: Claude
+/// Code's aliases, and Codex's "whatever it defaults to". Each becomes the model
+/// it stood for, so saved chats, bots and settings keep working and show it.
+pub fn upgrade_saved_models(raw: &str) -> String {
+    upgrade_saved_models_cow(raw).into_owned()
 }
 
 // ---------- Checking ----------
@@ -447,18 +488,23 @@ pub async fn test(provider: &ProviderConfig) -> ConnectionCheck {
         return failed(missing(provider).to_string());
     };
     let started = Instant::now();
-    let version = match run_quiet(&program, &["--version"]).await {
+    let version_fut = run_quiet(&program, &["--version"]);
+    let auth_args: &[&str] = match provider.kind {
+        ProviderKind::ClaudeCode => &["auth", "status"],
+        _ => &["login", "status"],
+    };
+    let auth_fut = run_quiet(&program, auth_args);
+    let (version_res, auth_res) = tokio::join!(version_fut, auth_fut);
+    let version = match version_res {
         Ok(out) => out.lines().next().unwrap_or_default().trim().to_string(),
         Err(err) => return failed(format!("{} did not start: {err}", provider.name)),
     };
     let signed_in = match provider.kind {
-        ProviderKind::ClaudeCode => run_quiet(&program, &["auth", "status"])
-            .await
+        ProviderKind::ClaudeCode => auth_res
             .ok()
             .and_then(|out| serde_json::from_str::<Value>(&out).ok())
             .and_then(|v| v.get("loggedIn").and_then(Value::as_bool)),
-        _ => run_quiet(&program, &["login", "status"])
-            .await
+        _ => auth_res
             .ok()
             .map(|out| out.to_ascii_lowercase().contains("logged in")),
     };

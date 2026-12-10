@@ -152,8 +152,16 @@ pub fn ChatView(store: Store, frame: Frame, id: u32) -> impl IntoView {
         if !edited.get_untracked() {
             return;
         }
-        store.rename_chat(id, title_draft.get_untracked().trim().to_string());
-        store.set_chat_workspace(id, ws_draft.get_untracked().trim().to_string());
+        let next_title = title_draft.get_untracked().trim().to_string();
+        let next_ws = ws_draft.get_untracked().trim().to_string();
+        let (cur_title, cur_ws) =
+            untrack(|| store.read(id, |s| (s.title.clone(), s.workspace.clone())));
+        if next_title != cur_title {
+            store.rename_chat(id, next_title);
+        }
+        if next_ws != cur_ws {
+            store.set_chat_workspace(id, next_ws);
+        }
         close_details.run(());
     });
     let browse_ws = Callback::new(move |()| {
@@ -846,32 +854,38 @@ fn Work(store: Store, id: u32, state: Memo<State>, showing: Showing) -> impl Int
     });
     let asking = Memo::new(move |_| store.read(id, |s| s.request().map(|(entry, _)| entry)));
 
-    let tabs = move || {
-        let (changes, outputs, files, agents) = counts.get();
-        [
-            (Tab::Changes, "Changes", changes),
-            (Tab::Output, "Output", outputs),
-            (Tab::Files, "Files", files),
-            (Tab::Agents, "Agents", agents),
-        ]
-        .map(|(tab, name, count)| {
-            let label = if count > 0 {
+    let tabs = [
+        (Tab::Changes, "Changes"),
+        (Tab::Output, "Output"),
+        (Tab::Files, "Files"),
+        (Tab::Agents, "Agents"),
+    ]
+    .map(|(tab, name)| {
+        let label = Signal::derive(move || {
+            let (changes, outputs, files, agents) = counts.get();
+            let count = match tab {
+                Tab::Changes => changes,
+                Tab::Output => outputs,
+                Tab::Files => files,
+                Tab::Agents => agents,
+            };
+            if count > 0 {
                 format!("{name} {count}")
             } else {
                 name.to_string()
-            };
-            let tone = Signal::derive(move || {
-                if showing.tab.get() == tab {
-                    Tone::Secondary
-                } else {
-                    Tone::Quiet
-                }
-            });
-            let choose = Callback::new(move |()| showing.tab.set(tab));
-            view! { <Button label=label tone=tone size=Size::Small on_press=choose /> }
-        })
-        .collect_view()
-    };
+            }
+        });
+        let tone = Signal::derive(move || {
+            if showing.tab.get() == tab {
+                Tone::Secondary
+            } else {
+                Tone::Quiet
+            }
+        });
+        let choose = Callback::new(move |()| showing.tab.set(tab));
+        view! { <Button label=label tone=tone size=Size::Small on_press=choose /> }
+    })
+    .collect_view();
 
     view! {
         <section class="work" aria-label="Work">
@@ -897,7 +911,7 @@ fn empty(text: &'static str) -> impl IntoView {
 }
 
 fn changes(store: Store, id: u32) -> impl IntoView {
-    let entries = move || {
+    let entries = Memo::new(move |_| {
         store.read(id, |s| {
             s.entries
                 .iter()
@@ -918,14 +932,15 @@ fn changes(store: Store, id: u32) -> impl IntoView {
                 })
                 .collect::<Vec<_>>()
         })
-    };
-    move || {
-        let all = entries();
-        if all.is_empty() {
-            empty("No changes to files yet.").into_any()
-        } else {
-            all.into_iter()
-                .map(|(entry_id, file, removed, added, reverted)| {
+    });
+    view! {
+        <Show
+            when=move || !entries.with(Vec::is_empty)
+            fallback=|| empty("No changes to files yet.")
+        >
+            <For each=move || entries.get() key=|&(eid, _, _, _, rev)| (eid, rev) let:item>
+                {
+                    let (entry_id, file, removed, added, reverted) = item;
                     let revert = Callback::new(move |()| store.revert_change(id, entry_id));
                     view! {
                         <Change
@@ -936,31 +951,50 @@ fn changes(store: Store, id: u32) -> impl IntoView {
                             on_revert=revert
                         />
                     }
-                })
-                .collect_view()
-                .into_any()
-        }
+                }
+            </For>
+        </Show>
     }
 }
 
 fn agents_view(store: Store, session_id: u32) -> impl IntoView {
-    let list = Memo::new(move |_| store.read(session_id, |s| s.subagents.clone()));
-    move || {
-        let all = list.get();
-        if all.is_empty() {
-            empty("No subagents spawned in this chat yet.").into_any()
-        } else {
-            all.into_iter()
-                .map(|agent| view! { <SubagentCard store=store session_id=session_id agent=agent /> })
-                .collect_view()
-                .into_any()
-        }
+    let ids = Memo::new(move |_| {
+        store.read(session_id, |s| {
+            s.subagents.iter().map(|a| a.id.clone()).collect::<Vec<_>>()
+        })
+    });
+    view! {
+        <Show
+            when=move || !ids.with(Vec::is_empty)
+            fallback=|| empty("No subagents spawned in this chat yet.")
+        >
+            <For each=move || ids.get() key=|id| id.clone() let:sub_id>
+                {
+                    let init = untrack(|| {
+                        store.read(session_id, |s| {
+                            s.subagents.iter().find(|a| a.id == sub_id).cloned()
+                        })
+                    });
+                    init.map(|agent| view! { <SubagentCard store=store session_id=session_id agent=agent /> })
+                }
+            </For>
+        </Show>
     }
 }
 
 #[component]
 pub fn SubagentCard(store: Store, session_id: u32, agent: Subagent) -> impl IntoView {
     let sub_id = agent.id.clone();
+    let fallback = StoredValue::new(agent);
+    let live_id = sub_id.clone();
+    let live = Memo::new(move |_| {
+        store
+            .read(session_id, |s| {
+                s.subagents.iter().find(|a| a.id == live_id).cloned()
+            })
+            .unwrap_or_else(|| fallback.get_value())
+    });
+
     let draft = RwSignal::new(String::new());
     let blank = Signal::derive(move || draft.with(|d| d.trim().is_empty()));
 
@@ -975,52 +1009,61 @@ pub fn SubagentCard(store: Store, session_id: u32, agent: Subagent) -> impl Into
         }
     });
 
-    let subtitle = format!("{} · {}", agent.model, agent.detail);
-    let is_working = agent.state == State::Working;
-    let is_waiting = agent.state == State::Waiting;
-    let is_fault = agent.state == State::Fault;
-    let role = agent.role.clone();
+    let title = Signal::derive(move || live.with(|a| a.role.clone()));
+    let subtitle = Signal::derive(move || live.with(|a| format!("{} · {}", a.model, a.detail)));
+    let is_working = Signal::derive(move || live.with(|a| a.state == State::Working));
+    let is_waiting = Signal::derive(move || live.with(|a| a.state == State::Waiting));
+    let is_fault = Signal::derive(move || live.with(|a| a.state == State::Fault));
 
     view! {
         <Panel
-            title=agent.role
+            title=title
             subtitle=subtitle
             working=is_working
             waiting=is_waiting
             fault=is_fault
             actions=move || {
-                is_working.then(|| view! {
-                    <Button label="Stop" tone=Tone::Working size=Size::Small on_press=stop />
-                })
+                view! {
+                    <Show when=move || is_working.get()>
+                        <Button label="Stop" tone=Tone::Working size=Size::Small on_press=stop />
+                    </Show>
+                }
             }
         >
             <div class="subagent">
-                <p class="subagent__prompt">{agent.prompt}</p>
-                {(!agent.steps.is_empty()).then(|| view! { <Steps steps=agent.steps /> })}
-                {agent.summary.map(|summary| view! {
-                    <p class="subagent__summary">{summary}</p>
-                })}
-                {(!agent.messages.is_empty()).then(|| view! {
-                    <ul class="subagent__msgs">
-                        {agent
-                            .messages
-                            .into_iter()
-                            .map(|msg| {
-                                let who = if msg.from_user {
-                                    "You".to_string()
-                                } else {
-                                    role.clone()
-                                };
-                                view! {
-                                    <li class="subagent__msg" class:is-mine=msg.from_user>
-                                        <span class="subagent__who">{who}</span>
-                                        <span>{msg.text}</span>
-                                    </li>
-                                }
-                            })
-                            .collect_view()}
-                    </ul>
-                })}
+                <p class="subagent__prompt">{move || live.with(|a| a.prompt.clone())}</p>
+                {move || {
+                    let steps = live.with(|a| a.steps.clone());
+                    (!steps.is_empty()).then(|| view! { <Steps steps=steps /> })
+                }}
+                {move || {
+                    live.with(|a| a.summary.clone()).map(|summary| view! {
+                        <p class="subagent__summary">{summary}</p>
+                    })
+                }}
+                {move || {
+                    let (role, messages) = live.with(|a| (a.role.clone(), a.messages.clone()));
+                    (!messages.is_empty()).then(|| view! {
+                        <ul class="subagent__msgs">
+                            {messages
+                                .into_iter()
+                                .map(|msg| {
+                                    let who = if msg.from_user {
+                                        "You".to_string()
+                                    } else {
+                                        role.clone()
+                                    };
+                                    view! {
+                                        <li class="subagent__msg" class:is-mine=msg.from_user>
+                                            <span class="subagent__who">{who}</span>
+                                            <span>{msg.text}</span>
+                                        </li>
+                                    }
+                                })
+                                .collect_view()}
+                        </ul>
+                    })
+                }}
                 <div class="inline-add">
                     <TextField
                         label="Message subagent"

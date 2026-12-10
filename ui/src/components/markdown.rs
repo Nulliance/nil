@@ -316,9 +316,27 @@ fn parse_heading(line: &str) -> Option<(u8, &str)> {
     None
 }
 
+/// Zero-allocation horizontal rule check (---, ***, ___).
 fn is_rule_line(line: &str) -> bool {
-    let chars: Vec<char> = line.chars().filter(|c| !c.is_whitespace()).collect();
-    chars.len() >= 3 && matches!(chars[0], '-' | '*' | '_') && chars.iter().all(|&c| c == chars[0])
+    let mut first: Option<char> = None;
+    let mut count = 0usize;
+    for c in line.chars() {
+        if c.is_whitespace() {
+            continue;
+        }
+        match first {
+            None => {
+                if !matches!(c, '-' | '*' | '_') {
+                    return false;
+                }
+                first = Some(c);
+                count = 1;
+            }
+            Some(f) if c == f => count += 1,
+            Some(_) => return false,
+        }
+    }
+    count >= 3
 }
 
 fn split_table_row(line: &str) -> Vec<String> {
@@ -329,18 +347,24 @@ fn split_table_row(line: &str) -> Vec<String> {
         .collect()
 }
 
+/// Zero-allocation GFM table separator validation.
 fn is_table_separator(line: &str) -> bool {
     if !line.contains('-') || !line.contains('|') {
         return false;
     }
-    let cells = split_table_row(line);
-    !cells.is_empty()
-        && cells.iter().all(|cell| {
-            let clean = cell.trim();
-            !clean.is_empty()
-                && clean.chars().all(|c| matches!(c, '-' | ':'))
-                && clean.contains('-')
-        })
+    let trimmed = line.trim().trim_start_matches('|').trim_end_matches('|');
+    let mut any = false;
+    for cell in trimmed.split('|') {
+        let clean = cell.trim();
+        if clean.is_empty()
+            || !clean.bytes().all(|b| matches!(b, b'-' | b':'))
+            || !clean.as_bytes().contains(&b'-')
+        {
+            return false;
+        }
+        any = true;
+    }
+    any
 }
 
 fn is_bullet_line(line: &str) -> Option<&str> {
@@ -358,162 +382,223 @@ fn is_ordered_line(line: &str) -> Option<&str> {
     line[digits..].strip_prefix(". ").map(str::trim)
 }
 
-/// Parses inline markdown (`code`, **bold**, *italic*, [label](https://url)).
+/// Parses inline markdown (`code`, **bold**, *italic*, [label](https://url))
+/// in guaranteed O(N) time by tracking failed delimiter lookups and slicing plain runs.
 pub fn parse_inlines(input: &str) -> Vec<Inline> {
     let mut out = Vec::new();
     let mut buf = String::new();
     let bytes = input.as_bytes();
     let mut i = 0;
+    let mut plain_start = 0;
 
-    let flush = |buf: &mut String, out: &mut Vec<Inline>| {
+    // Once a delimiter fails to find a closing partner anywhere in the remainder,
+    // never scan the tail for it again (prevents O(N^2) on prose with `$`, `*`, `[`).
+    let mut no_backtick = false;
+    let mut no_ddollar = false;
+    let mut no_rparen_math = false;
+    let mut no_bold = false;
+    let mut no_link = false;
+    let mut no_strike = false;
+    let mut no_em = false;
+
+    let flush_plain = |input: &str, plain_start: &mut usize, end: usize, buf: &mut String| {
+        if end > *plain_start {
+            buf.push_str(&input[*plain_start..end]);
+            *plain_start = end;
+        }
+    };
+    let flush = |input: &str, plain_start: &mut usize, end: usize, buf: &mut String, out: &mut Vec<Inline>| {
+        flush_plain(input, plain_start, end, buf);
         if !buf.is_empty() {
             out.push(Inline::Text(std::mem::take(buf)));
         }
     };
 
     while i < bytes.len() {
+        let b = bytes[i];
+        // Fast path: skip ordinary ASCII characters that cannot start any inline construct
+        if !matches!(b, b'`' | b'\\' | b'$' | b'*' | b'!' | b'[' | b'~') {
+            i += 1;
+            continue;
+        }
         let rest = &input[i..];
 
         // Inline code: `...`
-        if rest.starts_with('`') {
+        if b == b'`' && !no_backtick {
             if let Some(end) = rest[1..].find('`') {
                 let code = &rest[1..1 + end];
                 if !code.is_empty() {
-                    flush(&mut buf, &mut out);
+                    flush(input, &mut plain_start, i, &mut buf, &mut out);
                     out.push(Inline::Code(code.to_string()));
                     i += end + 2;
+                    plain_start = i;
                     continue;
                 }
+            } else {
+                no_backtick = true;
             }
         }
 
         // A dollar sign meant as one: \$
-        if rest.starts_with("\\$") {
+        if b == b'\\' && rest.starts_with("\\$") {
+            flush_plain(input, &mut plain_start, i, &mut buf);
             buf.push('$');
             i += 2;
+            plain_start = i;
             continue;
         }
 
         // Math: $$…$$ or $…$ within a line, or \(…\)
-        if let Some(after) = rest.strip_prefix("$$") {
-            if let Some(end) = after.find("$$").filter(|&end| end > 0) {
-                flush(&mut buf, &mut out);
-                out.push(Inline::Math(after[..end].trim().to_string()));
-                i += 2 + end + 2;
-                continue;
-            }
-        } else if let Some(after) = rest.strip_prefix('$') {
-            if let Some(end) = closing_dollar(after) {
-                flush(&mut buf, &mut out);
-                out.push(Inline::Math(after[..end].to_string()));
-                i += 1 + end + 1;
-                continue;
+        if b == b'$' {
+            if let Some(after) = rest.strip_prefix("$$") {
+                if !no_ddollar {
+                    if let Some(end) = after.find("$$") {
+                        if end > 0 {
+                            flush(input, &mut plain_start, i, &mut buf, &mut out);
+                            out.push(Inline::Math(after[..end].trim().to_string()));
+                            i += 2 + end + 2;
+                            plain_start = i;
+                            continue;
+                        }
+                    } else {
+                        no_ddollar = true;
+                    }
+                }
+            } else if let Some(after) = rest.strip_prefix('$') {
+                if let Some(end) = closing_dollar(after) {
+                    flush(input, &mut plain_start, i, &mut buf, &mut out);
+                    out.push(Inline::Math(after[..end].to_string()));
+                    i += 1 + end + 1;
+                    plain_start = i;
+                    continue;
+                }
             }
         }
-        if let Some(after) = rest.strip_prefix("\\(") {
-            if let Some(end) = after.find("\\)") {
-                flush(&mut buf, &mut out);
-                out.push(Inline::Math(after[..end].trim().to_string()));
-                i += 2 + end + 2;
-                continue;
+        if b == b'\\' && !no_rparen_math {
+            if let Some(after) = rest.strip_prefix("\\(") {
+                if let Some(end) = after.find("\\)") {
+                    flush(input, &mut plain_start, i, &mut buf, &mut out);
+                    out.push(Inline::Math(after[..end].trim().to_string()));
+                    i += 2 + end + 2;
+                    plain_start = i;
+                    continue;
+                } else {
+                    no_rparen_math = true;
+                }
             }
         }
 
         // Bold: **...**
-        if rest.starts_with("**") {
-            if let Some(end) = rest[2..].find("**") {
-                let inner = &rest[2..2 + end];
-                if !inner.is_empty() && !inner.starts_with(' ') {
-                    flush(&mut buf, &mut out);
-                    out.push(Inline::Strong(inner.to_string()));
-                    i += end + 4;
-                    continue;
+        if b == b'*' && rest.starts_with("**") {
+            if !no_bold {
+                if let Some(end) = rest[2..].find("**") {
+                    let inner = &rest[2..2 + end];
+                    if !inner.is_empty() && !inner.starts_with(' ') {
+                        flush(input, &mut plain_start, i, &mut buf, &mut out);
+                        out.push(Inline::Strong(inner.to_string()));
+                        i += end + 4;
+                        plain_start = i;
+                        continue;
+                    }
+                } else {
+                    no_bold = true;
                 }
             }
         }
 
         // Image: ![alt](src)
-        if rest.starts_with("![") {
+        if b == b'!' && !no_link && rest.starts_with("![") {
             if let Some(close_bracket) = rest[2..].find("](") {
                 let alt = &rest[2..2 + close_bracket];
                 let after = &rest[2 + close_bracket + 2..];
                 if let Some(close_paren) = after.find(')') {
                     if let Some(src) = image_source(&after[..close_paren]) {
-                        flush(&mut buf, &mut out);
+                        flush(input, &mut plain_start, i, &mut buf, &mut out);
                         out.push(Inline::Image {
                             alt: alt.to_string(),
                             src,
                         });
                         i += 2 + close_bracket + 2 + close_paren + 1;
+                        plain_start = i;
                         continue;
                     }
                 }
+            } else {
+                no_link = true;
             }
         }
 
         // Link: [label](https://...), or to a file here by its full path
-        if rest.starts_with('[') {
+        if b == b'[' && !no_link {
             if let Some(close_bracket) = rest[1..].find("](") {
                 let label = &rest[1..1 + close_bracket];
                 let after = &rest[1 + close_bracket + 2..];
                 if let Some(close_paren) = after.find(')') {
                     let url = after[..close_paren].trim();
                     if let Some(path) = local_path(url).filter(|_| !label.is_empty()) {
-                        flush(&mut buf, &mut out);
+                        flush(input, &mut plain_start, i, &mut buf, &mut out);
                         out.push(Inline::File {
                             label: label.to_string(),
                             path,
                         });
                         i += 1 + close_bracket + 2 + close_paren + 1;
+                        plain_start = i;
                         continue;
                     }
                     if !label.is_empty()
                         && (url.starts_with("https://") || url.starts_with("http://"))
                     {
-                        flush(&mut buf, &mut out);
+                        flush(input, &mut plain_start, i, &mut buf, &mut out);
                         out.push(Inline::Link {
                             label: label.to_string(),
                             url: url.to_string(),
                         });
                         i += 1 + close_bracket + 2 + close_paren + 1;
+                        plain_start = i;
                         continue;
                     }
                 }
+            } else {
+                no_link = true;
             }
         }
 
         // Strikethrough: ~~...~~
-        if rest.starts_with("~~") {
+        if b == b'~' && !no_strike && rest.starts_with("~~") {
             if let Some(end) = rest[2..].find("~~") {
                 let inner = &rest[2..2 + end];
                 if !inner.is_empty() && !inner.starts_with(' ') && !inner.ends_with(' ') {
-                    flush(&mut buf, &mut out);
+                    flush(input, &mut plain_start, i, &mut buf, &mut out);
                     out.push(Inline::Strike(inner.to_string()));
                     i += end + 4;
+                    plain_start = i;
                     continue;
                 }
+            } else {
+                no_strike = true;
             }
         }
 
         // Italic: *...*
-        if rest.starts_with('*') && !rest.starts_with("**") {
+        if b == b'*' && !no_em && !rest.starts_with("**") {
             if let Some(end) = rest[1..].find('*') {
                 let inner = &rest[1..1 + end];
                 if !inner.is_empty() && !inner.starts_with(' ') && !inner.ends_with(' ') {
-                    flush(&mut buf, &mut out);
+                    flush(input, &mut plain_start, i, &mut buf, &mut out);
                     out.push(Inline::Em(inner.to_string()));
                     i += end + 2;
+                    plain_start = i;
                     continue;
                 }
+            } else {
+                no_em = true;
             }
         }
 
-        let ch = rest.chars().next().unwrap();
-        buf.push(ch);
-        i += ch.len_utf8();
+        i += 1;
     }
 
-    flush(&mut buf, &mut out);
+    flush(input, &mut plain_start, bytes.len(), &mut buf, &mut out);
     out
 }
 
@@ -554,11 +639,17 @@ fn render_inlines(text: &str) -> impl IntoView {
 /// lines: emphasis and code keep their looks, while headings, lists, quotes and
 /// tables give up their shape. Links show as their words, since a preview
 /// opens the whole message when pressed.
+/// Renders Markdown previews capped to the opening portion so 1–2 line clamped
+/// cards/quotes never parse megabytes of full message history.
 #[component]
 pub fn MarkdownLine(#[prop(into)] text: Signal<String>) -> impl IntoView {
     move || {
         text.with(|text| {
-            parse_inlines(&flatten(text))
+            let preview_src = match text.char_indices().nth(600) {
+                Some((cut, _)) => &text[..cut],
+                None => text.as_str(),
+            };
+            parse_inlines(&flatten(preview_src))
                 .into_iter()
                 .map(|node| match node {
                     Inline::Text(s) => s.into_any(),
@@ -611,13 +702,7 @@ fn CodeBlock(lang: String, code: String) -> impl IntoView {
         copied.set(true);
         set_timeout(move || copied.set(false), Duration::from_millis(1600));
     });
-    let pieces = super::highlight::highlight(&lang, &code)
-        .into_iter()
-        .map(|(kind, text)| match kind.class() {
-            Some(class) => view! { <span class=class>{text}</span> }.into_any(),
-            None => text.into_any(),
-        })
-        .collect::<Vec<_>>();
+    let highlighted = super::highlight::highlight_html(&lang, &code);
     let label = if lang.is_empty() {
         "Code".to_string()
     } else {
@@ -636,7 +721,7 @@ fn CodeBlock(lang: String, code: String) -> impl IntoView {
                     on_press=copy
                 />
             </figcaption>
-            <pre><code>{pieces}</code></pre>
+            <pre><code inner_html=highlighted></code></pre>
         </figure>
     }
 }

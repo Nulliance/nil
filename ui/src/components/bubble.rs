@@ -281,10 +281,15 @@ pub fn Bubble(
                 named().map(|name| view! { <span class="msg__who" aria-hidden="true">{name}</span> })
             }}
             <div class="msg__line">
-                {speaker.map(|speaker| view! {
-                    <span class="msg__face" class=("is-away", move || !last.get())>
-                        <Avatar look=Signal::stored(speaker.look) />
-                    </span>
+                {speaker.map(|speaker| {
+                    let look = Signal::stored(speaker.look);
+                    view! {
+                        <span class="msg__face" class=("is-away", move || !last.get())>
+                            <Show when=move || last.get()>
+                                <Avatar look=look />
+                            </Show>
+                        </span>
+                    }
                 })}
                 <div
                     class="msg__body"

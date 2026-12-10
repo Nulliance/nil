@@ -274,26 +274,31 @@ pub fn Composer(
 
     // Names that finish the `@` being typed at the end of the draft
     let suggested = Memo::new(move |_| {
-        let names = mentions.get();
-        if names.is_empty() || waved.get() {
+        if waved.get() {
             return Vec::new();
         }
-        draft.with(|draft| {
-            let Some(at) = draft.rfind('@') else {
-                return Vec::new();
-            };
+        let begun = draft.with(|draft| {
+            let at = draft.rfind('@')?;
             let opens = at == 0 || draft[..at].ends_with(char::is_whitespace);
             let begun = draft[at + 1..].to_lowercase();
-            if !opens || begun.contains(char::is_whitespace) {
+            (opens && !begun.contains(char::is_whitespace)).then_some(begun)
+        });
+        let Some(begun) = begun else {
+            return Vec::new();
+        };
+        mentions.with(|names| {
+            if names.is_empty() {
                 return Vec::new();
             }
             names
-                .into_iter()
-                .chain(["all".to_string()])
+                .iter()
+                .map(String::as_str)
+                .chain(["all"])
                 .filter(|name| {
-                    let name = name.to_lowercase();
-                    name.starts_with(&begun) && name != begun
+                    let lower = name.to_lowercase();
+                    lower.starts_with(&begun) && lower != begun
                 })
+                .map(str::to_string)
                 .collect::<Vec<_>>()
         })
     });
@@ -312,21 +317,21 @@ pub fn Composer(
 
     // Slash commands that finish a leading `/` in the draft
     let suggested_cmds = Memo::new(move |_| {
-        let all = commands.get();
-        if all.is_empty() || waved.get() {
+        if waved.get() {
             return Vec::new();
         }
-        draft.with(|draft| {
+        let needle = draft.with(|draft| {
             let trimmed = draft.trim_start();
-            let Some(rest) = trimmed.strip_prefix('/') else {
-                return Vec::new();
-            };
-            if rest.contains(char::is_whitespace) {
-                return Vec::new();
-            }
-            let needle = rest.to_ascii_lowercase();
-            all.into_iter()
+            let rest = trimmed.strip_prefix('/')?;
+            (!rest.contains(char::is_whitespace)).then(|| rest.to_ascii_lowercase())
+        });
+        let Some(needle) = needle else {
+            return Vec::new();
+        };
+        commands.with(|all| {
+            all.iter()
                 .filter(|cmd| cmd.name.starts_with(&needle))
+                .cloned()
                 .collect::<Vec<_>>()
         })
     });
@@ -875,8 +880,12 @@ pub fn Composer(
                         if matches!(voice.get_untracked(), Voice::Fault(_)) {
                             voice.set(Voice::Idle);
                         }
-                        waved.set(false);
-                        marked.set(0);
+                        if waved.get_untracked() {
+                            waved.set(false);
+                        }
+                        if marked.get_untracked() != 0 {
+                            marked.set(0);
+                        }
                         draft.set(event_target_value(&event));
                     }
                     on:keydown=on_keydown

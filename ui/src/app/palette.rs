@@ -1,7 +1,13 @@
 //! The finder: Ctrl+K or Ctrl+F from anywhere, to jump to a chat, a bot, a
 //! place, or a message in any conversation.
 
-use leptos::{ev, html, leptos_dom::helpers::request_animation_frame, prelude::*};
+use std::time::Duration;
+
+use leptos::{
+    ev, html,
+    leptos_dom::helpers::{request_animation_frame, set_timeout_with_handle},
+    prelude::*,
+};
 
 use super::{
     message_menu::{anchor, reveal},
@@ -11,15 +17,15 @@ use super::{
 };
 use crate::components::{leave_behind, Glyph, Mark, Row, TextField};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum Hit {
     Chat(u32),
     Bot(u32),
     Group(u32),
     Place(View, &'static str),
     Setting(SettingsTab, &'static str),
-    /// A message: its conversation and the entry.
-    Message(u32, u32),
+    /// A message: its conversation, the entry, and its precomputed snippet.
+    Message(u32, u32, String),
 }
 
 const PLACES: [(View, &str); 10] = [
@@ -86,7 +92,33 @@ fn snippet(text: &str, at: usize) -> String {
 }
 
 /// Where `needle`, already lowercase, is in `text`, ignoring case.
+/// Zero-allocation fast path for ASCII needles (the common case).
 fn find_in(text: &str, needle: &str) -> Option<usize> {
+    if needle.is_empty() {
+        return Some(0);
+    }
+    if needle.is_ascii() {
+        let h = text.as_bytes();
+        let n = needle.as_bytes();
+        if h.len() < n.len() {
+            return None;
+        }
+        let first = n[0];
+        let limit = h.len() - n.len();
+        let mut i = 0;
+        while i <= limit {
+            if h[i].to_ascii_lowercase() == first
+                && h[i + 1..i + n.len()]
+                    .iter()
+                    .zip(&n[1..])
+                    .all(|(&a, &b)| a.to_ascii_lowercase() == b)
+            {
+                return Some(i);
+            }
+            i += 1;
+        }
+        return None;
+    }
     let lower = text.to_lowercase();
     let at = lower.find(needle)?;
     // Lowercasing can change a text's length; then show it from the start
@@ -107,7 +139,31 @@ fn reveal_once_drawn(session: u32, entry: u32, tries: u32) {
 #[component]
 pub fn Palette(store: Store, frame: Frame) -> impl IntoView {
     let query = RwSignal::new(String::new());
+    let msg_query = RwSignal::new(String::new());
     let marked = RwSignal::new(0usize);
+    let pending_msg_search = StoredValue::new(None::<TimeoutHandle>);
+
+    // Debounce full-history message scan slightly while keeping name/page hits 0ms instant
+    Effect::new(move |_| {
+        let q = query.get();
+        if let Some(handle) = pending_msg_search.try_update_value(Option::take).flatten() {
+            handle.clear();
+        }
+        if q.trim().chars().count() < LEAST_TO_SEARCH {
+            if !msg_query.get_untracked().is_empty() {
+                msg_query.set(String::new());
+            }
+            return;
+        }
+        if let Ok(handle) = set_timeout_with_handle(
+            move || {
+                let _ = msg_query.try_set(q);
+            },
+            Duration::from_millis(75),
+        ) {
+            let _ = pending_msg_search.try_set_value(Some(handle));
+        }
+    });
 
     // The conversation showing now, whose messages come first
     let showing = move || match frame.view.get_untracked() {
@@ -121,12 +177,13 @@ pub fn Palette(store: Store, frame: Frame) -> impl IntoView {
         }
         _ => None,
     };
-    let messages_with = move |needle: &str| -> Vec<Hit> {
+    let message_hits = Memo::new(move |_| -> Vec<Hit> {
+        let needle = msg_query.get().trim().to_lowercase();
         if needle.chars().count() < LEAST_TO_SEARCH {
             return Vec::new();
         }
         let first = showing();
-        store.sessions.with(|all| {
+        store.sessions.with_untracked(|all| {
             let order = all
                 .iter()
                 .filter(|s| Some(s.id) == first)
@@ -139,8 +196,8 @@ pub fn Palette(store: Store, frame: Frame) -> impl IntoView {
                         Kind::Said { text, .. } | Kind::Reply(text) => text,
                         _ => continue,
                     };
-                    if find_in(text, needle).is_some() {
-                        hits.push(Hit::Message(session.id, entry.id));
+                    if let Some(at) = find_in(text, &needle) {
+                        hits.push(Hit::Message(session.id, entry.id, snippet(text, at)));
                         if hits.len() == SHOWN {
                             return hits;
                         }
@@ -149,23 +206,23 @@ pub fn Palette(store: Store, frame: Frame) -> impl IntoView {
             }
             hits
         })
-    };
+    });
 
     let found = Memo::new(move |_| {
         let needle = query.get().trim().to_lowercase();
-        let matches = |text: &str| text.to_lowercase().contains(&needle);
+        let matches = |text: &str| find_in(text, &needle).is_some();
         let chats = store.sessions.with(|all| {
             all.iter()
                 .filter(|s| s.is_chat() && matches(&s.title))
                 .map(|s| Hit::Chat(s.id))
                 .collect::<Vec<_>>()
         });
-        let bots = store
-            .bots
-            .get()
-            .into_iter()
-            .filter(|b| matches(&b.name.get()))
-            .map(|b| Hit::Bot(b.id));
+        let bots = store.bots.with(|all| {
+            all.iter()
+                .filter(|b| matches(&b.name.get()))
+                .map(|b| Hit::Bot(b.id))
+                .collect::<Vec<_>>()
+        });
         let groups = store
             .groups()
             .into_iter()
@@ -179,14 +236,16 @@ pub fn Palette(store: Store, frame: Frame) -> impl IntoView {
             .iter()
             .filter(|(_, name)| !needle.is_empty() && matches(name))
             .map(|&(tab, name)| Hit::Setting(tab, name));
-        let names = chats
+        let mut out: Vec<Hit> = chats
             .into_iter()
             .chain(bots)
             .chain(groups)
             .chain(places)
             .chain(settings_hits)
-            .take(SHOWN);
-        names.chain(messages_with(&needle)).collect::<Vec<_>>()
+            .take(SHOWN)
+            .collect();
+        out.extend(message_hits.get());
+        out
     });
     Effect::new(move |_| {
         query.track();
@@ -194,13 +253,13 @@ pub fn Palette(store: Store, frame: Frame) -> impl IntoView {
     });
 
     let close = move || frame.finding.set(false);
-    let open = move |hit| match hit {
+    let open = move |hit: Hit| match hit {
         Hit::Chat(id) => frame.open_chat(store, id),
         Hit::Bot(id) => frame.open_bot(store, id),
         Hit::Group(id) => frame.open_group(store, id),
         Hit::Place(view, _) => frame.go(view),
         Hit::Setting(tab, _) => frame.open_settings(tab),
-        Hit::Message(session, entry) => {
+        Hit::Message(session, entry, _) => {
             close();
             frame.open_session(store, session);
             // Up to about two seconds for the conversation to come in
@@ -221,7 +280,7 @@ pub fn Palette(store: Store, frame: Frame) -> impl IntoView {
             }
             "Enter" => {
                 event.prevent_default();
-                if let Some(hit) = found.with_untracked(|f| f.get(marked.get_untracked()).copied())
+                if let Some(hit) = found.with_untracked(|f| f.get(marked.get_untracked()).cloned())
                 {
                     open(hit);
                 }
@@ -241,7 +300,8 @@ pub fn Palette(store: Store, frame: Frame) -> impl IntoView {
             .enumerate()
             .map(|(index, hit)| {
                 let selected = Signal::derive(move || marked.get() == index);
-                let press = Callback::new(move |()| open(hit));
+                let hit_for_press = hit.clone();
+                let press = Callback::new(move |()| open(hit_for_press.clone()));
                 match hit {
                     Hit::Chat(id) => {
                         let title = Signal::derive(move || store.read(id, |s| s.title.clone()));
@@ -280,22 +340,7 @@ pub fn Palette(store: Store, frame: Frame) -> impl IntoView {
                         <Row title=name meta="Settings" selected=selected on_press=press />
                     }
                     .into_any(),
-                    Hit::Message(session, entry) => {
-                        let needle = query.get_untracked().trim().to_lowercase();
-                        let words = Signal::derive(move || {
-                            store.read(session, |s| {
-                                s.entries
-                                    .iter()
-                                    .find(|e| e.id == entry)
-                                    .and_then(|e| match &e.kind {
-                                        Kind::Said { text, .. } | Kind::Reply(text) => {
-                                            Some(snippet(text, find_in(text, &needle).unwrap_or(0)))
-                                        }
-                                        _ => None,
-                                    })
-                                    .unwrap_or_default()
-                            })
-                        });
+                    Hit::Message(session, _, words) => {
                         let meta = Signal::derive(move || {
                             let (bot, group, title) =
                                 store.read(session, |s| (s.bot, s.group.is_some(), s.title.clone()));

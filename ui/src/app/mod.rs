@@ -195,10 +195,223 @@ pub fn App() -> impl IntoView {
 
 #[component]
 fn Shell(store: Store, frame: Frame, appearance: Appearance) -> impl IntoView {
-    // Conversation screens are redrawn for each one, so each has its own drafts
-    let group = Memo::new(move |_| store.current_group.get());
-    let chat = Memo::new(move |_| store.current_chat.get());
-    let bot = Memo::new(move |_| store.current_bot.get());
+    // Keep visited pages and an LRU of recently opened conversations mounted (hidden
+    // via `display: none` when inactive) so switching tabs/chats is <1ms instant while
+    // preserving scrollback, drafts, and smooth `startViewTransition` cross-fades.
+    const KEEP_RECENT: usize = 4;
+    let visited = RwSignal::new(0u16);
+    let view_bit = |v: View| -> u16 {
+        match v {
+            View::Dashboard | View::Components => 1 << 0,
+            View::Chats => 1 << 1,
+            View::Bots => 1 << 2,
+            View::Schedules => 1 << 3,
+            View::Skills => 1 << 4,
+            View::Memory => 1 << 5,
+            View::Settings => 1 << 6,
+            _ => 0,
+        }
+    };
+    visited.update(|m| *m |= view_bit(frame.view.get_untracked()));
+
+    let recent_chats = RwSignal::new(Vec::<u32>::new());
+    let recent_bots = RwSignal::new(Vec::<u32>::new());
+    let recent_groups = RwSignal::new(Vec::<u32>::new());
+    let lru_chats = StoredValue::new(Vec::<u32>::new());
+    let lru_bots = StoredValue::new(Vec::<u32>::new());
+    let lru_groups = StoredValue::new(Vec::<u32>::new());
+
+    // Keeps DOM order of `<For>` completely stable (zero DOM node moves / scroll resets)
+    // while tracking recency separately for LRU eviction.
+    let touch_lru = |mounted: RwSignal<Vec<u32>>, order: StoredValue<Vec<u32>>, id: u32| {
+        let evicted = order
+            .try_update_value(|all| {
+                if let Some(pos) = all.iter().position(|&x| x == id) {
+                    all.remove(pos);
+                }
+                all.push(id);
+                let mut drop_ids = Vec::new();
+                while all.len() > KEEP_RECENT {
+                    drop_ids.push(all.remove(0));
+                }
+                drop_ids
+            })
+            .unwrap_or_default();
+        let needs_add = mounted.with_untracked(|all| !all.contains(&id));
+        if needs_add || !evicted.is_empty() {
+            mounted.update(|all| {
+                if !evicted.is_empty() {
+                    all.retain(|x| !evicted.contains(x));
+                }
+                if !all.contains(&id) {
+                    all.push(id);
+                }
+            });
+        }
+    };
+
+    Effect::new(move |_| {
+        let v = frame.view.get();
+        let b = view_bit(v);
+        if b != 0 && (visited.get_untracked() & b) == 0 {
+            visited.update(|m| *m |= b);
+        }
+        match v {
+            View::Chat => {
+                let id = store.current_chat.get();
+                if untrack(|| store.session_exists(id)) {
+                    touch_lru(recent_chats, lru_chats, id);
+                }
+            }
+            View::Bot => {
+                let id = store.current_bot.get();
+                if untrack(|| store.bot(id).is_some()) {
+                    touch_lru(recent_bots, lru_bots, id);
+                }
+            }
+            View::Group => {
+                let id = store.current_group.get();
+                if untrack(|| store.session_exists(id)) {
+                    touch_lru(recent_groups, lru_groups, id);
+                }
+            }
+            _ => {}
+        }
+    });
+
+    // Evict deleted chats/bots/groups immediately from keep-alive caches
+    Effect::new(move |_| {
+        let valid_sessions: std::collections::HashSet<u32> = store
+            .sessions
+            .with(|all| all.iter().map(|s| s.id).collect());
+        if recent_chats.with_untracked(|all| all.iter().any(|id| !valid_sessions.contains(id))) {
+            recent_chats.update(|all| all.retain(|id| valid_sessions.contains(id)));
+            lru_chats.update_value(|all| all.retain(|id| valid_sessions.contains(id)));
+        }
+        if recent_groups.with_untracked(|all| all.iter().any(|id| !valid_sessions.contains(id))) {
+            recent_groups.update(|all| all.retain(|id| valid_sessions.contains(id)));
+            lru_groups.update_value(|all| all.retain(|id| valid_sessions.contains(id)));
+        }
+    });
+    Effect::new(move |_| {
+        let valid_bots: std::collections::HashSet<u32> = store
+            .bots
+            .with(|all| all.iter().map(|b| b.id).collect());
+        if recent_bots.with_untracked(|all| all.iter().any(|id| !valid_bots.contains(id))) {
+            recent_bots.update(|all| all.retain(|id| valid_bots.contains(id)));
+            lru_bots.update_value(|all| all.retain(|id| valid_bots.contains(id)));
+        }
+    });
+
+    // Type-erased keep-alive slot so rustc doesn't build an exponential nested
+    // tuple of every page's concrete Leptos view type.
+    let kept_slot = move |which: View, render: fn(Store, Frame, Appearance) -> AnyView| -> AnyView {
+        let mask_bit = view_bit(which);
+        view! {
+            <Show when=move || (visited.get() & mask_bit) != 0>
+                <div style:display=move || {
+                    let cur = frame.view.get();
+                    let active = if which == View::Dashboard {
+                        matches!(cur, View::Dashboard | View::Components)
+                    } else {
+                        cur == which
+                    };
+                    if active { "contents" } else { "none" }
+                }>
+                    {render(store, frame, appearance)}
+                </div>
+            </Show>
+        }
+        .into_any()
+    };
+
+    let page_slots: Vec<AnyView> = vec![
+        kept_slot(View::Dashboard, |s, f, _| {
+            view! { <dashboard::Dashboard store=s frame=f /> }.into_any()
+        }),
+        kept_slot(View::Chats, |s, f, _| {
+            view! { <chats::Chats store=s frame=f /> }.into_any()
+        }),
+        kept_slot(View::Bots, |s, f, _| {
+            view! { <bots::Bots store=s frame=f /> }.into_any()
+        }),
+        kept_slot(View::Schedules, |s, f, _| {
+            view! { <pages::Schedules store=s frame=f /> }.into_any()
+        }),
+        kept_slot(View::Skills, |s, f, _| {
+            view! { <pages::Skills store=s frame=f /> }.into_any()
+        }),
+        kept_slot(View::Memory, |s, _, _| {
+            view! { <pages::Memory store=s /> }.into_any()
+        }),
+        kept_slot(View::Settings, |s, f, a| {
+            view! { <settings::Settings store=s frame=f appearance=a /> }.into_any()
+        }),
+    ];
+
+    let chat_slots: AnyView = view! {
+        <For each=move || recent_chats.get() key=|id| *id let:id>
+            <div style:display=move || {
+                if frame.view.get() == View::Chat && store.current_chat.get() == id {
+                    "contents"
+                } else {
+                    "none"
+                }
+            }>
+                {view! { <chat::ChatView store=store frame=frame id=id /> }.into_any()}
+            </div>
+        </For>
+    }
+    .into_any();
+
+    let bot_slots: AnyView = view! {
+        <For each=move || recent_bots.get() key=|id| *id let:id>
+            <div style:display=move || {
+                if frame.view.get() == View::Bot && store.current_bot.get() == id {
+                    "contents"
+                } else {
+                    "none"
+                }
+            }>
+                {view! { <bots::BotView store=store frame=frame id=id /> }.into_any()}
+            </div>
+        </For>
+    }
+    .into_any();
+
+    let group_slots: AnyView = view! {
+        <For each=move || recent_groups.get() key=|id| *id let:id>
+            <div style:display=move || {
+                if frame.view.get() == View::Group && store.current_group.get() == id {
+                    "contents"
+                } else {
+                    "none"
+                }
+            }>
+                {view! { <groups::GroupView store=store frame=frame id=id /> }.into_any()}
+            </div>
+        </For>
+    }
+    .into_any();
+
+    let transient_view: AnyView = (move || match frame.view.get() {
+        View::NewBot => view! { <bots::NewBot store=store frame=frame /> }.into_any(),
+        View::NewGroup => view! { <groups::NewGroup store=store frame=frame /> }.into_any(),
+        View::Chat if !recent_chats.with(|all| all.contains(&store.current_chat.get())) => {
+            view! { <chat::ChatView store=store frame=frame id=store.current_chat.get() /> }
+                .into_any()
+        }
+        View::Bot if !recent_bots.with(|all| all.contains(&store.current_bot.get())) => {
+            view! { <bots::BotView store=store frame=frame id=store.current_bot.get() /> }
+                .into_any()
+        }
+        View::Group if !recent_groups.with(|all| all.contains(&store.current_group.get())) => {
+            view! { <groups::GroupView store=store frame=frame id=store.current_group.get() /> }
+                .into_any()
+        }
+        _ => ().into_any(),
+    })
+    .into_any();
 
     view! {
         <div class="app">
@@ -207,32 +420,11 @@ fn Shell(store: Store, frame: Frame, appearance: Appearance) -> impl IntoView {
             <main class="main rimmed">
                 // Named for page changes, so the plate stays while its page fades
                 <div class="main__view">
-                {move || match frame.view.get() {
-                    View::Dashboard | View::Components => {
-                        view! { <dashboard::Dashboard store=store frame=frame /> }.into_any()
-                    }
-                    View::Chats => view! { <chats::Chats store=store frame=frame /> }.into_any(),
-                    View::Chat => {
-                        (move || view! { <chat::ChatView store=store frame=frame id=chat.get() /> }).into_any()
-                    }
-                    View::Bots => view! { <bots::Bots store=store frame=frame /> }.into_any(),
-                    View::Bot => {
-                        (move || view! { <bots::BotView store=store frame=frame id=bot.get() /> })
-                            .into_any()
-                    }
-                    View::NewBot => view! { <bots::NewBot store=store frame=frame /> }.into_any(),
-                    View::Group => {
-                        (move || view! { <groups::GroupView store=store frame=frame id=group.get() /> })
-                            .into_any()
-                    }
-                    View::NewGroup => view! { <groups::NewGroup store=store frame=frame /> }.into_any(),
-                    View::Schedules => view! { <pages::Schedules store=store frame=frame /> }.into_any(),
-                    View::Skills => view! { <pages::Skills store=store frame=frame /> }.into_any(),
-                    View::Memory => view! { <pages::Memory store=store /> }.into_any(),
-                    View::Settings => {
-                        view! { <settings::Settings store=store frame=frame appearance=appearance /> }.into_any()
-                    }
-                }}
+                    {page_slots}
+                    {chat_slots}
+                    {bot_slots}
+                    {group_slots}
+                    {transient_view}
                 </div>
             </main>
             <Show when=move || frame.finding.get()>

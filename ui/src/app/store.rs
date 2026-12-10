@@ -9,9 +9,13 @@
 mod messaging;
 pub use messaging::GROUP_SIZE;
 
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
-use leptos::prelude::*;
+use leptos::{
+    ev,
+    leptos_dom::helpers::set_timeout_with_handle,
+    prelude::*,
+};
 
 use super::models;
 use crate::{
@@ -298,11 +302,19 @@ impl Session {
             State::Working
         } else if self.fault.is_some() {
             State::Fault
-        } else if self.request().is_some() {
+        } else if self.has_pending_request() {
             State::Waiting
         } else {
             State::Idle
         }
+    }
+
+    /// Zero-allocation check for whether any permission request is waiting.
+    pub fn has_pending_request(&self) -> bool {
+        self.entries
+            .iter()
+            .rev()
+            .any(|entry| matches!(&entry.kind, Kind::Ask(r) if r.answer.is_none()))
     }
 
     /// The request still waiting for an answer, with the entry it is in.
@@ -329,6 +341,16 @@ impl Session {
             .count()
     }
 
+    /// Zero-allocation check for whether any step printed command output.
+    pub fn has_outputs(&self) -> bool {
+        self.entries.iter().any(|entry| match &entry.kind {
+            Kind::Steps(steps) => steps
+                .iter()
+                .any(|step| step.prints() && !step.output.is_empty()),
+            _ => false,
+        })
+    }
+
     /// Everything that printed something, with what it printed.
     pub fn outputs(&self) -> Vec<(String, String)> {
         self.entries
@@ -349,8 +371,8 @@ impl Session {
             || !self.files.is_empty()
             || !self.subagents.is_empty()
             || self.changes() > 0
-            || self.request().is_some()
-            || !self.outputs().is_empty()
+            || self.has_pending_request()
+            || self.has_outputs()
     }
 
     /// One line saying where things stand.
@@ -499,6 +521,13 @@ pub struct Store {
     /// Signals made later belong to the app, not to whatever screen asked.
     owner: StoredValue<Owner>,
     ids: StoredValue<u32>,
+    /// Per-session reactive version counters so `store.read(id, ...)` only
+    /// invalidates subscribers of session `id` instead of every session in the app.
+    session_ticks: StoredValue<HashMap<u32, RwSignal<u32>>>,
+    /// Shared memoized model catalog rebuilt only when discovered/Go/Codex/custom models change.
+    catalog_memo: Memo<Vec<Model>>,
+    /// True while hydrating backend bootstrap state so settings aren't written right back to disk.
+    hydrating: StoredValue<bool>,
 }
 
 /// The sample bots, and the conversation of each.
@@ -519,9 +548,10 @@ const UNREACHED: &str =
 
 impl Store {
     pub fn new() -> Self {
+        let in_tauri = backend::is_tauri();
         let initial_settings = backend::load_local_settings();
         // The desktop app decides once its settings have loaded
-        let welcome_now = !backend::is_tauri() && needs_welcome(&initial_settings);
+        let welcome_now = !in_tauri && needs_welcome(&initial_settings);
         let default_workspace = initial_settings.default_workspace.clone();
         let chat_access = Access::new(
             initial_settings.default_model.clone(),
@@ -533,19 +563,48 @@ impl Store {
         let provider_order = RwSignal::new(initial_settings.provider_order.clone());
         let settings = RwSignal::new(initial_settings);
 
+        let discovered_local_models = RwSignal::new(Vec::<String>::new());
+        let go_models = RwSignal::new(Vec::<NamedModel>::new());
+        let codex_models = RwSignal::new(Vec::<NamedModel>::new());
+        let custom_models_memo = Memo::new(move |_| settings.with(|s| s.custom_models.clone()));
+        let catalog_memo = Memo::new(move |_| {
+            discovered_local_models.with(|local| {
+                go_models.with(|go| {
+                    codex_models.with(|codex| {
+                        custom_models_memo
+                            .with(|custom| models::catalog(local, go, codex, custom))
+                    })
+                })
+            })
+        });
+
         let skill = |id: &str, name: &str, about: &str, on| Skill {
             id: id.into(),
             name: name.into(),
             about: about.into(),
             on: RwSignal::new(on),
         };
-        let store = Self {
-            bots: RwSignal::new(Vec::new()),
-            sessions: RwSignal::new(sample_sessions(&default_workspace)),
-            routines: RwSignal::new(Vec::new()),
-            facts: RwSignal::new(sample_facts()),
-            log: RwSignal::new(sample_log()),
-            skills: RwSignal::new(vec![
+        // In Tauri desktop mode, skip allocating/mounting sample preview data and leaked
+        // watch_* Effects that would be thrown away milliseconds later when `bootstrap` resolves.
+        let initial_sessions = if in_tauri {
+            Vec::new()
+        } else {
+            sample_sessions(&default_workspace)
+        };
+        let initial_facts = if in_tauri {
+            Vec::new()
+        } else {
+            sample_facts()
+        };
+        let initial_log = if in_tauri {
+            Vec::new()
+        } else {
+            sample_log()
+        };
+        let initial_skills = if in_tauri {
+            Vec::new()
+        } else {
+            vec![
                 skill(
                     "files",
                     "Files",
@@ -577,94 +636,123 @@ impl Store {
                     "Start work at times you set.",
                     true,
                 ),
-            ]),
+            ]
+        };
+        let hydrating = StoredValue::new(false);
+        let store = Self {
+            bots: RwSignal::new(Vec::new()),
+            sessions: RwSignal::new(initial_sessions),
+            routines: RwSignal::new(Vec::new()),
+            facts: RwSignal::new(initial_facts),
+            log: RwSignal::new(initial_log),
+            skills: RwSignal::new(initial_skills),
             settings,
             checks: RwSignal::new(Vec::new()),
-            discovered_local_models: RwSignal::new(Vec::new()),
-            go_models: RwSignal::new(Vec::new()),
-            codex_models: RwSignal::new(Vec::new()),
-            backend_connected: RwSignal::new(backend::is_tauri()),
+            discovered_local_models,
+            go_models,
+            codex_models,
+            backend_connected: RwSignal::new(in_tauri),
             backend_ready: RwSignal::new(false),
             welcoming: RwSignal::new(welcome_now),
             toasts: RwSignal::new(Vec::new()),
             chat_access,
             favorites,
             provider_order,
-            primary: RwSignal::new(Some(CHIEF)),
+            primary: RwSignal::new(if in_tauri { None } else { Some(CHIEF) }),
             current_chat: RwSignal::new(1),
             current_bot: RwSignal::new(CHIEF),
             current_group: RwSignal::new(RELEASE_GROUP),
             schedule_draft_bot: RwSignal::new(None),
             owner: StoredValue::new(Owner::current().expect("a store is made inside the app")),
             ids: StoredValue::new(1000),
+            session_ticks: StoredValue::new(HashMap::new()),
+            catalog_memo,
+            hydrating,
         };
 
-        // Persist settings whenever they change
-        Effect::new(move |_| {
-            let snapshot = settings.get();
-            backend::save_local_settings(&snapshot);
+        // Debounced settings persistence: skips initial mount & hydrate() so boot fires
+        // zero redundant SAVE_SETTINGS IPCs, and coalesces rapid keystrokes in Settings.
+        let pending_save = StoredValue::new(None::<TimeoutHandle>);
+        let save_dirty = StoredValue::new(false);
+        let flush_settings = move || {
+            if let Some(handle) = pending_save.try_update_value(Option::take).flatten() {
+                handle.clear();
+            }
+            if save_dirty.try_get_value() == Some(true) {
+                let _ = save_dirty.try_set_value(false);
+                if let Some(snapshot) = settings.try_get_untracked() {
+                    backend::save_local_settings(&snapshot);
+                }
+            }
+        };
+        let _flush_unload = window_event_listener(ev::beforeunload, move |_| flush_settings());
+        let _flush_hide = window_event_listener(ev::pagehide, move |_| flush_settings());
+        Effect::new(move |prev: Option<()>| {
+            settings.track();
+            if prev.is_none() || hydrating.get_value() {
+                return;
+            }
+            if in_tauri && !store.backend_ready.get_untracked() {
+                return;
+            }
+            let _ = save_dirty.try_set_value(true);
+            if let Some(handle) = pending_save.try_update_value(Option::take).flatten() {
+                handle.clear();
+            }
+            if let Ok(handle) = set_timeout_with_handle(
+                move || flush_settings(),
+                Duration::from_millis(250),
+            ) {
+                let _ = pending_save.try_set_value(Some(handle));
+            }
         });
 
-        // Keep chat_access & favorites synchronized into persisted settings
-        Effect::new(move |_| {
+        // Keep chat_access & favorites synchronized into persisted settings (only mutate when different!)
+        Effect::new(move |prev: Option<()>| {
             let model = chat_access.model.get();
             let edit = chat_access.edit_freely.get();
             let run = chat_access.run_freely.get();
             let web = chat_access.web_freely.get();
             let favs = favorites.get();
             let order = provider_order.get();
-            settings.update(|s| {
-                let mut changed = false;
-                if s.default_model != model {
-                    s.default_model = model;
-                    changed = true;
-                }
-                if s.permissions.edit_freely != edit {
-                    s.permissions.edit_freely = edit;
-                    changed = true;
-                }
-                if s.permissions.run_freely != run {
-                    s.permissions.run_freely = run;
-                    changed = true;
-                }
-                if s.permissions.web_freely != web {
-                    s.permissions.web_freely = web;
-                    changed = true;
-                }
-                if s.favorites != favs {
-                    s.favorites = favs;
-                    changed = true;
-                }
-                if s.provider_order != order {
-                    s.provider_order = order;
-                    changed = true;
-                }
-                if !changed {
-                    // Nothing changed; avoid redundant effect notification if identical
-                }
+            if prev.is_none() || hydrating.get_value() {
+                return;
+            }
+            let needs_update = settings.with_untracked(|s| {
+                s.default_model != model
+                    || s.permissions.edit_freely != edit
+                    || s.permissions.run_freely != run
+                    || s.permissions.web_freely != web
+                    || s.favorites != favs
+                    || s.provider_order != order
             });
+            if needs_update {
+                settings.update(|s| {
+                    s.default_model = model;
+                    s.permissions.edit_freely = edit;
+                    s.permissions.run_freely = run;
+                    s.permissions.web_freely = web;
+                    s.favorites = favs;
+                    s.provider_order = order;
+                });
+            }
         });
 
-            // Sync primary bot changes to backend
-            let store_for_primary = store;
-            Effect::new(move |prev: Option<Option<u32>>| {
-                let now = store_for_primary.primary.get();
-                if prev.is_some() && prev != Some(now) {
-                    store_for_primary.dispatch(
-                        commands::SET_PRIMARY_BOT,
-                        serde_json::json!({ "bot_id": now }),
-                    );
-                }
-                now
-            });
-
-            // Sync built-in skill toggles to backend
-            for skill in store.skills.get_untracked() {
-                store.watch_skill(skill.id, skill.on);
+        // Sync primary bot changes to backend
+        let store_for_primary = store;
+        Effect::new(move |prev: Option<Option<u32>>| {
+            let now = store_for_primary.primary.get();
+            if prev.is_some() && prev != Some(now) && !hydrating.get_value() {
+                store_for_primary.dispatch(
+                    commands::SET_PRIMARY_BOT,
+                    serde_json::json!({ "bot_id": now }),
+                );
             }
+            now
+        });
 
         // Subscribe to real Tauri backend events and hydrate saved state when running in desktop shell
-        if backend::is_tauri() {
+        if in_tauri {
             let store_for_events = store;
             backend::listen(commands::BACKEND_EVENT_CHANNEL, move |event| {
                 store_for_events.apply_backend_event(event);
@@ -692,6 +780,12 @@ impl Store {
                     }
                 }
             });
+            return store;
+        }
+
+        // Browser preview only: sync built-in skill toggles & populate sample team/routines
+        for skill in store.skills.get_untracked() {
+            store.watch_skill(skill.id, skill.on);
         }
 
         let team = vec![
@@ -895,7 +989,7 @@ impl Store {
         });
     }
 
-    /// Watches a bot's editable signals and syncs edits to the backend.
+    /// Watches a bot's editable signals and syncs edits to the backend (debounced).
     fn watch_bot(&self, bot: &Bot) {
         let store = *self;
         let id = bot.id;
@@ -906,6 +1000,7 @@ impl Store {
         let look = bot.look;
         let access = bot.access;
         let uses = bot.uses.clone();
+        let pending = StoredValue::new(None::<TimeoutHandle>);
         Effect::new(move |prev: Option<()>| {
             let payload = serde_json::json!({
                 "id": id,
@@ -921,13 +1016,22 @@ impl Store {
                 "skill_enabled": uses.iter().map(|s| s.get()).collect::<Vec<_>>(),
             });
             if prev.is_some() {
-                store.dispatch(commands::UPDATE_BOT, payload);
+                if let Some(handle) = pending.try_update_value(Option::take).flatten() {
+                    handle.clear();
+                }
+                if let Ok(handle) = set_timeout_with_handle(
+                    move || store.dispatch(commands::UPDATE_BOT, payload),
+                    Duration::from_millis(250),
+                ) {
+                    let _ = pending.try_set_value(Some(handle));
+                }
             }
         });
     }
 
     pub(super) fn watch_group(&self, id: u32, group: Group) {
         let store = *self;
+        let pending = StoredValue::new(None::<TimeoutHandle>);
         Effect::new(move |prev: Option<()>| {
             let payload = serde_json::json!({
                 "id": id,
@@ -935,7 +1039,15 @@ impl Store {
                 "members": group.members.get(),
             });
             if prev.is_some() {
-                store.dispatch(commands::UPDATE_GROUP, payload);
+                if let Some(handle) = pending.try_update_value(Option::take).flatten() {
+                    handle.clear();
+                }
+                if let Ok(handle) = set_timeout_with_handle(
+                    move || store.dispatch(commands::UPDATE_GROUP, payload),
+                    Duration::from_millis(250),
+                ) {
+                    let _ = pending.try_set_value(Some(handle));
+                }
             }
         });
     }
@@ -984,6 +1096,7 @@ impl Store {
 
     /// Replaces local preview data with live state loaded from the Rust backend.
     pub fn hydrate(&self, state: BootstrapState) {
+        self.hydrating.set_value(true);
         // New ids start above every one already in use, so that nothing new
         // takes the place of something kept, as a new chat once took an old one's
         let highest = highest_id(&state);
@@ -1262,10 +1375,13 @@ impl Store {
 
         self.bots.set(bots);
         self.sessions.set(sessions);
+        // Wake any view already subscribed to a per-session tick
+        self.bump_all_session_ticks();
         self.routines.set(routines);
         self.facts.set(facts);
         self.log.set(log);
         self.primary.set(state.primary_bot);
+        self.hydrating.set_value(false);
         self.backend_ready.set(true);
         if self
             .settings
@@ -1388,42 +1504,34 @@ impl Store {
     }
 
     pub fn all_models(&self) -> Signal<Vec<Model>> {
-        let store = *self;
-        Signal::derive(move || store.catalog())
-    }
-
-    fn catalog(&self) -> Vec<Model> {
-        let local = self.discovered_local_models.get();
-        let go = self.go_models.get();
-        let codex = self.codex_models.get();
-        let custom = self.settings.with(|s| s.custom_models.clone());
-        models::catalog(&local, &go, &codex, &custom)
+        self.catalog_memo.into()
     }
 
     pub fn model_name(&self, id: &str) -> String {
-        let catalog = self.catalog();
-        models::name_in(&catalog, id)
+        self.catalog_memo.with(|catalog| models::name_in(catalog, id))
     }
 
     pub fn is_local_model(&self, id: &str) -> bool {
-        let catalog = self.catalog();
-        models::is_local_in(&catalog, id)
+        self.catalog_memo
+            .with(|catalog| models::is_local_in(catalog, id))
     }
 
     /// If `model_id` uses a provider that is switched off or has no key yet, says
     /// which, so the UI can guide the user to Settings.
     pub fn missing_provider_for(&self, model_id: &str) -> Option<String> {
-        let catalog = self.catalog();
-        let providers = self.settings.with(|s| s.providers.clone());
-        let provider_id = models::provider_id_for(&catalog, model_id)?;
-        let provider = providers.iter().find(|p| p.id == provider_id)?;
-        if provider.is_configured() {
-            None
-        } else if !provider.enabled {
-            Some(format!("{} is switched off.", provider.name))
-        } else {
-            Some(format!("{} has no API key saved yet.", provider.name))
-        }
+        let provider_id = self
+            .catalog_memo
+            .with(|catalog| models::provider_id_for(catalog, model_id))?;
+        self.settings.with(|s| {
+            let provider = s.providers.iter().find(|p| p.id == provider_id)?;
+            if provider.is_configured() {
+                None
+            } else if !provider.enabled {
+                Some(format!("{} is switched off.", provider.name))
+            } else {
+                Some(format!("{} has no API key saved yet.", provider.name))
+            }
+        })
     }
 
     pub fn apply_settings(&self, next: AppSettings) {
@@ -1657,13 +1765,43 @@ impl Store {
 
     // ---------- Reading ----------
 
+    fn session_tick(&self, id: u32) -> RwSignal<u32> {
+        if let Some(sig) = self
+            .session_ticks
+            .with_value(|map| map.get(&id).copied())
+        {
+            return sig;
+        }
+        let sig = self.owner.get_value().with(|| RwSignal::new(0u32));
+        self.session_ticks.update_value(|map| {
+            map.insert(id, sig);
+        });
+        sig
+    }
+
+    fn bump_all_session_ticks(&self) {
+        let ticks: Vec<RwSignal<u32>> = self
+            .session_ticks
+            .with_value(|map| map.values().copied().collect());
+        for sig in ticks {
+            sig.update(|n| *n = n.wrapping_add(1));
+        }
+    }
+
+    /// Reads one session while subscribing ONLY to that session's change counter
+    /// (zero wakeups when other sessions update!).
     pub fn read<T: Default>(&self, id: u32, f: impl FnOnce(&Session) -> T) -> T {
+        self.session_tick(id).track();
         self.sessions
-            .with(|all| all.iter().find(|s| s.id == id).map(f).unwrap_or_default())
+            .with_untracked(|all| all.iter().find(|s| s.id == id).map(f).unwrap_or_default())
     }
 
     pub fn session_exists(&self, id: u32) -> bool {
         self.sessions.with(|all| all.iter().any(|s| s.id == id))
+    }
+
+    fn with_bot<T>(&self, id: u32, f: impl FnOnce(&Bot) -> T) -> Option<T> {
+        self.bots.with(|all| all.iter().find(|b| b.id == id).map(f))
     }
 
     pub fn bot(&self, id: u32) -> Option<Bot> {
@@ -1672,9 +1810,9 @@ impl Store {
     }
 
     pub fn bot_name(&self, id: u32) -> String {
-        match self.bot(id) {
-            Some(bot) => {
-                let name = bot.name.get();
+        match self.with_bot(id, |bot| bot.name) {
+            Some(name_sig) => {
+                let name = name_sig.get();
                 if name.trim().is_empty() {
                     "Unnamed bot".into()
                 } else {
@@ -1687,8 +1825,8 @@ impl Store {
 
     /// A bot's mark and color, kept up as they are changed.
     pub fn look(&self, id: u32) -> Look {
-        self.bot(id)
-            .map_or_else(|| Look::suggested(""), |bot| bot.look.get())
+        self.with_bot(id, |bot| bot.look)
+            .map_or_else(|| Look::suggested(""), |look| look.get())
     }
 
     /// "Primary bot" or "Bot".
@@ -1701,29 +1839,28 @@ impl Store {
     }
 
     pub fn bot_state(&self, id: u32) -> State {
-        self.bot(id).map_or(State::Idle, |bot| {
-            self.sessions.with(|all| {
-                all.iter()
-                    .find(|s| s.id == bot.session)
-                    .map_or(State::Idle, Session::state)
-            })
-        })
+        self.with_bot(id, |bot| bot.session)
+            .map_or(State::Idle, |session| self.read(session, Session::state))
     }
 
     /// What a bot is up to, in a line.
     pub fn bot_doing(&self, id: u32) -> String {
-        match self.bot(id) {
-            Some(bot) if self.bot_state(id) != State::Idle => {
-                self.read(bot.session, |s| s.standing())
+        let Some(session) = self.with_bot(id, |bot| bot.session) else {
+            return "Ready".into();
+        };
+        self.read(session, |s| {
+            if s.state() != State::Idle {
+                s.standing()
+            } else {
+                "Ready".into()
             }
-            _ => "Ready".into(),
-        }
+        })
     }
 
     /// A bot's access, or that of chats.
     pub fn access(&self, bot: Option<u32>) -> Access {
-        bot.and_then(|id| self.bot(id))
-            .map_or(self.chat_access, |bot| bot.access)
+        bot.and_then(|id| self.with_bot(id, |b| b.access))
+            .unwrap_or(self.chat_access)
     }
 
     /// The display name of a bot's own model.
@@ -2142,23 +2279,46 @@ impl Store {
     // ---------- Conversations ----------
 
     /// Looks at one entry without telling anything that watches the sessions.
+    /// Scans from the tail because live streaming entries sit at the end.
     fn find_entry<T>(&self, session: u32, entry: u32, pick: impl FnOnce(&Kind) -> Option<T>) -> Option<T> {
         self.sessions.with_untracked(|all| {
             all.iter()
                 .find(|s| s.id == session)?
                 .entries
                 .iter()
+                .rev()
                 .find(|e| e.id == entry)
                 .and_then(|e| pick(&e.kind))
         })
     }
 
+    /// Mutates one session and notifies ONLY its own subscribers (`session_tick(id)`),
+    /// notifying the global `sessions` list signal only when list-visible metadata changes.
     fn edit(&self, id: u32, f: impl FnOnce(&mut Session)) {
-        self.sessions.update(|all| {
+        let mut found = false;
+        let mut list_changed = false;
+        self.sessions.update_untracked(|all| {
             if let Some(session) = all.iter_mut().find(|s| s.id == id) {
+                found = true;
+                let before_state = session.state();
+                let before_pinned = session.pinned;
+                let before_cat = session.category.clone();
+                let before_title = session.title.clone();
+                let before_ws = session.workspace.clone();
                 f(session);
+                list_changed = session.state() != before_state
+                    || session.pinned != before_pinned
+                    || session.category != before_cat
+                    || session.title != before_title
+                    || session.workspace != before_ws;
             }
         });
+        if found {
+            self.session_tick(id).update(|n| *n = n.wrapping_add(1));
+            if list_changed {
+                self.sessions.notify();
+            }
+        }
     }
 
     fn push(&self, session: &mut Session, kind: Kind) -> u32 {
@@ -3142,13 +3302,14 @@ impl Store {
                 entry_id,
                 elapsed_ms,
             } => {
-                self.edit(session_id, |s| {
-                    if let Some(entry) = s.entries.iter().find(|e| e.id == entry_id) {
-                        if let Kind::Thinking(block) = &entry.kind {
-                            block.finish(elapsed_ms);
-                        }
-                    }
+                // Only updates the inner ThinkingStream signal; zero session broadcast needed
+                let showing = self.find_entry(session_id, entry_id, |kind| match kind {
+                    Kind::Thinking(block) => Some(*block),
+                    _ => None,
                 });
+                if let Some(block) = showing {
+                    block.finish(elapsed_ms);
+                }
             }
             BackendEvent::TokenChunk {
                 session_id,
@@ -3369,13 +3530,25 @@ impl Store {
                 });
             }
             BackendEvent::RoutinesUpdated { routines } => {
+                // Reuse existing `Routine::on` signals by ID to avoid leaking watch_routine Effects
+                let existing_on: HashMap<u32, RwSignal<bool>> = self
+                    .routines
+                    .with_untracked(|all| all.iter().map(|r| (r.id, r.on)).collect());
                 let owner = self.owner.get_value();
                 let mapped: Vec<Routine> = owner.with(|| {
                     routines
                         .into_iter()
                         .map(|r| {
-                            let on = RwSignal::new(r.on);
-                            self.watch_routine(r.id, on);
+                            let on = if let Some(&sig) = existing_on.get(&r.id) {
+                                if sig.get_untracked() != r.on {
+                                    sig.set(r.on);
+                                }
+                                sig
+                            } else {
+                                let sig = RwSignal::new(r.on);
+                                self.watch_routine(r.id, sig);
+                                sig
+                            };
                             Routine {
                                 id: r.id,
                                 bot: r.bot,

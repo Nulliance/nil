@@ -181,6 +181,67 @@ pub fn Settings(store: Store, frame: Frame, appearance: Appearance) -> impl Into
         }
     });
 
+    // Lazily mount visited Settings sections and keep them alive so tab switches are <1ms instant
+    let visited = RwSignal::new(0u8);
+    let bit = |t: SettingsTab| -> u8 {
+        match t {
+            SettingsTab::General => 1 << 0,
+            SettingsTab::Providers => 1 << 1,
+            SettingsTab::Models => 1 << 2,
+            SettingsTab::Workspace => 1 << 3,
+            SettingsTab::Permissions => 1 << 4,
+            SettingsTab::Tools => 1 << 5,
+            SettingsTab::Automation => 1 << 6,
+            SettingsTab::System => 1 << 7,
+        }
+    };
+    visited.update(|mask| *mask |= bit(tab.get_untracked()));
+    Effect::new(move |_| {
+        let b = bit(tab.get());
+        if (visited.get_untracked() & b) == 0 {
+            visited.update(|mask| *mask |= b);
+        }
+    });
+
+    let section_slot = move |which: SettingsTab, render: fn(Store, Frame, Appearance) -> AnyView| -> AnyView {
+        let mask_bit = bit(which);
+        view! {
+            <Show when=move || (visited.get() & mask_bit) != 0>
+                <div style:display=move || if tab.get() == which { "contents" } else { "none" }>
+                    {render(store, frame, appearance)}
+                </div>
+            </Show>
+        }
+        .into_any()
+    };
+
+    let sections: Vec<AnyView> = vec![
+        section_slot(SettingsTab::General, |s, _, a| {
+            view! { <GeneralSection store=s appearance=a /> }.into_any()
+        }),
+        section_slot(SettingsTab::Providers, |s, _, _| {
+            view! { <ProvidersSection store=s /> }.into_any()
+        }),
+        section_slot(SettingsTab::Models, |s, _, _| {
+            view! { <ModelsSection store=s /> }.into_any()
+        }),
+        section_slot(SettingsTab::Workspace, |s, _, _| {
+            view! { <WorkspaceSection store=s /> }.into_any()
+        }),
+        section_slot(SettingsTab::Permissions, |s, _, _| {
+            view! { <PermissionsSection store=s /> }.into_any()
+        }),
+        section_slot(SettingsTab::Tools, |s, f, _| {
+            view! { <ToolsSection store=s frame=f /> }.into_any()
+        }),
+        section_slot(SettingsTab::Automation, |s, f, _| {
+            view! { <AutomationSection store=s frame=f /> }.into_any()
+        }),
+        section_slot(SettingsTab::System, |s, f, _| {
+            view! { <SystemSection store=s frame=f /> }.into_any()
+        }),
+    ];
+
     view! {
         <div class="page">
             <PageHead
@@ -190,22 +251,7 @@ pub fn Settings(store: Store, frame: Frame, appearance: Appearance) -> impl Into
             <div class="choice-row" role="tablist" aria-label="Settings sections">
                 {icon_choices(&TABS, picked)}
             </div>
-            {move || match tab.get() {
-                SettingsTab::General => {
-                    view! { <GeneralSection store=store appearance=appearance /> }.into_any()
-                }
-                SettingsTab::Providers => view! { <ProvidersSection store=store /> }.into_any(),
-                SettingsTab::Models => view! { <ModelsSection store=store /> }.into_any(),
-                SettingsTab::Workspace => view! { <WorkspaceSection store=store /> }.into_any(),
-                SettingsTab::Permissions => view! { <PermissionsSection store=store /> }.into_any(),
-                SettingsTab::Tools => view! { <ToolsSection store=store frame=frame /> }.into_any(),
-                SettingsTab::Automation => {
-                    view! { <AutomationSection store=store frame=frame /> }.into_any()
-                }
-                SettingsTab::System => {
-                    view! { <SystemSection store=store frame=frame /> }.into_any()
-                }
-            }}
+            {sections}
         </div>
     }
 }
@@ -841,22 +887,28 @@ fn ProviderRow(
             }
         });
     }
-    // Write edits back into settings
+    // Write edits back into settings only when a field actually changed (avoids mount-time IPC storm)
     {
         let id = provider_id.clone();
         Effect::new(move |_| {
             let en = enabled.get();
             let key = api_key.get();
             let url = base_url.get();
-            store.settings.update(|s| {
-                if let Some(p) = s.providers.iter_mut().find(|p| p.id == id) {
-                    if p.enabled != en || p.api_key != key || p.base_url != url {
+            let changed = store.settings.with_untracked(|s| {
+                s.providers
+                    .iter()
+                    .find(|p| p.id == id)
+                    .is_some_and(|p| p.enabled != en || p.api_key != key || p.base_url != url)
+            });
+            if changed {
+                store.settings.update(|s| {
+                    if let Some(p) = s.providers.iter_mut().find(|p| p.id == id) {
                         p.enabled = en;
                         p.api_key = key;
                         p.base_url = url;
                     }
-                }
-            });
+                });
+            }
         });
     }
 
@@ -2027,13 +2079,19 @@ fn McpServerRow(store: Store, server_id: String) -> impl IntoView {
         let id = server_id.clone();
         Effect::new(move |_| {
             let on = enabled.get();
-            store.settings.update(|s| {
-                if let Some(m) = s.mcp_servers.iter_mut().find(|m| m.id == id) {
-                    if m.enabled != on {
+            let changed = store.settings.with_untracked(|s| {
+                s.mcp_servers
+                    .iter()
+                    .find(|m| m.id == id)
+                    .is_some_and(|m| m.enabled != on)
+            });
+            if changed {
+                store.settings.update(|s| {
+                    if let Some(m) = s.mcp_servers.iter_mut().find(|m| m.id == id) {
                         m.enabled = on;
                     }
-                }
-            });
+                });
+            }
         });
     }
 

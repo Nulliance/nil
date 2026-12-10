@@ -200,6 +200,9 @@ pub fn ModelPicker(
         }
     });
 
+    let current = Memo::new(move |_| choice.current());
+    let effort_now = Memo::new(move |_| choice.effort_now());
+
     view! {
         <button
             type="button"
@@ -209,24 +212,23 @@ pub fn ModelPicker(
             node_ref=trigger
             aria-haspopup="dialog"
             aria-expanded=move || open.with(Option::is_some).to_string()
-            aria-label=move || match choice.effort_now() {
+            aria-label=move || match effort_now.get() {
                 Some(effort) => format!(
                     "Model: {}, {} effort",
-                    choice.current().name,
+                    current.with(|m| m.name.clone()),
                     effort_name(effort).to_lowercase()
                 ),
-                None => format!("Model: {}", choice.current().name),
+                None => format!("Model: {}", current.with(|m| m.name.clone())),
             }
             title=move || {
-                let model = choice.current();
-                format!("{} · {}", model.name, model.provider.name)
+                current.with(|model| format!("{} · {}", model.name, model.provider.name))
             }
             on:pointermove=follow_pointer
             on:click=show
         >
-            {move || view! { <BrandMark brand=choice.current().maker /> }}
-            <span class="model-trigger__name">{move || choice.current().name}</span>
-            {move || choice.effort_now().map(|effort| view! {
+            {move || view! { <BrandMark brand=current.with(|m| m.maker) /> }}
+            <span class="model-trigger__name">{move || current.with(|m| m.name.clone())}</span>
+            {move || effort_now.get().map(|effort| view! {
                 <span class="model-trigger__effort">{effort_name(effort)}</span>
             })}
         </button>
@@ -660,6 +662,8 @@ fn ModelList(choice: ModelChoice, on_done: Callback<()>) -> impl IntoView {
         }
     };
 
+    let is_marked = StoredValue::new(Selector::new(move || marked.get()));
+
     let row = move |id: String| {
         choice.find(&id).map(|model| {
             let id_place = id.clone();
@@ -670,7 +674,11 @@ fn ModelList(choice: ModelChoice, on_done: Callback<()>) -> impl IntoView {
             let place = Memo::new(move |_| {
                 shown.with(|all| all.iter().position(|other| *other == id_place))
             });
-            let here = move || place.get() == Some(marked.get());
+            let here = move || {
+                place
+                    .get()
+                    .is_some_and(|at| is_marked.with_value(|sel| sel.selected(&at)))
+            };
             let chosen = Memo::new(move |_| choice.chosen.with(|c| *c == id_chosen));
             let kept =
                 Memo::new(move |_| choice.favorites.with(|all| all.iter().any(|k| k == &id_kept)));
@@ -682,9 +690,11 @@ fn ModelList(choice: ModelChoice, on_done: Callback<()>) -> impl IntoView {
                 <li
                     class="picker__row"
                     class:is-marked=here
-                    on:pointermove=move |_| {
+                    on:pointerenter=move |_| {
                         if let Some(at) = place.get_untracked() {
-                            marked.set(at);
+                            if marked.get_untracked() != at {
+                                marked.set(at);
+                            }
                         }
                     }
                     // The keyboard stays in the search

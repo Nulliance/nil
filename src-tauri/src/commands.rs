@@ -23,12 +23,21 @@ type Shared = Arc<AppState>;
 // ---------- Bootstrap, Settings & Diagnostics ----------
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn bootstrap(state: State<'_, Shared>) -> BootstrapState {
-    let guard = state.data.lock().expect("state mutex poisoned");
-    BootstrapState {
-        next_id: guard.next_id,
-        ..guard.bootstrap.clone()
-    }
+pub async fn bootstrap(state: State<'_, Shared>) -> Result<tauri::ipc::Response, String> {
+    let state = state.inner().clone();
+    let bytes = tokio::task::spawn_blocking(move || {
+        let payload = {
+            let guard = state.data.lock().expect("state mutex poisoned");
+            BootstrapState {
+                next_id: guard.next_id,
+                ..guard.bootstrap.clone()
+            }
+        };
+        serde_json::to_vec(&payload).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -39,14 +48,18 @@ pub fn load_settings(state: State<'_, Shared>) -> AppSettings {
 #[tauri::command(rename_all = "snake_case")]
 pub fn save_settings(state: State<'_, Shared>, settings: AppSettings) -> Result<(), String> {
     let autostart = settings.launch_at_login;
-    {
+    let autostart_changed = {
         let mut guard = state.data.lock().expect("state mutex poisoned");
+        let changed = guard.bootstrap.settings.launch_at_login != autostart;
         guard.bootstrap.settings = settings;
-    }
+        changed
+    };
     state.invalidate_mcp_cache();
-    state.save();
+    state.save_settings();
     state.log(LogLevel::Info, "settings", "Saved settings to disk");
-    crate::os::sync_autostart(autostart);
+    if autostart_changed {
+        crate::os::sync_autostart(autostart);
+    }
     Ok(())
 }
 
@@ -55,7 +68,7 @@ pub async fn test_provider(
     state: State<'_, Shared>,
     provider: ProviderConfig,
 ) -> Result<ConnectionCheck, String> {
-    Ok(providers::test_provider(&state.http, &provider).await)
+    Ok(providers::test_provider(state.http(), &provider).await)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -63,7 +76,7 @@ pub async fn discover_local_models(
     state: State<'_, Shared>,
     config: LocalServerConfig,
 ) -> Result<ConnectionCheck, String> {
-    Ok(providers::discover_local_models(&state.http, &config).await)
+    Ok(providers::discover_local_models(state.http(), &config).await)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -72,7 +85,7 @@ pub async fn test_mcp_server(
     server: McpServerConfig,
 ) -> Result<ConnectionCheck, String> {
     state.invalidate_mcp_cache();
-    Ok(mcp::test_mcp_server(&state.mcp_http, &server).await)
+    Ok(mcp::test_mcp_server(state.mcp_http(), &server).await)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -82,7 +95,7 @@ pub async fn test_messaging(
 ) -> Result<ConnectionCheck, String> {
     let started = std::time::Instant::now();
     match tools::deliver_message_update(
-        &state.http,
+        state.http(),
         &config,
         "Nil Agent",
         "Test message from Nil Agent Settings.",
@@ -111,18 +124,26 @@ pub async fn test_messaging(
 /// Keeps a pasted or dropped file in the data folder and says where, so it can
 /// be attached like any other file. `data` is base64.
 #[tauri::command(rename_all = "snake_case")]
-pub fn save_attachment(state: State<'_, Shared>, name: String, data: String) -> Result<String, String> {
-    use base64::Engine;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(data.trim())
-        .map_err(|e| format!("The file could not be read: {e}"))?;
-    if bytes.len() > crate::attachments::SAVE_LIMIT {
-        return Err("The file is too large to attach.".into());
-    }
+pub async fn save_attachment(
+    state: State<'_, Shared>,
+    name: String,
+    data: String,
+) -> Result<String, String> {
     let dir = data_dir_for(&state.settings());
-    crate::attachments::save(&dir, &name, &bytes)
-        .map(|path| path.display().to_string())
-        .map_err(|e| format!("The file could not be kept: {e}"))
+    tokio::task::spawn_blocking(move || {
+        use base64::Engine;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(data.trim())
+            .map_err(|e| format!("The file could not be read: {e}"))?;
+        if bytes.len() > crate::attachments::SAVE_LIMIT {
+            return Err("The file is too large to attach.".into());
+        }
+        crate::attachments::save(&dir, &name, &bytes)
+            .map(|path| path.display().to_string())
+            .map_err(|e| format!("The file could not be kept: {e}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// An image on disk as a `data:` address, for showing attachments and the
@@ -140,7 +161,7 @@ pub async fn read_image(path: String) -> Result<String, String> {
 pub async fn check_update(
     state: State<'_, Shared>,
 ) -> Result<Option<crate::updates::Update>, String> {
-    crate::updates::check(&state.http)
+    crate::updates::check(state.http())
         .await
         .map_err(|e| e.to_string())
 }
@@ -168,12 +189,16 @@ pub fn set_zoom(window: tauri::WebviewWindow, scale: f64) -> Result<(), String> 
 /// Writes down speech recorded in the composer: a base64 WAV recording.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn transcribe(state: State<'_, Shared>, audio: String) -> Result<String, String> {
-    use base64::Engine;
-    let wav = base64::engine::general_purpose::STANDARD
-        .decode(audio.trim())
-        .map_err(|e| format!("The recording could not be read: {e}"))?;
+    let wav = tokio::task::spawn_blocking(move || {
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD
+            .decode(audio.trim())
+            .map_err(|e| format!("The recording could not be read: {e}"))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     let settings = state.settings();
-    crate::voice::transcribe(&state.http, &settings, wav)
+    crate::voice::transcribe(state.http(), &settings, wav)
         .await
         .map_err(|e| {
             state.log(LogLevel::Warn, "voice", &e.to_string());
@@ -742,26 +767,35 @@ pub async fn compact_session(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn revert_change(
+pub async fn revert_change(
     state: State<'_, Shared>,
     session_id: u32,
     entry_id: u32,
     file: String,
 ) -> Result<(), String> {
-    let snapshot = state
-        .take_file_snapshot(session_id, entry_id, &file)
-        .ok_or_else(|| format!("No saved snapshot available to revert {file}."))?;
+    let state_arc = state.inner().clone();
+    let snapshot = tokio::task::spawn_blocking(move || {
+        state_arc.take_file_snapshot(session_id, entry_id, &file)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .ok_or_else(|| "No saved snapshot available to revert.".to_string())?;
     let path = PathBuf::from(&snapshot.path);
-    match snapshot.previous_content {
+    let prev = snapshot.previous_content;
+    tokio::task::spawn_blocking(move || match prev {
         Some(prev) => fs::write(&path, prev)
-            .map_err(|e| format!("Could not restore {}: {e}", path.display()))?,
+            .map_err(|e| format!("Could not restore {}: {e}", path.display())),
         None => {
             if path.exists() {
                 fs::remove_file(&path)
-                    .map_err(|e| format!("Could not remove {}: {e}", path.display()))?;
+                    .map_err(|e| format!("Could not remove {}: {e}", path.display()))
+            } else {
+                Ok(())
             }
         }
-    }
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     {
         let mut guard = state.data.lock().expect("state mutex poisoned");
         if let Some(s) = guard

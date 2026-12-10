@@ -2,11 +2,63 @@
 //! text goes in as text, and anything else is named so the agent can open it
 //! with its tools. Pasted images are kept in the data folder.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{LazyLock, Mutex},
+    time::UNIX_EPOCH,
+};
 
 use base64::Engine;
 
 use crate::providers::Media;
+
+/// Cached base64-encoded media keyed by (path, byte_len, mtime_nanos) so multi-turn
+/// conversations never re-read and re-encode multi-MB images/PDFs on every step.
+const MEDIA_CACHE_MAX: usize = 24;
+type MediaCacheKey = (PathBuf, u64, u128);
+static MEDIA_CACHE: LazyLock<Mutex<HashMap<MediaCacheKey, (u64, Media)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static MEDIA_CACHE_TICK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn cached_media(path: &Path, meta: &std::fs::Metadata) -> Option<Media> {
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let key = (path.to_path_buf(), meta.len(), mtime);
+    let mut cache = MEDIA_CACHE.lock().ok()?;
+    if let Some((used_at, media)) = cache.get_mut(&key) {
+        *used_at = MEDIA_CACHE_TICK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        return Some(media.clone());
+    }
+    None
+}
+
+fn cache_media(path: &Path, meta: &std::fs::Metadata, media: &Media) {
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let key = (path.to_path_buf(), meta.len(), mtime);
+    if let Ok(mut cache) = MEDIA_CACHE.lock() {
+        if cache.len() >= MEDIA_CACHE_MAX && !cache.contains_key(&key) {
+            if let Some(oldest_key) = cache
+                .iter()
+                .min_by_key(|(_, (tick, _))| *tick)
+                .map(|(k, _)| k.clone())
+            {
+                cache.remove(&oldest_key);
+            }
+        }
+        let tick = MEDIA_CACHE_TICK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        cache.insert(key, (tick, media.clone()));
+    }
+}
 
 /// The largest image sent as itself; providers refuse larger ones.
 const IMAGE_LIMIT: u64 = 20 * 1024 * 1024;
@@ -49,17 +101,26 @@ pub fn gather(files: &[String]) -> (String, Vec<Media>) {
         let kind = media_type(path);
         let limit = if kind == Some("application/pdf") { PDF_LIMIT } else { IMAGE_LIMIT };
         match kind {
-            Some(mime) if meta.len() <= limit => match std::fs::read(path) {
-                Ok(bytes) => {
+            Some(mime) if meta.len() <= limit => {
+                if let Some(hit) = cached_media(path, &meta) {
                     note.push_str(&format!("- {file} (attached below)\n"));
-                    media.push(Media {
-                        name,
-                        mime: mime.to_string(),
-                        data: base64::engine::general_purpose::STANDARD.encode(bytes),
-                    });
+                    media.push(hit);
+                } else {
+                    match std::fs::read(path) {
+                        Ok(bytes) => {
+                            let item = Media {
+                                name,
+                                mime: mime.to_string(),
+                                data: base64::engine::general_purpose::STANDARD.encode(bytes),
+                            };
+                            cache_media(path, &meta, &item);
+                            note.push_str(&format!("- {file} (attached below)\n"));
+                            media.push(item);
+                        }
+                        Err(_) => note.push_str(&format!("- {file} (could not be read)\n")),
+                    }
                 }
-                Err(_) => note.push_str(&format!("- {file} (could not be read)\n")),
-            },
+            }
             Some(_) => note.push_str(&format!("- {file} (too large to attach; open it with your tools)\n")),
             None => match text_of(path, meta.len()) {
                 Some(text) => {

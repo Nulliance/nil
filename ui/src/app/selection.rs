@@ -80,7 +80,12 @@ pub fn SelectionReply(session: u32, on_quote: Callback<(u32, String)>) -> impl I
     // A selection is settled once the pointer or the keys have let go of it
     let look = move || {
         set_timeout(
-            move || found.set(selected(session)),
+            move || {
+                let next = selected(session);
+                if found.try_get_untracked().as_ref() != Some(&next) {
+                    found.try_set(next);
+                }
+            },
             Duration::from_millis(0),
         );
     };
@@ -90,17 +95,26 @@ pub fn SelectionReply(session: u32, on_quote: Callback<(u32, String)>) -> impl I
             look();
         }
     });
-    // It would be left behind by anything that moves the words
-    let _scrolled = window_event_listener(ev::wheel, move |_| found.set(None));
-    let _resized = window_event_listener(ev::resize, move |_| found.set(None));
-    let _typed = window_event_listener(ev::keydown, move |event| {
-        if event.key() == "Escape" {
-            found.set(None);
-        }
-    });
 
     move || {
         found.get().map(|picked| {
+            // Only attach dismiss listeners while a selection popup is actually open
+            // so scrolling/resizing/Escape incur zero global overhead when idle.
+            let _scrolled = window_event_listener(ev::wheel, move |_| {
+                if found.try_get_untracked().flatten().is_some() {
+                    found.try_set(None);
+                }
+            });
+            let _resized = window_event_listener(ev::resize, move |_| {
+                if found.try_get_untracked().flatten().is_some() {
+                    found.try_set(None);
+                }
+            });
+            let _typed = window_event_listener(ev::keydown, move |event| {
+                if event.key() == "Escape" && found.try_get_untracked().flatten().is_some() {
+                    found.try_set(None);
+                }
+            });
             // Above the words, or below them where there is no room above
             let rising = picked.above.1 >= 48.0;
             let top = if rising {

@@ -1,7 +1,10 @@
 //! An image, from the web or from a file on this computer, drawn once it has
 //! loaded. Pressing it shows it whole. Looks are defined in `picture.css`.
 
-use std::{cell::RefCell, collections::HashMap};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, VecDeque},
+};
 
 use leptos::{ev, html, portal::Portal, prelude::*};
 
@@ -13,7 +16,8 @@ use crate::backend;
 const KEPT: usize = 48;
 
 thread_local! {
-    static LOADED: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
+    static LOADED: RefCell<(HashMap<String, String>, VecDeque<String>)> =
+        RefCell::new((HashMap::new(), VecDeque::new()));
 }
 
 /// Whether a file's name says it is an image that can be shown.
@@ -58,7 +62,7 @@ pub fn Picture(
         .any(|scheme| src.starts_with(scheme));
     if remote {
         address.set(Some(src.clone()));
-    } else if let Some(hit) = LOADED.with(|kept| kept.borrow().get(&src).cloned()) {
+    } else if let Some(hit) = LOADED.with(|kept| kept.borrow().0.get(&src).cloned()) {
         address.set(Some(hit));
     } else if backend::is_tauri() {
         let path = src.clone();
@@ -72,10 +76,15 @@ pub fn Picture(
                 Ok(url) => {
                     LOADED.with(|kept| {
                         let mut kept = kept.borrow_mut();
-                        if kept.len() >= KEPT {
-                            kept.clear();
+                        if !kept.0.contains_key(&path) {
+                            if kept.0.len() >= KEPT {
+                                if let Some(oldest) = kept.1.pop_front() {
+                                    kept.0.remove(&oldest);
+                                }
+                            }
+                            kept.1.push_back(path.clone());
                         }
-                        kept.insert(path, url.clone());
+                        kept.0.insert(path, url.clone());
                     });
                     let _ = address.try_set(Some(url));
                 }

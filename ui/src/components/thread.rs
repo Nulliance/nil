@@ -55,16 +55,25 @@ pub struct StyledChunk {
 /// words then come in at an even pace and never fall far behind.
 #[derive(Clone, Copy)]
 pub struct TextStream {
-    chunks: RwSignal<Vec<(u32, String)>>,
+    settled_blocks: RwSignal<Vec<(usize, String)>>,
+    tail_chunks: RwSignal<Vec<(u32, String)>>,
     streaming: RwSignal<bool>,
     stopped: RwSignal<bool>,
     pace: StoredValue<Pace>,
 }
 
-/// Text waiting to be shown, and what to do once it all has been.
+/// Text waiting to be shown, incremental streaming state, and completion callbacks.
 #[derive(Default)]
 struct Pace {
     waiting: String,
+    waiting_head: usize,
+    waiting_chars: usize,
+    /// Full shown text accumulated so far (for O(1) `text()`).
+    shown_text: String,
+    /// Only the unsettled tail block currently being written (for O(1) amortized boundary checks).
+    tail_buf: String,
+    settled_offset: usize,
+    next_chunk_id: u32,
     /// Characters that may be let out, built up over time.
     budget: f64,
     /// When the queue was last let out from (milliseconds).
@@ -82,7 +91,8 @@ const PACE_CATCH_UP: f64 = 0.35;
 impl TextStream {
     pub fn new() -> Self {
         Self {
-            chunks: RwSignal::new(Vec::new()),
+            settled_blocks: RwSignal::new(Vec::new()),
+            tail_chunks: RwSignal::new(Vec::new()),
             streaming: RwSignal::new(true),
             stopped: RwSignal::new(false),
             pace: StoredValue::new(Pace::default()),
@@ -94,10 +104,12 @@ impl TextStream {
         if piece.is_empty() {
             return;
         }
+        let added_chars = piece.chars().count();
         let start = self
             .pace
             .try_update_value(|pace| {
                 pace.waiting.push_str(&piece);
+                pace.waiting_chars += added_chars;
                 !std::mem::replace(&mut pace.running, true)
             })
             .unwrap_or(false);
@@ -119,7 +131,8 @@ impl TextStream {
         let wake = self.pace.try_update_value(|pace| {
             pace.done = true;
             pace.then.push(Box::new(then));
-            if pace.running || pace.waiting.is_empty() {
+            let empty = pace.waiting_head >= pace.waiting.len();
+            if pace.running || empty {
                 return Some(pace.running);
             }
             pace.running = true;
@@ -140,7 +153,11 @@ impl TextStream {
             .try_update_value(|pace| {
                 pace.done = true;
                 pace.running = false;
-                std::mem::take(&mut pace.waiting)
+                let tail = pace.waiting[pace.waiting_head..].to_string();
+                pace.waiting.clear();
+                pace.waiting_head = 0;
+                pace.waiting_chars = 0;
+                tail
             })
             .unwrap_or_default();
         self.show(rest);
@@ -173,9 +190,49 @@ impl TextStream {
         if text.is_empty() {
             return;
         }
-        self.chunks.try_update(|all| {
-            let next = all.len() as u32;
-            all.push((next, text));
+        let has_newline = text.contains('\n');
+        let Some((chunk_id, newly_settled, trim_boundary)) = self.pace.try_update_value(|pace| {
+            let id = pace.next_chunk_id;
+            pace.next_chunk_id = pace.next_chunk_id.wrapping_add(1);
+            pace.shown_text.push_str(&text);
+            pace.tail_buf.push_str(&text);
+
+            if has_newline {
+                let boundary = settled_boundary(&pace.tail_buf);
+                if boundary > 0 {
+                    let base = pace.settled_offset;
+                    let blocks: Vec<(usize, String)> = settled_blocks(&pace.tail_buf[..boundary])
+                        .into_iter()
+                        .map(|(s, b)| (base + s, b))
+                        .collect();
+                    pace.settled_offset += boundary;
+                    pace.tail_buf.drain(..boundary);
+                    return (id, blocks, boundary);
+                }
+            }
+            (id, Vec::new(), 0)
+        }) else {
+            return;
+        };
+
+        if !newly_settled.is_empty() {
+            self.settled_blocks.try_update(|all| all.extend(newly_settled));
+        }
+        self.tail_chunks.try_update(|tail| {
+            tail.push((chunk_id, text));
+            if trim_boundary > 0 {
+                let mut kept = Vec::new();
+                let mut at = 0usize;
+                for (id, piece) in tail.drain(..) {
+                    let end = at + piece.len();
+                    if end > trim_boundary {
+                        let from = trim_boundary.saturating_sub(at);
+                        kept.push((id, piece[from..].to_string()));
+                    }
+                    at = end;
+                }
+                *tail = kept;
+            }
         });
     }
 
@@ -194,26 +251,41 @@ impl TextStream {
         let Some((out, more, drained)) = self.pace.try_update_value(|pace| {
             let seconds = ((now - pace.last) / 1000.0).clamp(0.0, 1.0);
             pace.last = now;
-            let waiting = pace.waiting.chars().count() as f64;
+            let waiting = pace.waiting_chars as f64;
             let rate = (waiting / PACE_CATCH_UP).max(PACE_FLOOR);
             pace.budget = (pace.budget + rate * seconds).min(waiting);
-            let mut cut = 0;
-            while let Some(len) = next_piece(&pace.waiting[cut..], pace.done) {
-                let chars = pace.waiting[cut..cut + len].chars().count() as f64;
-                if chars > pace.budget {
+            let slice = &pace.waiting[pace.waiting_head..];
+            let mut cut = 0usize;
+            let mut taken_chars = 0usize;
+            while let Some(len) = next_piece(&slice[cut..], pace.done) {
+                let chars = slice[cut..cut + len].chars().count();
+                if chars as f64 > pace.budget {
                     break;
                 }
-                pace.budget -= chars;
+                pace.budget -= chars as f64;
                 cut += len;
+                taken_chars += chars;
             }
-            let out: String = pace.waiting.drain(..cut).collect();
-            if pace.waiting.is_empty() {
-                pace.budget = 0.0;
-            }
-            // Keeps going while a whole piece waits. A last word with no end
-            // yet rests until the rest of it comes, or the stream finishes
-            let more = next_piece(&pace.waiting, pace.done).is_some();
-            let drained = pace.done && pace.waiting.is_empty();
+            let out = if cut > 0 {
+                let s = slice[..cut].to_string();
+                pace.waiting_head += cut;
+                pace.waiting_chars = pace.waiting_chars.saturating_sub(taken_chars);
+                if pace.waiting_head >= pace.waiting.len() {
+                    pace.waiting.clear();
+                    pace.waiting_head = 0;
+                    pace.waiting_chars = 0;
+                    pace.budget = 0.0;
+                } else if pace.waiting_head > 4096 {
+                    pace.waiting.drain(..pace.waiting_head);
+                    pace.waiting_head = 0;
+                }
+                s
+            } else {
+                String::new()
+            };
+            let rest = &pace.waiting[pace.waiting_head..];
+            let more = next_piece(rest, pace.done).is_some();
+            let drained = pace.done && rest.is_empty();
             pace.running = more;
             (out, more, drained)
         }) else {
@@ -239,21 +311,17 @@ impl TextStream {
         self.stopped.get()
     }
 
-    /// The text of every block that is already complete, and the chunks of the
-    /// block still being written (keeping their ids, so only new ones animate).
-    pub fn split_settled(&self) -> (String, Vec<(u32, String)>) {
-        self.chunks.with(|all| split_settled(all))
-    }
-
     /// Everything that has arrived, shown yet or not.
     pub fn text(&self) -> String {
-        let mut text: String = self
-            .chunks
-            .with(|all| all.iter().map(|(_, s)| s.as_str()).collect());
-        if let Some(waiting) = self.pace.try_with_value(|pace| pace.waiting.clone()) {
-            text.push_str(&waiting);
-        }
-        text
+        self.pace
+            .try_with_value(|pace| {
+                let mut text = pace.shown_text.clone();
+                if pace.waiting_head < pace.waiting.len() {
+                    text.push_str(&pace.waiting[pace.waiting_head..]);
+                }
+                text
+            })
+            .unwrap_or_default()
     }
 
     /// Splits text into smooth 2-4 character pieces for token-style streaming.
@@ -294,6 +362,7 @@ fn now_ms() -> f64 {
 #[derive(Clone, Copy)]
 pub struct ThinkingStream {
     text: RwSignal<String>,
+    has_text: RwSignal<bool>,
     active: RwSignal<bool>,
     elapsed_ms: RwSignal<Option<u64>>,
 }
@@ -302,6 +371,7 @@ impl ThinkingStream {
     pub fn new() -> Self {
         Self {
             text: RwSignal::new(String::new()),
+            has_text: RwSignal::new(false),
             active: RwSignal::new(true),
             elapsed_ms: RwSignal::new(None),
         }
@@ -310,6 +380,9 @@ impl ThinkingStream {
     pub fn push(&self, delta: impl Into<String>) {
         let chunk = delta.into();
         if !chunk.is_empty() {
+            if !self.has_text.get_untracked() && !chunk.trim().is_empty() {
+                self.has_text.set(true);
+            }
             self.text.update(|all| all.push_str(&chunk));
         }
     }
@@ -327,6 +400,10 @@ impl ThinkingStream {
 
     pub fn is_active(&self) -> bool {
         self.active.get()
+    }
+
+    pub fn has_text(&self) -> bool {
+        self.has_text.get()
     }
 
     pub fn content(&self) -> String {
@@ -364,7 +441,7 @@ fn thought_title(block: ThinkingStream) -> String {
 #[component]
 pub fn Thinking(block: ThinkingStream) -> impl IntoView {
     let open = RwSignal::new(false);
-    let has_text = Signal::derive(move || !block.content().trim().is_empty());
+    let has_text = Signal::derive(move || block.has_text());
 
     view! {
         <div
@@ -419,7 +496,7 @@ pub fn ThinkingSoon() -> impl IntoView {
 #[component]
 fn ThoughtLine(block: ThinkingStream) -> impl IntoView {
     let open = RwSignal::new(false);
-    let has_text = Signal::derive(move || !block.content().trim().is_empty());
+    let has_text = Signal::derive(move || block.has_text());
 
     view! {
         <li class="step" class:is-open=move || open.get()>
@@ -625,6 +702,7 @@ fn settled_boundary_after(text: &str) -> usize {
 
 /// Splits streamed chunks into the settled text and the chunks after it. A
 /// chunk that straddles the boundary keeps its id for the part after it.
+#[allow(dead_code)]
 pub fn split_settled(chunks: &[(u32, String)]) -> (String, Vec<(u32, String)>) {
     let text: String = chunks.iter().map(|(_, piece)| piece.as_str()).collect();
     let boundary = settled_boundary(&text);
@@ -665,22 +743,57 @@ fn is_structured_block(text: &str) -> bool {
 /// heading, quote or code block, which is laid out as it grows.
 #[component]
 pub fn StreamingText(stream: TextStream) -> impl IntoView {
-    let split = Memo::new(move |_| stream.split_settled());
-    let settled = Memo::new(move |_| split.with(|(settled, _)| settled.clone()));
     let tail_text = Memo::new(move |_| {
-        split.with(|(_, tail)| {
-            tail.iter()
-                .map(|(_, piece)| piece.as_str())
-                .collect::<String>()
+        stream.tail_chunks.with(|tail| {
+            let total: usize = tail.iter().map(|(_, p)| p.len()).sum();
+            let mut out = String::with_capacity(total);
+            for (_, p) in tail {
+                out.push_str(p);
+            }
+            out
         })
     });
     let structured = Memo::new(move |_| tail_text.with(|t| is_structured_block(t)));
 
+    // Throttle structured block Markdown re-renders (~64ms) so streaming a large
+    // code block or table doesn't re-highlight 60 times/sec while staying crisp.
+    let throttled_tail = RwSignal::new(String::new());
+    let last_paint = StoredValue::new(0.0f64);
+    let pending_timer = StoredValue::new(None::<TimeoutHandle>);
+    Effect::new(move |_| {
+        if !structured.get() {
+            return;
+        }
+        let text = tail_text.get();
+        let now = now_ms();
+        if now - last_paint.get_value() >= 64.0 || !stream.is_streaming_untracked() {
+            if let Some(h) = pending_timer.try_update_value(Option::take).flatten() {
+                h.clear();
+            }
+            last_paint.set_value(now);
+            throttled_tail.set(text);
+        } else if pending_timer.with_value(Option::is_none) {
+            let delay = (64.0 - (now - last_paint.get_value())).max(16.0) as u64;
+            if let Ok(h) = leptos::leptos_dom::helpers::set_timeout_with_handle(
+                move || {
+                    let _ = pending_timer.try_set_value(None);
+                    let _ = last_paint.try_set_value(now_ms());
+                    if let Some(latest) = tail_text.try_get_untracked() {
+                        let _ = throttled_tail.try_set(latest);
+                    }
+                },
+                std::time::Duration::from_millis(delay),
+            ) {
+                let _ = pending_timer.try_set_value(Some(h));
+            }
+        }
+    });
+
     view! {
         <div class="stream">
-            // Each finished block keeps its place; a new one is only added
+            // Each finished block is appended incrementally; zero rescanning per frame
             <For
-                each=move || settled.with(|text| settled_blocks(text))
+                each=move || stream.settled_blocks.get()
                 key=|(start, _)| *start
                 let:block
             >
@@ -688,12 +801,12 @@ pub fn StreamingText(stream: TextStream) -> impl IntoView {
             </For>
             {move || {
                 if structured.get() {
-                    view! { <Markdown text=tail_text.get() /> }.into_any()
+                    view! { <Markdown text=throttled_tail.get() /> }.into_any()
                 } else {
                     view! {
                         <p class="reply__stream">
                             <For
-                                each=move || split.with(|(_, tail)| style_streaming_chunks(tail))
+                                each=move || stream.tail_chunks.with(|tail| style_streaming_chunks(tail))
                                 key=|chunk| chunk.id
                                 let:chunk
                             >

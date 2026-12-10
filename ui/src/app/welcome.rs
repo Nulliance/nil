@@ -259,14 +259,20 @@ fn Connect(store: Store, steps: Steps) -> impl IntoView {
     Effect::new(move |_| {
         let typed = key.get();
         let id = provider.get_untracked();
-        store.settings.update(|s| {
-            if let Some(p) = s.providers.iter_mut().find(|p| p.id == id) {
-                if p.api_key != typed {
+        let changed = store.settings.with_untracked(|s| {
+            s.providers
+                .iter()
+                .find(|p| p.id == id)
+                .is_some_and(|p| p.api_key != typed)
+        });
+        if changed {
+            store.settings.update(|s| {
+                if let Some(p) = s.providers.iter_mut().find(|p| p.id == id) {
                     p.enabled = !typed.trim().is_empty();
                     p.api_key = typed;
                 }
-            }
-        });
+            });
+        }
     });
     let check = Memo::new(move |_| store.check_status(provider.get()));
     let key_state = Signal::derive(move || check.get().map_or(State::Idle, |c| c.state));
@@ -359,7 +365,8 @@ fn Connect(store: Store, steps: Steps) -> impl IntoView {
 /// The model new chats use, and how it answers.
 #[component]
 fn ChooseModel(store: Store, steps: Steps) -> impl IntoView {
-    let models = Signal::derive(move || usable(store));
+    let models_memo = Memo::new(move |_| usable(store));
+    let models: Signal<Vec<crate::components::Model>> = models_memo.into();
     // Starts on a model that can answer
     let chosen = store.chat_access.model;
     Effect::new(move |_| {

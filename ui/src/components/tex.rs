@@ -3,8 +3,25 @@
 //! math font, so nothing has to be fetched. It covers the TeX that answers use,
 //! not all of LaTeX: a command it does not know is shown as written.
 
+use std::{
+    cell::RefCell,
+    collections::{HashMap, VecDeque},
+};
+
+const MATHML_CACHE_CAP: usize = 64;
+
+thread_local! {
+    static MATHML_CACHE: RefCell<(HashMap<(String, bool), String>, VecDeque<(String, bool)>)> =
+        RefCell::new((HashMap::new(), VecDeque::new()));
+}
+
 /// MathML for `tex`, set apart on its own lines when `display` is true.
+/// Cached per `(tex, display)` so repeated or re-rendered formulas cost O(1).
 pub fn to_mathml(tex: &str, display: bool) -> String {
+    let key = (tex.to_string(), display);
+    if let Some(hit) = MATHML_CACHE.with(|c| c.borrow().0.get(&key).cloned()) {
+        return hit;
+    }
     let mut reader = Reader {
         chars: tex.chars().collect(),
         at: 0,
@@ -12,7 +29,20 @@ pub fn to_mathml(tex: &str, display: bool) -> String {
     };
     let inner = reader.expr(Stop::End);
     let attr = if display { " display=\"block\"" } else { "" };
-    format!("<math{attr}><mrow>{inner}</mrow></math>")
+    let out = format!("<math{attr}><mrow>{inner}</mrow></math>");
+    MATHML_CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if !c.0.contains_key(&key) {
+            if c.0.len() >= MATHML_CACHE_CAP {
+                if let Some(oldest) = c.1.pop_front() {
+                    c.0.remove(&oldest);
+                }
+            }
+            c.1.push_back(key.clone());
+        }
+        c.0.insert(key, out.clone());
+    });
+    out
 }
 
 /// What ends a run of math being read.

@@ -35,13 +35,15 @@ pub fn spawn_scheduler(state: Arc<AppState>) {
 
 fn run_missed_catch_up(state: &Arc<AppState>, now: DateTime<Local>) {
     let settings = state.settings();
-    let last_tick = {
+    let (last_tick, has_routines) = {
         let mut guard = state.data.lock().expect("state mutex poisoned");
         let prev = guard.last_scheduler_tick_unix;
         guard.last_scheduler_tick_unix = Some(now.timestamp());
-        prev
+        (prev, !guard.bootstrap.routines.is_empty())
     };
-    state.save();
+    if settings.schedules.catch_up_missed && has_routines {
+        state.save();
+    }
 
     if !settings.schedules.catch_up_missed || !settings.schedules.run_in_background {
         return;
@@ -203,6 +205,121 @@ pub fn trigger_routine(
     agent::dispatch_background_job(state, session_id, job);
 }
 
+/// Pre-parsed 5-field cron bitmask for O(1) allocation-free timestamp checks.
+#[derive(Clone, Copy)]
+struct ParsedCron {
+    minutes: u64,
+    hours: u32,
+    days: u32,
+    months: u16,
+    weekdays: u8,
+}
+
+impl ParsedCron {
+    fn parse(expr: &str) -> Option<Self> {
+        let mut iter = expr.split_whitespace();
+        let (m, h, dom, mon, dow) = (
+            iter.next()?,
+            iter.next()?,
+            iter.next()?,
+            iter.next()?,
+            iter.next()?,
+        );
+        if iter.next().is_some() {
+            return None;
+        }
+        let minutes = field_mask(m, 0, 59)?;
+        let hours = field_mask(h, 0, 23)? as u32;
+        let days = field_mask(dom, 1, 31)? as u32;
+        let months = field_mask(mon, 1, 12)? as u16;
+        let mut raw_dow = field_mask(dow, 0, 7)?;
+        // Both 0 and 7 represent Sunday
+        if (raw_dow & (1 << 7)) != 0 {
+            raw_dow |= 1;
+        }
+        let weekdays = (raw_dow & 0x7f) as u8;
+        Some(Self {
+            minutes,
+            hours,
+            days,
+            months,
+            weekdays,
+        })
+    }
+
+    #[inline]
+    fn matches_day(&self, dt: DateTime<Local>) -> bool {
+        let dow = dt.weekday().num_days_from_sunday();
+        (self.months & (1u16 << dt.month())) != 0
+            && (self.days & (1u32 << dt.day())) != 0
+            && (self.weekdays & (1u8 << dow)) != 0
+    }
+
+    #[inline]
+    fn matches(&self, dt: DateTime<Local>) -> bool {
+        self.matches_day(dt)
+            && (self.hours & (1u32 << dt.hour())) != 0
+            && (self.minutes & (1u64 << dt.minute())) != 0
+    }
+}
+
+fn field_mask(spec: &str, min: u32, max: u32) -> Option<u64> {
+    if spec.is_empty() {
+        return None;
+    }
+    let mut mask = 0u64;
+    for part in spec.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let (range_part, step) = match part.split_once('/') {
+            Some((lhs, rhs)) => {
+                let Ok(s) = rhs.parse::<u32>() else {
+                    continue;
+                };
+                if s == 0 {
+                    continue;
+                }
+                (lhs, s)
+            }
+            None => (part, 1),
+        };
+        if range_part == "*" {
+            let mut v = min;
+            while v <= max {
+                mask |= 1u64 << v;
+                v += step;
+            }
+        } else if let Some((start_s, end_s)) = range_part.split_once('-') {
+            if let (Ok(start), Ok(end)) = (start_s.parse::<u32>(), end_s.parse::<u32>()) {
+                let mut v = start.max(min);
+                let hi = end.min(max);
+                while v <= hi {
+                    if (v - start) % step == 0 {
+                        mask |= 1u64 << v;
+                    }
+                    v += 1;
+                }
+            }
+        } else if let Ok(exact) = range_part.parse::<u32>() {
+            if exact >= min && exact <= max {
+                mask |= 1u64 << exact;
+            }
+            if step > 1 {
+                let mut v = exact.max(min);
+                while v <= max {
+                    if v >= exact && (v - exact) % step == 0 {
+                        mask |= 1u64 << v;
+                    }
+                    v += 1;
+                }
+            }
+        }
+    }
+    Some(mask)
+}
+
 /// Finds enabled routines that would have fired at least once between `since` (exclusive)
 /// and `now` (inclusive), scanning at most the last 24 hours.
 pub fn find_missed_routines(
@@ -210,18 +327,26 @@ pub fn find_missed_routines(
     since: DateTime<Local>,
     now: DateTime<Local>,
 ) -> Vec<RoutineDto> {
+    let parsed: Vec<(&RoutineDto, ParsedCron)> = routines
+        .iter()
+        .filter(|r| r.on)
+        .filter_map(|r| ParsedCron::parse(&r.cron).map(|p| (r, p)))
+        .collect();
+    if parsed.is_empty() {
+        return Vec::new();
+    }
     let earliest = (now - chrono::Duration::hours(24)).max(since);
     let mut cursor = earliest + chrono::Duration::minutes(1);
     let mut seen: HashSet<u32> = HashSet::new();
     let mut missed = Vec::new();
     while cursor <= now {
-        for r in routines {
-            if r.on && !seen.contains(&r.id) && cron_matches(&r.cron, cursor) {
+        for (r, cron) in &parsed {
+            if !seen.contains(&r.id) && cron.matches(cursor) {
                 seen.insert(r.id);
-                missed.push(r.clone());
+                missed.push((*r).clone());
             }
         }
-        if seen.len() == routines.len() {
+        if seen.len() == parsed.len() {
             break;
         }
         cursor += chrono::Duration::minutes(1);
@@ -266,66 +391,32 @@ pub fn is_valid_cron(expr: &str) -> bool {
 
 /// Evaluates a standard 5-field cron expression: `minute hour day-of-month month day-of-week`.
 pub fn cron_matches(expr: &str, dt: DateTime<Local>) -> bool {
-    let parts: Vec<&str> = expr.split_whitespace().collect();
-    if parts.len() != 5 {
-        return false;
-    }
-    let dow = dt.weekday().num_days_from_sunday(); // 0 = Sun .. 6 = Sat
-    field_matches(parts[0], dt.minute(), 0, 59)
-        && field_matches(parts[1], dt.hour(), 0, 23)
-        && field_matches(parts[2], dt.day(), 1, 31)
-        && field_matches(parts[3], dt.month(), 1, 12)
-        && (field_matches(parts[4], dow, 0, 7) || (dow == 0 && field_matches(parts[4], 7, 0, 7)))
-}
-
-fn field_matches(spec: &str, value: u32, min: u32, max: u32) -> bool {
-    for part in spec.split(',') {
-        let part = part.trim();
-        if part.is_empty() {
-            continue;
-        }
-        let (range_part, step) = match part.split_once('/') {
-            Some((lhs, rhs)) => {
-                let Ok(s) = rhs.parse::<u32>() else {
-                    continue;
-                };
-                if s == 0 {
-                    continue;
-                }
-                (lhs, s)
-            }
-            None => (part, 1),
-        };
-        if range_part == "*" {
-            if (value - min) % step == 0 {
-                return true;
-            }
-            continue;
-        }
-        if let Some((start_s, end_s)) = range_part.split_once('-') {
-            if let (Ok(start), Ok(end)) = (start_s.parse::<u32>(), end_s.parse::<u32>()) {
-                if value >= start.max(min)
-                    && value <= end.min(max)
-                    && (value - start) % step == 0
-                {
-                    return true;
-                }
-            }
-        } else if let Ok(exact) = range_part.parse::<u32>() {
-            // `5/15` is every 15 from 5 to the top of the range, as in cron
-            let stepped = step > 1 && value >= exact && value <= max && (value - exact) % step == 0;
-            if value == exact || stepped {
-                return true;
-            }
-        }
-    }
-    false
+    ParsedCron::parse(expr).is_some_and(|c| c.matches(dt))
 }
 
 pub fn describe_next_run(cron: &str, from: DateTime<Local>) -> String {
+    let Some(parsed) = ParsedCron::parse(cron) else {
+        return "Scheduled".into();
+    };
+    if parsed.minutes == 0 || parsed.hours == 0 || parsed.days == 0 || parsed.months == 0 || parsed.weekdays == 0 {
+        return "Scheduled".into();
+    }
+    let limit = from + chrono::Duration::days(8);
     let mut candidate = from + chrono::Duration::minutes(1);
-    for _ in 0..(60 * 24 * 8) {
-        if cron_matches(cron, candidate) {
+    while candidate <= limit {
+        if !parsed.matches_day(candidate) {
+            // Jump to 00:00 of the next day
+            let remaining_mins = (24 - candidate.hour()) * 60 - candidate.minute();
+            candidate += chrono::Duration::minutes(i64::from(remaining_mins));
+            continue;
+        }
+        if (parsed.hours & (1u32 << candidate.hour())) == 0 {
+            // Jump to minute 0 of the next hour
+            let remaining_mins = 60 - candidate.minute();
+            candidate += chrono::Duration::minutes(i64::from(remaining_mins));
+            continue;
+        }
+        if (parsed.minutes & (1u64 << candidate.minute())) != 0 {
             return if candidate.date_naive() == from.date_naive() {
                 candidate.format("Today at %H:%M").to_string()
             } else {

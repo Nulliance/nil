@@ -6,14 +6,24 @@
 //! When running standalone in a browser (`trunk serve`), settings persist in
 //! `localStorage` and commands fall back cleanly to preview responses.
 
+use std::cell::{Cell, OnceCell, RefCell};
+
 use leptos::{
-    prelude::window,
+    prelude::{request_animation_frame, window},
     wasm_bindgen::{closure::Closure, JsCast, JsValue},
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use web_sys::js_sys::{Function, JSON, Promise, Reflect};
+use web_sys::js_sys::{ArrayBuffer, Function, Promise, Reflect, Uint8Array, JSON};
 
 const SETTINGS_STORAGE_KEY: &str = "null-agent.settings.v1";
+
+thread_local! {
+    static CACHED_CORE: OnceCell<Option<JsValue>> = const { OnceCell::new() };
+    static CACHED_INVOKE: OnceCell<Option<Function>> = const { OnceCell::new() };
+    static CACHED_EVENT: OnceCell<Option<JsValue>> = const { OnceCell::new() };
+    static CACHED_WINDOW: OnceCell<Option<JsValue>> = const { OnceCell::new() };
+    static CACHED_ON_MAC: OnceCell<bool> = const { OnceCell::new() };
+}
 
 /// Whether the interface is hosted inside the Tauri desktop shell.
 pub fn is_tauri() -> bool {
@@ -29,9 +39,15 @@ where
     let Some(core) = tauri_core() else {
         return Err("Desktop backend is not connected (running in browser preview).".into());
     };
-    let invoke_fn = Reflect::get(&core, &"invoke".into())
-        .ok()
-        .and_then(|v| v.dyn_into::<Function>().ok())
+    let invoke_fn = CACHED_INVOKE
+        .with(|cell| {
+            cell.get_or_init(|| {
+                Reflect::get(&core, &"invoke".into())
+                    .ok()
+                    .and_then(|v| v.dyn_into::<Function>().ok())
+            })
+            .clone()
+        })
         .ok_or_else(|| "Tauri invoke function is unavailable.".to_string())?;
 
     let payload_str =
@@ -48,6 +64,14 @@ where
     let resolved = wasm_bindgen_futures::JsFuture::from(promise)
         .await
         .map_err(js_error_text)?;
+
+    // Fast path for commands returning raw JSON bytes via `tauri::ipc::Response`:
+    // skips Tauri's JS JSON.parse + JSON.stringify + UTF-16 string copy entirely.
+    if let Ok(ab) = resolved.clone().dyn_into::<ArrayBuffer>() {
+        let bytes = Uint8Array::new(&ab).to_vec();
+        return serde_json::from_slice(&bytes)
+            .map_err(|e| format!("Invalid backend response: {e}"));
+    }
 
     let out_str = JSON::stringify(&resolved)
         .ok()
@@ -124,6 +148,10 @@ pub fn forward_file_drops() {
             let _ = window().dispatch_event(&event);
         }
     };
+    // Coalesce high-frequency drag-over events to at most one CustomEvent per frame
+    let hover_pending = std::rc::Rc::new(Cell::new(false));
+    let hover_detail = std::rc::Rc::new(RefCell::new(None::<JsValue>));
+
     for (source, dropped) in [
         ("tauri://drag-enter", false),
         ("tauri://drag-over", false),
@@ -131,6 +159,9 @@ pub fn forward_file_drops() {
         ("tauri://drag-leave", false),
     ] {
         let leaving = source.ends_with("leave");
+        let is_over = source.ends_with("over");
+        let hover_pending = hover_pending.clone();
+        let hover_detail = hover_detail.clone();
         let cb = Closure::<dyn FnMut(JsValue)>::new(move |envelope: JsValue| {
             let payload = Reflect::get(&envelope, &"payload".into()).unwrap_or(JsValue::NULL);
             let detail = web_sys::js_sys::Object::new();
@@ -139,12 +170,32 @@ pub fn forward_file_drops() {
                 let _ = Reflect::set(&detail, &"y".into(), &y.into());
             }
             if dropped {
+                *hover_detail.borrow_mut() = None;
                 let paths = Reflect::get(&payload, &"paths".into()).unwrap_or(JsValue::NULL);
                 let _ = Reflect::set(&detail, &"paths".into(), &paths);
                 tell(FILE_HOVER, &JsValue::NULL);
                 tell(FILE_DROP, &detail);
             } else if leaving {
+                *hover_detail.borrow_mut() = None;
                 tell(FILE_HOVER, &JsValue::NULL);
+            } else if is_over {
+                *hover_detail.borrow_mut() = Some(detail.into());
+                if !hover_pending.replace(true) {
+                    let pending = hover_pending.clone();
+                    let slot = hover_detail.clone();
+                    request_animation_frame(move || {
+                        pending.set(false);
+                        if let Some(d) = slot.borrow_mut().take() {
+                            let init = web_sys::CustomEventInit::new();
+                            init.set_detail(&d);
+                            if let Ok(event) =
+                                web_sys::CustomEvent::new_with_event_init_dict(FILE_HOVER, &init)
+                            {
+                                let _ = window().dispatch_event(&event);
+                            }
+                        }
+                    });
+                }
             } else {
                 tell(FILE_HOVER, &detail);
             }
@@ -155,26 +206,36 @@ pub fn forward_file_drops() {
 }
 
 fn tauri_core() -> Option<JsValue> {
-    let tauri = Reflect::get(&window(), &"__TAURI__".into()).ok()?;
-    if tauri.is_undefined() || tauri.is_null() {
-        return None;
-    }
-    let core = Reflect::get(&tauri, &"core".into()).ok()?;
-    (!core.is_undefined() && !core.is_null()).then_some(core)
+    CACHED_CORE.with(|cell| {
+        cell.get_or_init(|| {
+            let tauri = Reflect::get(&window(), &"__TAURI__".into()).ok()?;
+            if tauri.is_undefined() || tauri.is_null() {
+                return None;
+            }
+            let core = Reflect::get(&tauri, &"core".into()).ok()?;
+            (!core.is_undefined() && !core.is_null()).then_some(core)
+        })
+        .clone()
+    })
 }
 
 /// The desktop window this interface is drawn in (`__TAURI__.window`).
 fn tauri_window() -> Option<JsValue> {
-    let tauri = Reflect::get(&window(), &"__TAURI__".into()).ok()?;
-    let module = Reflect::get(&tauri, &"window".into()).ok()?;
-    let current = Reflect::get(&module, &"getCurrentWindow".into())
-        .ok()?
-        .dyn_into::<Function>()
-        .ok()?;
-    current
-        .call0(&module)
-        .ok()
-        .filter(|win| !win.is_undefined() && !win.is_null())
+    CACHED_WINDOW.with(|cell| {
+        cell.get_or_init(|| {
+            let tauri = Reflect::get(&window(), &"__TAURI__".into()).ok()?;
+            let module = Reflect::get(&tauri, &"window".into()).ok()?;
+            let current = Reflect::get(&module, &"getCurrentWindow".into())
+                .ok()?
+                .dyn_into::<Function>()
+                .ok()?;
+            current
+                .call0(&module)
+                .ok()
+                .filter(|win| !win.is_undefined() && !win.is_null())
+        })
+        .clone()
+    })
 }
 
 fn call_window(method: &str) -> Option<Promise> {
@@ -219,19 +280,28 @@ pub async fn window_is_maximized() -> bool {
 
 /// Whether this runs on a Mac, where the window keeps its own traffic lights.
 pub fn on_mac() -> bool {
-    window()
-        .navigator()
-        .user_agent()
-        .is_ok_and(|agent| agent.contains("Mac"))
+    CACHED_ON_MAC.with(|cell| {
+        *cell.get_or_init(|| {
+            window()
+                .navigator()
+                .user_agent()
+                .is_ok_and(|agent| agent.contains("Mac"))
+        })
+    })
 }
 
 fn tauri_event() -> Option<JsValue> {
-    let tauri = Reflect::get(&window(), &"__TAURI__".into()).ok()?;
-    if tauri.is_undefined() || tauri.is_null() {
-        return None;
-    }
-    let event = Reflect::get(&tauri, &"event".into()).ok()?;
-    (!event.is_undefined() && !event.is_null()).then_some(event)
+    CACHED_EVENT.with(|cell| {
+        cell.get_or_init(|| {
+            let tauri = Reflect::get(&window(), &"__TAURI__".into()).ok()?;
+            if tauri.is_undefined() || tauri.is_null() {
+                return None;
+            }
+            let event = Reflect::get(&tauri, &"event".into()).ok()?;
+            (!event.is_undefined() && !event.is_null()).then_some(event)
+        })
+        .clone()
+    })
 }
 
 fn js_error_text(value: JsValue) -> String {

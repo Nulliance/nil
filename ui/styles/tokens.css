@@ -419,3 +419,17 @@
     0 12px 28px -8px rgb(var(--shade) / 0.14),
     0 40px 80px -24px rgb(var(--shade) / 0.2);
 }
+
+/* Register pointer coordinates as non-inheriting so updating --mx/--my on a
+   panel, composer, or button never invalidates styles across its subtree. */
+@property --mx {
+  syntax: "<length-percentage>";
+  inherits: false;
+  initial-value: 50%;
+}
+
+@property --my {
+  syntax: "<length-percentage>";
+  inherits: false;
+  initial-value: 0px;
+}

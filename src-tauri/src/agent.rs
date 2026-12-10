@@ -24,6 +24,87 @@ use crate::{
     tools::{self, EnabledSkills, ToolContext},
 };
 
+/// Coalesces fast token/thinking chunks into ~60 Hz IPC batches so high-speed
+/// models don't saturate the WebView bridge with hundreds of micro-events/sec.
+const STREAM_FLUSH_INTERVAL: Duration = Duration::from_millis(16);
+const STREAM_FLUSH_BYTES: usize = 256;
+
+struct StreamBatch {
+    thinking_started: Option<Instant>,
+    emitted_thinking: bool,
+    thinking_completed_emitted: bool,
+    pending_thinking: String,
+    pending_text: String,
+    last_flush: Instant,
+}
+
+impl StreamBatch {
+    fn new() -> Self {
+        Self {
+            thinking_started: None,
+            emitted_thinking: false,
+            thinking_completed_emitted: false,
+            pending_thinking: String::new(),
+            pending_text: String::new(),
+            last_flush: Instant::now() - STREAM_FLUSH_INTERVAL,
+        }
+    }
+
+    fn flush_thinking(
+        &mut self,
+        state: &AppState,
+        session_id: u32,
+        entry_id: u32,
+        bot_id: Option<u32>,
+    ) {
+        if !self.pending_thinking.is_empty() {
+            let chunk = std::mem::take(&mut self.pending_thinking);
+            self.last_flush = Instant::now();
+            state.emit(BackendEvent::ThinkingChunk {
+                session_id,
+                entry_id,
+                chunk,
+                bot_id,
+            });
+        }
+    }
+
+    fn flush_text(
+        &mut self,
+        state: &AppState,
+        session_id: u32,
+        entry_id: u32,
+        bot_id: Option<u32>,
+    ) {
+        if !self.pending_text.is_empty() {
+            let chunk = std::mem::take(&mut self.pending_text);
+            self.last_flush = Instant::now();
+            state.emit(BackendEvent::TokenChunk {
+                session_id,
+                entry_id,
+                chunk,
+                bot_id,
+            });
+        }
+    }
+}
+
+/// Read-only / independent tools that can safely run concurrently within a single batch.
+fn is_parallel_safe_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "read_file"
+            | "list_files"
+            | "search_files"
+            | "web_search"
+            | "fetch_url"
+            | "browse_page"
+            | "spawn_subagent"
+            | "search_history"
+            | "read_history"
+    )
+}
+
 /// Dispatches a lower-priority background job (scheduled routine or bot-to-bot handoff)
 /// onto `session_id`: starts immediately if idle, or queues politely behind any active
 /// user conversation (matching xAI's Grok Bot model). Returns `true` if queued.
@@ -433,7 +514,19 @@ async fn run_single_turn(
         }
     }
 
-    let (settings, workspace_str, model_id, mut messages, needs_title, is_persistent) = {
+    let (
+        settings,
+        workspace_str,
+        model_id,
+        bot_snap,
+        all_bots,
+        is_group,
+        entries_snap,
+        facts_snap,
+        log_snap,
+        needs_title,
+        is_persistent,
+    ) = {
         let guard = state.data.lock().expect("state mutex poisoned");
         let settings = guard.bootstrap.settings.clone();
         let session = guard
@@ -457,27 +550,49 @@ async fn run_single_turn(
             .or_else(|| bot.as_ref().map(|b| b.model.clone()))
             .filter(|m| !m.trim().is_empty())
             .unwrap_or_else(|| settings.default_model.clone());
-
-        let msgs = assemble_turn_messages(
-            &settings,
-            bot.as_ref(),
-            &guard.bootstrap.bots,
-            is_group,
-            &workspace_str,
-            &session.entries,
-            &guard.bootstrap.facts,
-            &guard.bootstrap.log,
-        );
+        let start_idx = session
+            .entries
+            .iter()
+            .rposition(|e| {
+                matches!(&e.body, EntryKindDto::Note { text } if text.starts_with("Compacted summary:"))
+            })
+            .unwrap_or(0);
+        let entries_snap = session.entries[start_idx..].to_vec();
         let needs_title =
             !is_persistent && (session.title == "New chat" || session.title.trim().is_empty());
         (
             settings,
             workspace_str,
             model_id,
-            msgs,
+            bot,
+            guard.bootstrap.bots.clone(),
+            is_group,
+            entries_snap,
+            guard.bootstrap.facts.clone(),
+            guard.bootstrap.log.clone(),
             needs_title,
             is_persistent,
         )
+    };
+
+    // Assemble turn messages (including disk attachment reads & base64 encoding) off-lock on blocking pool
+    let mut messages = {
+        let settings = settings.clone();
+        let workspace_str = workspace_str.clone();
+        tokio::task::spawn_blocking(move || {
+            assemble_turn_messages(
+                &settings,
+                bot_snap.as_ref(),
+                &all_bots,
+                is_group,
+                &workspace_str,
+                &entries_snap,
+                &facts_snap,
+                &log_snap,
+            )
+        })
+        .await
+        .map_err(|e| anyhow!("Failed to assemble turn messages: {e}"))?
     };
 
     // Auto-title new chats: the first words of the first message right away, then a
@@ -517,21 +632,54 @@ async fn run_single_turn(
     if providers::estimate_messages_tokens(&messages) >= auto_compact_threshold
         && compact_session(state.clone(), session_id).await.is_ok()
     {
-        let guard = state.data.lock().expect("state mutex poisoned");
-        if let Some(session) = guard.bootstrap.sessions.iter().find(|s| s.id == session_id) {
-            let bot = bot_id
-                .or(session.bot)
-                .and_then(|bid| guard.bootstrap.bots.iter().find(|b| b.id == bid).cloned());
-            messages = assemble_turn_messages(
-                &settings,
-                bot.as_ref(),
-                &guard.bootstrap.bots,
-                session.group_name.is_some(),
-                &workspace_str,
-                &session.entries,
-                &guard.bootstrap.facts,
-                &guard.bootstrap.log,
-            );
+        let reassemble_data = {
+            let guard = state.data.lock().expect("state mutex poisoned");
+            guard
+                .bootstrap
+                .sessions
+                .iter()
+                .find(|s| s.id == session_id)
+                .map(|session| {
+                    let bot = bot_id
+                        .or(session.bot)
+                        .and_then(|bid| guard.bootstrap.bots.iter().find(|b| b.id == bid).cloned());
+                    let start_idx = session
+                        .entries
+                        .iter()
+                        .rposition(|e| {
+                            matches!(&e.body, EntryKindDto::Note { text } if text.starts_with("Compacted summary:"))
+                        })
+                        .unwrap_or(0);
+                    (
+                        bot,
+                        guard.bootstrap.bots.clone(),
+                        session.group_name.is_some(),
+                        session.entries[start_idx..].to_vec(),
+                        guard.bootstrap.facts.clone(),
+                        guard.bootstrap.log.clone(),
+                    )
+                })
+        };
+        if let Some((bot, all_bots, is_group, entries_snap, facts_snap, log_snap)) = reassemble_data
+        {
+            let settings_c = settings.clone();
+            let ws_c = workspace_str.clone();
+            if let Ok(rebuilt) = tokio::task::spawn_blocking(move || {
+                assemble_turn_messages(
+                    &settings_c,
+                    bot.as_ref(),
+                    &all_bots,
+                    is_group,
+                    &ws_c,
+                    &entries_snap,
+                    &facts_snap,
+                    &log_snap,
+                )
+            })
+            .await
+            {
+                messages = rebuilt;
+            }
         }
     }
 
@@ -542,6 +690,7 @@ async fn run_single_turn(
     for remote in &mcp_tools {
         tool_defs.push(remote.definition.clone());
     }
+    tool_defs.sort_by(|a, b| a.name.cmp(&b.name));
 
     // Claude Code and Codex run the turn themselves, under the same permissions
     let (edit, run, web, _) = tools::session_permissions(&state, bot_id, true);
@@ -578,13 +727,13 @@ async fn run_single_turn(
         prune_stale_tool_outputs(&mut messages);
 
         let thinking_entry_id = state.next_id();
-        let mut thinking_started: Option<Instant> = None;
-        let mut emitted_thinking = false;
-        let state_ref = state.clone();
         let stream_enabled = settings.stream_replies;
+        let batch_state = std::sync::Arc::new(std::sync::Mutex::new(StreamBatch::new()));
+        let batch_cb = batch_state.clone();
+        let state_ref = state.clone();
 
         let response = providers::complete_streaming(
-            &state.http,
+            state.http(),
             &settings,
             &model_id,
             &messages,
@@ -592,49 +741,65 @@ async fn run_single_turn(
             Some(&cache_key),
             Some(&agent_turn),
             cancel,
-            move |delta| match delta {
-                StreamDelta::Thinking(chunk) => {
-                    if thinking_started.is_none() {
-                        thinking_started = Some(Instant::now());
-                    }
-                    emitted_thinking = true;
-                    state_ref.emit(BackendEvent::ThinkingChunk {
-                        session_id,
-                        entry_id: thinking_entry_id,
-                        chunk,
-                        bot_id,
-                    });
-                }
-                StreamDelta::Text(chunk) => {
-                    if emitted_thinking {
-                        if let Some(started) = thinking_started.take() {
-                            state_ref.emit(BackendEvent::ThinkingCompleted {
-                                session_id,
-                                entry_id: thinking_entry_id,
-                                elapsed_ms: Some(started.elapsed().as_millis() as u64),
-                            });
+            move |delta| {
+                let mut b = batch_cb.lock().unwrap_or_else(|p| p.into_inner());
+                match delta {
+                    StreamDelta::Thinking(chunk) => {
+                        if b.thinking_started.is_none() {
+                            b.thinking_started = Some(Instant::now());
+                        }
+                        b.emitted_thinking = true;
+                        b.pending_thinking.push_str(&chunk);
+                        if b.last_flush.elapsed() >= STREAM_FLUSH_INTERVAL
+                            || b.pending_thinking.len() >= STREAM_FLUSH_BYTES
+                        {
+                            b.flush_thinking(&state_ref, session_id, thinking_entry_id, bot_id);
                         }
                     }
-                    if stream_enabled {
-                        state_ref.emit(BackendEvent::TokenChunk {
-                            session_id,
-                            entry_id: reply_entry_id,
-                            chunk,
-                            bot_id,
-                        });
+                    StreamDelta::Text(chunk) => {
+                        if b.emitted_thinking {
+                            b.flush_thinking(&state_ref, session_id, thinking_entry_id, bot_id);
+                            if let Some(started) = b.thinking_started.take() {
+                                b.thinking_completed_emitted = true;
+                                state_ref.emit(BackendEvent::ThinkingCompleted {
+                                    session_id,
+                                    entry_id: thinking_entry_id,
+                                    elapsed_ms: Some(started.elapsed().as_millis() as u64),
+                                });
+                            }
+                        }
+                        if stream_enabled {
+                            b.pending_text.push_str(&chunk);
+                            if b.last_flush.elapsed() >= STREAM_FLUSH_INTERVAL
+                                || b.pending_text.len() >= STREAM_FLUSH_BYTES
+                            {
+                                b.flush_text(&state_ref, session_id, reply_entry_id, bot_id);
+                            }
+                        }
                     }
                 }
             },
         )
         .await?;
 
+        let thinking_already_completed = {
+            let mut b = batch_state.lock().unwrap_or_else(|p| p.into_inner());
+            b.flush_thinking(&state, session_id, thinking_entry_id, bot_id);
+            if stream_enabled {
+                b.flush_text(&state, session_id, reply_entry_id, bot_id);
+            }
+            b.thinking_completed_emitted
+        };
+
         if !response.thinking.is_empty() {
             let elapsed_ms = Some(response.usage.elapsed_ms);
-            state.emit(BackendEvent::ThinkingCompleted {
-                session_id,
-                entry_id: thinking_entry_id,
-                elapsed_ms,
-            });
+            if !thinking_already_completed {
+                state.emit(BackendEvent::ThinkingCompleted {
+                    session_id,
+                    entry_id: thinking_entry_id,
+                    elapsed_ms,
+                });
+            }
             state.record_entry(
                 session_id,
                 EntryDto {
@@ -697,38 +862,89 @@ async fn run_single_turn(
         }
 
         // Images and PDFs the tools opened, shown to the model after the results
-        let mut seen: Vec<crate::providers::Media> = Vec::new();
-        for tc in &response.tool_calls {
+        let mut seen_paths: Vec<String> = Vec::new();
+        let all_parallel_safe = response.tool_calls.len() > 1
+            && response
+                .tool_calls
+                .iter()
+                .all(|tc| is_parallel_safe_tool(&tc.name));
+
+        if all_parallel_safe {
             if *cancel.borrow() {
                 return Err(anyhow!("Cancelled"));
             }
-            let sig = format!("{}:{}", tc.name, tc.arguments);
-            if sig == last_tool_sig {
-                repeat_count = repeat_count.saturating_add(1);
-            } else {
-                last_tool_sig = sig;
-                repeat_count = 1;
+            let mut batch_futs = Vec::with_capacity(response.tool_calls.len());
+            for tc in &response.tool_calls {
+                let sig = format!("{}:{}", tc.name, tc.arguments);
+                if sig == last_tool_sig {
+                    repeat_count = repeat_count.saturating_add(1);
+                } else {
+                    last_tool_sig = sig;
+                    repeat_count = 1;
+                }
+                let duplicate = repeat_count >= 3;
+                let mut rx = cancel.clone();
+                let ctx_ref = &tool_ctx;
+                batch_futs.push(async move {
+                    if duplicate {
+                        return (
+                            tc,
+                            "Duplicate tool call detected (identical arguments 3 times in a row). Use the previous output or try a different approach.".to_string(),
+                        );
+                    }
+                    let out = tools::execute_tool(ctx_ref, &tc.name, &tc.arguments, &mut rx).await;
+                    (tc, out)
+                });
             }
-            if repeat_count >= 3 {
+            let results = futures::future::join_all(batch_futs).await;
+            for (tc, result_text) in results {
+                if let Some(path) = result_text.lines().find_map(|l| l.strip_prefix(tools::SHOWN)) {
+                    seen_paths.push(path.trim().to_string());
+                }
                 messages.push(ChatMessage::Tool {
                     tool_call_id: tc.id.clone(),
                     name: tc.name.clone(),
-                    content: "Duplicate tool call detected (identical arguments 3 times in a row). Use the previous output or try a different approach.".into(),
+                    content: result_text,
                 });
-                continue;
             }
-            let result_text = tools::execute_tool(&tool_ctx, &tc.name, &tc.arguments, cancel).await;
-            if let Some(path) = result_text.lines().find_map(|l| l.strip_prefix(tools::SHOWN)) {
-                seen.extend(crate::attachments::gather(&[path.trim().to_string()]).1);
+        } else {
+            for tc in &response.tool_calls {
+                if *cancel.borrow() {
+                    return Err(anyhow!("Cancelled"));
+                }
+                let sig = format!("{}:{}", tc.name, tc.arguments);
+                if sig == last_tool_sig {
+                    repeat_count = repeat_count.saturating_add(1);
+                } else {
+                    last_tool_sig = sig;
+                    repeat_count = 1;
+                }
+                if repeat_count >= 3 {
+                    messages.push(ChatMessage::Tool {
+                        tool_call_id: tc.id.clone(),
+                        name: tc.name.clone(),
+                        content: "Duplicate tool call detected (identical arguments 3 times in a row). Use the previous output or try a different approach.".into(),
+                    });
+                    continue;
+                }
+                let result_text = tools::execute_tool(&tool_ctx, &tc.name, &tc.arguments, cancel).await;
+                if let Some(path) = result_text.lines().find_map(|l| l.strip_prefix(tools::SHOWN)) {
+                    seen_paths.push(path.trim().to_string());
+                }
+                messages.push(ChatMessage::Tool {
+                    tool_call_id: tc.id.clone(),
+                    name: tc.name.clone(),
+                    content: result_text,
+                });
             }
-            messages.push(ChatMessage::Tool {
-                tool_call_id: tc.id.clone(),
-                name: tc.name.clone(),
-                content: result_text,
-            });
         }
-        if !seen.is_empty() {
-            messages.push(ChatMessage::User("[What read_file opened]".into(), seen));
+        if !seen_paths.is_empty() {
+            let seen = tokio::task::spawn_blocking(move || crate::attachments::gather(&seen_paths).1)
+                .await
+                .unwrap_or_default();
+            if !seen.is_empty() {
+                messages.push(ChatMessage::User("[What read_file opened]".into(), seen));
+            }
         }
 
         // Steer check right after tool step boundary!
@@ -917,7 +1133,7 @@ Assistant: {}",
         ];
         let (_tx, mut rx) = watch::channel(false);
         let resp = match providers::complete_streaming(
-            &state.http,
+            state.http(),
             &settings,
             &model,
             &req_msgs,
@@ -985,8 +1201,6 @@ fn clean_title(raw: &str) -> Option<String> {
 /// Phrases are matched as whole words and skipped when negated ("no thanks",
 /// "not fixed", "isn't finished").
 fn bot_reaction_for(user_text: &str, reply: &str) -> Option<&'static str> {
-    let user = user_text.to_lowercase();
-    let reply = reply.to_lowercase();
     const GRATITUDE: [&str; 9] = [
         "thank",
         "thanks",
@@ -1009,9 +1223,11 @@ fn bot_reaction_for(user_text: &str, reply: &str) -> Option<&'static str> {
     const QUESTION: [&str; 3] = ["would you like", "should i", "shall i"];
 
     let any = |text: &str, needles: &[&str]| needles.iter().any(|n| mentions(text, n));
+    let user = user_text.to_lowercase();
     if any(&user, &GRATITUDE) {
         return Some("❤️");
     }
+    let reply = reply.to_lowercase();
     if APOLOGY.iter().any(|n| contains_phrase(&reply, n)) {
         return Some("🙏");
     }
@@ -1161,7 +1377,7 @@ pub async fn run_subagent(
         let sub_cache_key = format!("nil-agent-sub-{sub_id}");
         let response = tokio::select! {
             res = providers::complete_streaming(
-                &state.http,
+                state.http(),
                 &settings,
                 &model_id,
                 &messages,
@@ -1395,7 +1611,7 @@ pub async fn compact_session(state: Arc<AppState>, session_id: u32) -> Result<()
     let (_tx, mut rx) = watch::channel(false);
     let cache_key = format!("nil-agent-s{session_id}");
     let raw_summary = match providers::complete_streaming(
-        &state.http,
+        state.http(),
         &settings,
         &model_id,
         &append_messages,
@@ -1576,7 +1792,7 @@ async fn extract_memory_facts_with_utility(
     ];
     let (_tx, mut rx) = watch::channel(false);
     match providers::complete_streaming(
-        &state.http,
+        state.http(),
         settings,
         model,
         &messages,

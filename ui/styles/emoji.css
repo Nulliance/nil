@@ -24,6 +24,7 @@
   align-content: start;
   height: 216px;
   overflow-y: auto;
+  contain: strict;
 }
 
 .emoji__choice {

@@ -16,6 +16,7 @@
   width: var(--lamp-long);
   height: var(--lamp-thick);
   overflow: hidden;
+  contain: layout style paint;
   border-radius: var(--radius-xs);
   background: var(--fill-lamp);
   box-shadow: var(--edge-lamp);
@@ -54,6 +55,7 @@
   background: linear-gradient(90deg, transparent, rgb(var(--tint)) 50%, transparent);
   box-shadow: none;
   animation: lamp-travel var(--sweep) var(--ease) infinite;
+  will-change: transform;
 }
 
 @keyframes lamp-travel {
