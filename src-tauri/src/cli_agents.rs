@@ -468,6 +468,7 @@ pub fn upgrade_saved_models_cow(raw: &str) -> std::borrow::Cow<'_, str> {
 /// Picker IDs saved before the programs' models were listed by name: Claude
 /// Code's aliases, and Codex's "whatever it defaults to". Each becomes the model
 /// it stood for, so saved chats, bots and settings keep working and show it.
+#[cfg(test)]
 pub fn upgrade_saved_models(raw: &str) -> String {
     upgrade_saved_models_cow(raw).into_owned()
 }
