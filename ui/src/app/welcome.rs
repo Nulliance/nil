@@ -215,8 +215,8 @@ fn Look(store: Store, appearance: Appearance, steps: Steps, finish: Callback<()>
                     </div>
                     <p class="welcome__hint">
                         {move || match appearance.skin.get() {
-                            crate::theme::Skin::Default => "Lit plates and light along the edges.",
                             crate::theme::Skin::Modern => "Neutral surfaces and hairline borders.",
+                            crate::theme::Skin::Classic => "Lit plates and light along the edges.",
                         }}
                     </p>
                 </section>

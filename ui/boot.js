@@ -12,7 +12,9 @@
           : !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches);
     r.setAttribute("data-theme", light ? "light" : "dark");
     var skin = localStorage.getItem("null-agent.skin");
-    r.setAttribute("data-skin", skin === "Modern" ? "modern" : "default");
+    // "Default" is what the classic skin was saved as while it was the default
+    var classic = skin === "Classic" || skin === "Default";
+    r.setAttribute("data-skin", classic ? "classic" : "modern");
     var palette = localStorage.getItem("null-agent.palette") || "Standard";
     r.setAttribute("data-palette", palette.toLowerCase());
     var rail = parseFloat(localStorage.getItem("null-agent.rail-width") || "");

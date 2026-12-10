@@ -1,6 +1,6 @@
 //! Consistency is a rule of this kit, so it is checked rather than trusted:
-//! only the token files, one for the default skin, one for each other and one
-//! for the color palettes, may invent colors, type, radii or timing.
+//! only the token files, the base one, one for each further skin and one for
+//! the color palettes, may invent colors, type, radii or timing.
 
 use std::{fs, path::Path};
 

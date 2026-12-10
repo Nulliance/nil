@@ -29,22 +29,22 @@ choose.
 <table>
   <tr>
     <td align="center">
-      <img src="docs/screenshot-dark.png" alt="The Nil Agent dashboard in the Default skin (dark mode)">
-      <br><sub><b>Default</b> skin — Dark</sub>
-    </td>
-    <td align="center">
-      <img src="docs/screenshot-light.png" alt="The Nil Agent dashboard in the Default skin (light mode)">
-      <br><sub><b>Default</b> skin — Light</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center">
       <img src="docs/screenshot-modern-dark.png" alt="The Nil Agent dashboard in the Modern skin (dark mode)">
       <br><sub><b>Modern</b> skin — Dark</sub>
     </td>
     <td align="center">
       <img src="docs/screenshot-modern-light.png" alt="The Nil Agent dashboard in the Modern skin (light mode)">
       <br><sub><b>Modern</b> skin — Light</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center">
+      <img src="docs/screenshot-dark.png" alt="The Nil Agent dashboard in the Classic skin (dark mode)">
+      <br><sub><b>Classic</b> skin — Dark</sub>
+    </td>
+    <td align="center">
+      <img src="docs/screenshot-light.png" alt="The Nil Agent dashboard in the Classic skin (light mode)">
+      <br><sub><b>Classic</b> skin — Light</sub>
     </td>
   </tr>
 </table>
@@ -393,7 +393,9 @@ instructions come on top of them.
 
 ## Appearance, tray and shortcuts
 
-- **Theme:** System, Light or Dark. **Skin:** Default or Modern.
+- **Theme:** System, Light or Dark. **Skin:** Modern (the default) or Classic.
+- **Color:** Standard, Indigo, Ocean, Forest, Plum or Sand, each in light and dark.
+- **Background:** your own picture behind the main area.
 - **Tray:** the app can keep running in the system tray, and start at login.
   Both are optional, in **Settings → General & appearance**.
 - **Notifications:** for permission requests, finished schedules and faults,

@@ -2,7 +2,7 @@
 //! for the main area. The app follows the system until a mode is chosen, and
 //! every choice is kept for next time.
 //! Colors, shape and type live in `styles/tokens.css`, selected by
-//! `data-theme`, in a further token file for each skin but the default,
+//! `data-theme`, in a further token file for each skin but the classic one,
 //! selected by `data-skin`, and in `tokens-palettes.css`, selected by
 //! `data-palette`.
 
@@ -32,13 +32,26 @@ pub const THEMES: [(&str, Theme); 3] = [
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum Skin {
-    #[default]
-    Default,
     /// A clean, modern desktop skin.
+    #[default]
     Modern,
+    /// Lit plates and light along the edges.
+    Classic,
 }
 
-pub const SKINS: [(&str, Skin); 2] = [("Default", Skin::Default), ("Modern", Skin::Modern)];
+pub const SKINS: [(&str, Skin); 2] = [("Modern", Skin::Modern), ("Classic", Skin::Classic)];
+
+/// Where the chosen skin is kept.
+const SKIN: &str = "null-agent.skin";
+
+/// The classic skin was saved as "Default" while it was the default one.
+fn rename_saved_skin() {
+    if let Some(storage) = window().local_storage().ok().flatten() {
+        if storage.get_item(SKIN).ok().flatten().as_deref() == Some("Default") {
+            let _ = storage.set_item(SKIN, "Classic");
+        }
+    }
+}
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum Palette {
@@ -107,8 +120,8 @@ pub const THEME_CHOICES: [(&str, Glyph, Theme); 3] = [
 
 /// The skins, each with its sign, as buttons offer them.
 pub const SKIN_CHOICES: [(&str, Glyph, Skin); 2] = [
-    ("Default", Glyph::Plate, Skin::Default),
     ("Modern", Glyph::Square, Skin::Modern),
+    ("Classic", Glyph::Plate, Skin::Classic),
 ];
 
 /// How the app looks, as chosen.
@@ -171,7 +184,8 @@ pub async fn read_backdrop(file: web_sys::File) -> Option<String> {
 /// step with it.
 pub fn use_appearance() -> Appearance {
     let theme = remembered("null-agent.mode", &THEMES);
-    let skin = remembered("null-agent.skin", &SKINS);
+    rename_saved_skin();
+    let skin = remembered(SKIN, &SKINS);
     let palette = remembered("null-agent.palette", &PALETTES);
     let veil = remembered("null-agent.veil", &VEILS);
     let backdrop = RwSignal::new(
@@ -194,8 +208,8 @@ pub fn use_appearance() -> Appearance {
         mark_document(
             "data-skin",
             match chosen_skin {
-                Skin::Default => "default",
                 Skin::Modern => "modern",
+                Skin::Classic => "classic",
             },
         );
         mark_document("data-palette", &palette_mark(colors));
