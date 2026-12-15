@@ -1,7 +1,7 @@
 //! Multi-provider streaming LLM client: Anthropic Messages API, OpenAI /
 //! OpenAI-compatible / OpenCode Go / Ollama / LM Studio Chat Completions, and Google Gemini.
 
-use std::{borrow::Cow, sync::Arc, time::{Duration, Instant}};
+use std::{sync::Arc, time::{Duration, Instant}};
 
 use anyhow::{anyhow, Result};
 use futures::StreamExt;
@@ -14,6 +14,11 @@ use crate::protocol::{
     ProviderKind, ReasoningEffort, UsageStats, CLAUDE_CODE_ID, CODEX_ID, OPENCODE_GO_ID,
 };
 use crate::cli_agents::{self, AgentTurn, CLAUDE_CODE_PREFIX, CODEX_PREFIX};
+
+mod payloads;
+use payloads::{
+    build_anthropic_payload, build_gemini_payload, build_ollama_payload, build_openai_payload,
+};
 
 /// UI model IDs for OpenCode Go carry this prefix (OpenCode's own `opencode-go/<model-id>`
 /// form) so they never collide with the same model offered directly by Anthropic or OpenAI.
@@ -734,93 +739,6 @@ fn ollama_num_ctx(settings: &AppSettings, model_id: &str) -> u32 {
 /// Below this a model cannot hold even the system prompt and its tools.
 const OLLAMA_MIN_CONTEXT: u32 = 2_048;
 
-fn build_ollama_payload(
-    route: &ResolvedRoute,
-    messages: &[ChatMessage],
-    tools: &[ToolDefinition],
-    temperature: f32,
-    max_tokens: u32,
-    num_ctx: u32,
-) -> Value {
-    let api_messages: Vec<Value> = messages
-        .iter()
-        .map(|m| match m {
-            ChatMessage::System(s) => json!({ "role": "system", "content": s }),
-            ChatMessage::User(s, media) => {
-                let mut obj = json!({ "role": "user", "content": with_unread(s, media, false) });
-                let images: Vec<&str> = media
-                    .iter()
-                    .filter(|m| m.is_image())
-                    .map(|m| m.data.as_ref())
-                    .collect();
-                if !images.is_empty() {
-                    obj["images"] = json!(images);
-                }
-                obj
-            }
-            ChatMessage::Assistant {
-                text,
-                reasoning,
-                tool_calls,
-            } => {
-                let mut obj = json!({ "role": "assistant", "content": text });
-                if let Some(thought) = reasoning.as_deref().filter(|r| !r.is_empty()) {
-                    obj["thinking"] = json!(thought);
-                }
-                if !tool_calls.is_empty() {
-                    // Ollama takes the arguments as an object, not as text
-                    let calls: Vec<Value> = tool_calls
-                        .iter()
-                        .map(|tc| {
-                            let arguments = serde_json::from_str::<Value>(&tc.arguments)
-                                .ok()
-                                .filter(Value::is_object)
-                                .unwrap_or_else(|| json!({}));
-                            json!({ "function": { "name": tc.name, "arguments": arguments } })
-                        })
-                        .collect();
-                    obj["tool_calls"] = Value::Array(calls);
-                }
-                obj
-            }
-            ChatMessage::Tool { name, content, .. } => json!({
-                "role": "tool",
-                "tool_name": name,
-                "content": content,
-            }),
-        })
-        .collect();
-
-    let mut body = json!({
-        "model": route.model,
-        "messages": [],
-        "stream": true,
-        "options": {
-            "num_ctx": num_ctx,
-            "num_predict": max_tokens,
-            "temperature": temperature,
-        },
-    });
-    body["messages"] = Value::Array(api_messages);
-    if !tools.is_empty() {
-        let defs: Vec<Value> = tools
-            .iter()
-            .map(|t| {
-                json!({
-                    "type": "function",
-                    "function": {
-                        "name": t.name,
-                        "description": t.description,
-                        "parameters": t.parameters,
-                    }
-                })
-            })
-            .collect();
-        body["tools"] = Value::Array(defs);
-    }
-    body
-}
-
 /// A reply from Ollama as it arrives, one JSON object per line.
 #[derive(Default)]
 struct OllamaReply {
@@ -941,9 +859,7 @@ where
 {
     let url = format!("{}/api/chat", ollama_root(&route.base_url));
     let mut body = build_ollama_payload(route, messages, tools, temperature, max_tokens, num_ctx);
-    if let Some(level) = ollama_think(&route.model, reasoning) {
-        body["think"] = json!(level);
-    }
+    body.think = ollama_think(&route.model, reasoning);
 
     let mut req = http.post(&url).json(&body);
     drop(body);
@@ -1215,79 +1131,7 @@ where
         route.base_url, route.model
     );
 
-    let mut system_parts = Vec::new();
-    let mut contents = Vec::new();
-
-    for msg in messages {
-        match msg {
-            ChatMessage::System(s) => system_parts.push(s.as_str()),
-            ChatMessage::User(s, media) => {
-                let mut parts: Vec<Value> = media
-                    .iter()
-                    .map(|m| json!({ "inline_data": { "mime_type": m.mime, "data": m.data.as_ref() } }))
-                    .collect();
-                parts.push(json!({ "text": s }));
-                contents.push(multipart_message("user", "parts", parts));
-            }
-            ChatMessage::Assistant { text, tool_calls, .. } => {
-                let mut parts = Vec::new();
-                if !text.is_empty() {
-                    parts.push(json!({ "text": text }));
-                }
-                for tc in tool_calls {
-                    let args: Value =
-                        serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
-                    parts.push(json!({
-                        "functionCall": { "name": tc.name, "args": args }
-                    }));
-                }
-                contents.push(multipart_message("model", "parts", parts));
-            }
-            ChatMessage::Tool { name, content, .. } => {
-                contents.push(json!({
-                    "role": "user",
-                    "parts": [{
-                        "functionResponse": {
-                            "name": name,
-                            "response": { "result": content }
-                        }
-                    }]
-                }));
-            }
-        }
-    }
-
-    let mut body = json!({
-        "contents": [],
-        "generationConfig": {
-            "temperature": temperature,
-            "maxOutputTokens": max_tokens,
-        }
-    });
-    body["contents"] = Value::Array(contents);
-    if let Some(thinking) = gemini_thinking(&route.model, reasoning) {
-        body["generationConfig"]["thinkingConfig"] = thinking;
-    }
-    if !system_parts.is_empty() {
-        body["systemInstruction"] = json!({
-            "parts": [{ "text": system_parts.join("\n\n") }]
-        });
-    }
-    if !tools.is_empty() {
-        let decls: Vec<Value> = tools
-            .iter()
-            .map(|t| {
-                json!({
-                    "name": t.name,
-                    "description": t.description,
-                    "parameters": t.parameters,
-                })
-            })
-            .collect();
-        body["tools"] = json!([{}]);
-        body["tools"][0]["functionDeclarations"] = Value::Array(decls);
-    }
-
+    let body = build_gemini_payload(route, messages, tools, temperature, max_tokens, reasoning);
     let req = http
         .post(&url)
         .header("x-goog-api-key", &route.api_key)
@@ -1456,7 +1300,8 @@ pub async fn test_provider(
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
             if status.is_success() {
-                let models = parse_models_list(&text);
+                let catalog = model_catalog(&text);
+                let models = parse_models_list(&catalog);
                 let msg = if models.is_empty() {
                     "Connected".into()
                 } else {
@@ -1468,7 +1313,7 @@ pub async fn test_provider(
                     models,
                     latency_ms,
                     named_models: Vec::new(),
-                    windows: parse_model_windows(&text, ""),
+                    windows: parse_model_windows(&catalog, ""),
                 }
             } else {
                 ConnectionCheck {
@@ -1533,9 +1378,10 @@ async fn test_opencode_go(http: &reqwest::Client, api_key: &str, base: &str) -> 
     let (named_models, windows) = match listed {
         Ok(resp) if resp.status().is_success() => {
             let text = resp.text().await.unwrap_or_default();
+            let catalog = model_catalog(&text);
             (
-                parse_opencode_go_models(&text),
-                parse_model_windows(&text, GO_MODEL_PREFIX),
+                parse_opencode_go_models(&catalog),
+                parse_model_windows(&catalog, GO_MODEL_PREFIX),
             )
         }
         Ok(resp) => {
@@ -1597,13 +1443,15 @@ pub async fn discover_local_models(
             Ok(resp) if resp.status().is_success() => {
                 let latency_ms = Some(started.elapsed().as_millis() as u64);
                 let text = resp.text().await.unwrap_or_default();
-                let models = parse_models_list(&text);
+                let catalog = model_catalog(&text);
+                let models = parse_models_list(&catalog);
                 let windows = if config.protocol == LocalProtocol::Ollama
                     && url.ends_with("/api/tags")
                 {
+                    drop(catalog);
                     ollama_windows(http, config, &models).await
                 } else {
-                    parse_model_windows(&text, "")
+                    parse_model_windows(&catalog, "")
                 };
                 let msg = if models.is_empty() {
                     "Connected · no models loaded".into()
@@ -1651,11 +1499,8 @@ const GO_MODEL_PREFIX: &str = "opencode-go/";
 /// `context_window`, `loaded_context_length` or `max_context_length` (LM
 /// Studio), `inputTokenLimit` (Google) or `max_input_tokens`. Models that give
 /// none are left out, and take the fallback from Settings.
-fn parse_model_windows(raw: &str, prefix: &str) -> std::collections::BTreeMap<String, u32> {
+fn parse_model_windows(v: &Value, prefix: &str) -> std::collections::BTreeMap<String, u32> {
     let mut out = std::collections::BTreeMap::new();
-    let Ok(v) = serde_json::from_str::<Value>(raw) else {
-        return out;
-    };
     let items = v
         .get("data")
         .and_then(Value::as_array)
@@ -1672,20 +1517,25 @@ fn parse_model_windows(raw: &str, prefix: &str) -> std::collections::BTreeMap<St
         else {
             continue;
         };
-        let window = [
-            "/limit/context",
-            "/loaded_context_length",
-            "/context_length",
-            "/context_window",
-            "/max_context_length",
-            "/inputTokenLimit",
-            "/max_input_tokens",
-            "/top_provider/context_length",
-        ]
-        .iter()
-        .find_map(|at| item.pointer(at).and_then(Value::as_u64))
-        .filter(|tokens| *tokens > 0)
-        .map(|tokens| tokens.min(u64::from(u32::MAX)) as u32);
+        let window = item
+            .get("limit")
+            .and_then(|v| v.get("context"))
+            .and_then(Value::as_u64)
+            .or_else(|| {
+                [
+                    "loaded_context_length",
+                    "context_length",
+                    "context_window",
+                    "max_context_length",
+                    "inputTokenLimit",
+                    "max_input_tokens",
+                ]
+                .iter()
+                .find_map(|key| item.get(*key).and_then(Value::as_u64))
+            })
+            .or_else(|| item.get("top_provider")?.get("context_length")?.as_u64())
+            .filter(|tokens| *tokens > 0)
+            .map(|tokens| tokens.min(u64::from(u32::MAX)) as u32);
         if let Some(tokens) = window {
             out.insert(format!("{prefix}{id}"), tokens);
         }
@@ -1693,10 +1543,13 @@ fn parse_model_windows(raw: &str, prefix: &str) -> std::collections::BTreeMap<St
     out
 }
 
-fn parse_models_list(raw: &str) -> Vec<String> {
-    let Ok(v) = serde_json::from_str::<Value>(raw) else {
-        return Vec::new();
-    };
+// Share one parse between the picker and context-window discovery. A malformed
+// catalog still behaves as an empty list with no known context lengths.
+fn model_catalog(raw: &str) -> Value {
+    serde_json::from_str(raw).unwrap_or(Value::Null)
+}
+
+fn parse_models_list(v: &Value) -> Vec<String> {
     let mut out = Vec::new();
     // OpenAI / Anthropic: { data: [{ id: "..." }] }
     if let Some(arr) = v.get("data").and_then(Value::as_array) {
@@ -1728,16 +1581,12 @@ fn parse_models_list(raw: &str) -> Vec<String> {
 /// chat models only: decision and embedding models can't hold a conversation, and free
 /// (zero-cost) chat models answer 403 outside OpenCode's own apps
 /// (https://opencode.ai/docs/console/api/inference).
-fn parse_opencode_go_models(raw: &str) -> Vec<NamedModel> {
-    let Ok(v) = serde_json::from_str::<Value>(raw) else {
-        return Vec::new();
-    };
+fn parse_opencode_go_models(v: &Value) -> Vec<NamedModel> {
     let Some(items) = v.get("data").and_then(Value::as_array) else {
         return Vec::new();
     };
     let price = |item: &Value, side: &str| {
-        item.pointer(&format!("/cost/text/{side}/price"))
-            .and_then(Value::as_f64)
+        item.get("cost")?.get("text")?.get(side)?.get("price")?.as_f64()
     };
     items
         .iter()
@@ -1862,373 +1711,6 @@ fn openai_reasons(model: &str) -> bool {
         .is_some_and(|major| major >= 5)
 }
 
-/// The words of a message, with a note for each PDF the model cannot be sent.
-fn with_unread<'a>(text: &'a str, media: &[Media], reads_pdf: bool) -> Cow<'a, str> {
-    let mut out = Cow::Borrowed(text);
-    if !reads_pdf {
-        for m in media.iter().filter(|m| !m.is_image()) {
-            out.to_mut().push_str(&format!(
-                "\n\n[{} is a PDF this model cannot be sent; read it with your tools if you can.]",
-                m.name
-            ));
-        }
-    }
-    out
-}
-
-/// Move the already-built array into the message. Passing a Vec<Value> to
-/// json! would serialize the whole subtree again, including any attachments.
-fn multipart_message(role: &str, field: &str, parts: Vec<Value>) -> Value {
-    let mut message = json!({ "role": role });
-    message[field] = Value::Array(parts);
-    message
-}
-
-// Borrow prompt text, tool schemas and media while reqwest serializes the request.
-// Fields intentionally follow serde_json::Value's original sorted key order:
-// identical messages and schemas must keep their cache prefixes byte for byte.
-mod chat_completions {
-    use super::*;
-
-    #[derive(Serialize)]
-    struct Request<'a> {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        max_completion_tokens: Option<u32>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        max_tokens: Option<u32>,
-        messages: Vec<Message<'a>>,
-        model: &'a str,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        prompt_cache_key: Option<&'a str>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        reasoning_effort: Option<&'static str>,
-        stream: bool,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        stream_options: Option<Value>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        temperature: Option<Value>,
-        #[serde(skip_serializing_if = "Vec::is_empty")]
-        tools: Vec<Tool<'a>>,
-    }
-
-    #[derive(Serialize)]
-    #[serde(untagged)]
-    enum Message<'a> {
-        Text {
-            content: &'a str,
-            role: &'static str,
-        },
-        Multipart {
-            content: Vec<Part<'a>>,
-            role: &'static str,
-        },
-        Assistant {
-            content: Option<&'a str>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            reasoning_content: Option<&'a str>,
-            role: &'static str,
-            #[serde(skip_serializing_if = "Vec::is_empty")]
-            tool_calls: Vec<Call<'a>>,
-        },
-        Result {
-            content: &'a str,
-            name: &'a str,
-            role: &'static str,
-            tool_call_id: &'a str,
-        },
-    }
-
-    #[derive(Serialize)]
-    struct Call<'a> {
-        function: Arguments<'a>,
-        id: &'a str,
-        r#type: &'static str,
-    }
-
-    #[derive(Serialize)]
-    struct Arguments<'a> {
-        arguments: &'a str,
-        name: &'a str,
-    }
-
-    #[derive(Serialize)]
-    struct Tool<'a> {
-        function: Schema<'a>,
-        r#type: &'static str,
-    }
-
-    #[derive(Serialize)]
-    struct Schema<'a> {
-        description: &'a str,
-        name: &'a str,
-        parameters: &'a Value,
-    }
-
-    #[derive(Serialize)]
-    #[serde(untagged)]
-    enum Part<'a> {
-        Text { text: Cow<'a, str>, r#type: &'static str },
-        Image { image_url: ImageUrl<'a>, r#type: &'static str },
-        File { file: File<'a>, r#type: &'static str },
-    }
-
-    #[derive(Serialize)]
-    struct ImageUrl<'a> {
-        url: Address<'a>,
-    }
-
-    #[derive(Serialize)]
-    struct File<'a> {
-        file_data: Address<'a>,
-        filename: &'a str,
-    }
-
-    struct Address<'a>(&'a Media);
-
-    impl Serialize for Address<'_> {
-        fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-            // serde_json writes the three fragments directly into the escaped JSON string.
-            serializer.collect_str(&format_args!("data:{};base64,{}", self.0.mime, self.0.data))
-        }
-    }
-
-    fn message(input: &ChatMessage, reads_pdf: bool) -> Message<'_> {
-        match input {
-            ChatMessage::System(s) => Message::Text { content: s, role: "system" },
-            ChatMessage::User(s, media) if media.is_empty() => {
-                Message::Text { content: s, role: "user" }
-            }
-            ChatMessage::User(s, media) => {
-                let mut content = Vec::with_capacity(media.len() + 1);
-                content.push(Part::Text { text: with_unread(s, media, reads_pdf), r#type: "text" });
-                for m in media {
-                    if m.is_image() {
-                        content.push(Part::Image {
-                            image_url: ImageUrl { url: Address(m) },
-                            r#type: "image_url",
-                        });
-                    } else if reads_pdf {
-                        content.push(Part::File {
-                            file: File { file_data: Address(m), filename: &m.name },
-                            r#type: "file",
-                        });
-                    }
-                }
-                Message::Multipart { content, role: "user" }
-            }
-            ChatMessage::Assistant { text, reasoning, tool_calls } => Message::Assistant {
-                content: (!text.is_empty() || tool_calls.is_empty()).then_some(text),
-                reasoning_content: reasoning.as_deref().filter(|r| !r.is_empty()),
-                role: "assistant",
-                tool_calls: tool_calls.iter().map(|tc| Call {
-                    function: Arguments { arguments: &tc.arguments, name: &tc.name },
-                    id: &tc.id,
-                    r#type: "function",
-                }).collect(),
-            },
-            ChatMessage::Tool { tool_call_id, name, content } => Message::Result {
-                content,
-                name,
-                role: "tool",
-                tool_call_id,
-            },
-        }
-    }
-
-    pub(super) fn build_openai_payload<'a>(
-        route: &'a ResolvedRoute,
-        messages: &'a [ChatMessage],
-        tools: &'a [ToolDefinition],
-        cache_key: Option<&'a str>,
-        temperature: f32,
-        max_tokens: u32,
-        reasoning: ReasoningEffort,
-    ) -> impl Serialize + 'a {
-        let openai = route.kind == ProviderKind::OpenAi;
-        let reasons = openai && openai_reasons(&route.model);
-        Request {
-            max_completion_tokens: reasons.then_some(max_tokens),
-            max_tokens: (!reasons).then_some(max_tokens),
-            messages: messages.iter().map(|m| message(m, openai)).collect(),
-            model: &route.model,
-            prompt_cache_key: cache_key.filter(|k| openai && !k.is_empty()),
-            reasoning_effort: reasons.then_some(match reasoning {
-                ReasoningEffort::Off | ReasoningEffort::Low => "low",
-                ReasoningEffort::Medium => "medium",
-                ReasoningEffort::High => "high",
-            }),
-            stream: true,
-            stream_options: (!route.is_local).then(|| json!({ "include_usage": true })),
-            // Go and reasoning models use their own defaults. Retain the same
-            // serde_json number representation as the original f32 -> Value.
-            temperature: (route.kind != ProviderKind::OpenCodeGo && !reasons)
-                .then(|| json!(temperature)),
-            tools: tools.iter().map(|t| Tool {
-                function: Schema {
-                    description: &t.description,
-                    name: &t.name,
-                    parameters: &t.parameters,
-                },
-                r#type: "function",
-            }).collect(),
-        }
-    }
-}
-
-use chat_completions::build_openai_payload;
-
-/// Builds an Anthropic Messages API request with up to 4 ephemeral `cache_control`
-/// breakpoints following OpenCode & Anthropic prefix caching hierarchy:
-/// 1. Last tool definition (Tools layer)
-/// 2. Last system prompt block (System layer)
-/// 3 & 4. Last two user / tool_result turns (Sliding conversation history layer)
-fn build_anthropic_payload(
-    route: &ResolvedRoute,
-    messages: &[ChatMessage],
-    tools: &[ToolDefinition],
-    temperature: f32,
-    max_tokens: u32,
-    reasoning: ReasoningEffort,
-) -> Value {
-    let mut system_blocks: Vec<Value> = Vec::new();
-    let mut api_messages: Vec<Value> = Vec::new();
-
-    for msg in messages {
-        match msg {
-            ChatMessage::System(s) if !s.trim().is_empty() => {
-                system_blocks.push(json!({ "type": "text", "text": s }));
-            }
-            ChatMessage::System(_) => {}
-            ChatMessage::User(s, media) => {
-                // Images and documents first, as Anthropic advises, then the words
-                let mut blocks: Vec<Value> = media
-                    .iter()
-                    .map(|m| {
-                        json!({
-                            "type": if m.is_image() { "image" } else { "document" },
-                            "source": { "type": "base64", "media_type": m.mime, "data": m.data.as_ref() },
-                        })
-                    })
-                    .collect();
-                blocks.push(json!({ "type": "text", "text": s }));
-                api_messages.push(multipart_message("user", "content", blocks));
-            }
-            ChatMessage::Assistant {
-                text, tool_calls, ..
-            } => {
-                let mut blocks = Vec::new();
-                if !text.is_empty() {
-                    blocks.push(json!({ "type": "text", "text": text }));
-                }
-                for tc in tool_calls {
-                    let input: Value =
-                        serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
-                    blocks.push(json!({
-                        "type": "tool_use",
-                        "id": tc.id,
-                        "name": tc.name,
-                        "input": input,
-                    }));
-                }
-                if blocks.is_empty() {
-                    blocks.push(json!({ "type": "text", "text": "" }));
-                }
-                api_messages.push(multipart_message("assistant", "content", blocks));
-            }
-            ChatMessage::Tool {
-                tool_call_id,
-                content,
-                ..
-            } => {
-                let block = json!({
-                    "type": "tool_result",
-                    "tool_use_id": tool_call_id,
-                    "content": content,
-                });
-                if let Some(last) = api_messages.last_mut() {
-                    if last.get("role").and_then(Value::as_str) == Some("user") {
-                        if let Some(arr) = last.get_mut("content").and_then(Value::as_array_mut) {
-                            arr.push(block);
-                            continue;
-                        }
-                    }
-                }
-                api_messages.push(multipart_message("user", "content", vec![block]));
-            }
-        }
-    }
-
-    // Breakpoint 2: cache the static/semi-static system prompt prefix
-    if let Some(last_sys) = system_blocks.last_mut() {
-        last_sys["cache_control"] = json!({ "type": "ephemeral" });
-    }
-
-    // Breakpoints 3 & 4: sliding cache breakpoints on the last 2 user/tool-result messages
-    let user_indices: Vec<usize> = api_messages
-        .iter()
-        .enumerate()
-        .filter(|(_, m)| m.get("role").and_then(Value::as_str) == Some("user"))
-        .map(|(i, _)| i)
-        .collect();
-    for &idx in user_indices.iter().rev().take(2) {
-        if let Some(last_block) = api_messages[idx]
-            .get_mut("content")
-            .and_then(Value::as_array_mut)
-            .and_then(|arr| arr.last_mut())
-        {
-            last_block["cache_control"] = json!({ "type": "ephemeral" });
-        }
-    }
-
-    let mut body = json!({
-        "model": route.model,
-        "max_tokens": max_tokens,
-        "stream": true,
-        "messages": [],
-    });
-    body["messages"] = Value::Array(api_messages);
-    if !system_blocks.is_empty() {
-        body["system"] = Value::Array(system_blocks);
-    }
-    if reasoning == ReasoningEffort::Off {
-        body["temperature"] = json!(temperature);
-    } else {
-        let desired = match reasoning {
-            ReasoningEffort::Low => 2_048,
-            ReasoningEffort::Medium => 8_192,
-            ReasoningEffort::High => 16_384,
-            ReasoningEffort::Off => 0,
-        };
-        let budget = desired.min(max_tokens.saturating_sub(1_024));
-        if budget >= 1_024 {
-            body["thinking"] = json!({
-                "type": "enabled",
-                "budget_tokens": budget,
-            });
-        } else {
-            body["temperature"] = json!(temperature);
-        }
-    }
-    if !tools.is_empty() {
-        let mut defs: Vec<Value> = tools
-            .iter()
-            .map(|t| {
-                json!({
-                    "name": t.name,
-                    "description": t.description,
-                    "input_schema": t.parameters,
-                })
-            })
-            .collect();
-        // Breakpoint 1: cache the entire sorted tool catalog
-        if let Some(last_tool) = defs.last_mut() {
-            last_tool["cache_control"] = json!({ "type": "ephemeral" });
-        }
-        body["tools"] = Value::Array(defs);
-    }
-    body
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2282,7 +1764,7 @@ mod tests {
             description: "Reads a file".into(),
             parameters: json!({ "type": "object" }),
         }];
-        let body = build_ollama_payload(&route, &messages, &tools, 0.6, 4096, 32_768);
+        let body = serialized(build_ollama_payload(&route, &messages, &tools, 0.6, 4096, 32_768));
         assert_eq!(body["options"]["num_ctx"], 32_768);
         assert_eq!(body["options"]["num_predict"], 4096);
         assert_eq!(body["stream"], true);
@@ -2351,22 +1833,22 @@ mod tests {
     fn model_windows_come_from_each_providers_own_field() {
         // OpenCode Go: models.dev-style limits, known in the picker by a prefix
         let go = r#"{"data":[{"id":"deepseek-v4.1-flash","limit":{"context":1000000,"output":384000}},{"id":"no-limit"}]}"#;
-        let windows = parse_model_windows(go, GO_MODEL_PREFIX);
+        let windows = parse_model_windows(&model_catalog(go), GO_MODEL_PREFIX);
         assert_eq!(windows.get("opencode-go/deepseek-v4.1-flash"), Some(&1_000_000));
         assert_eq!(windows.len(), 1, "a model with no window is left to the fallback");
 
         // OpenRouter-style lists and LM Studio, where what is loaded wins
         let open = r#"{"data":[{"id":"a","context_length":131072},{"id":"b","loaded_context_length":8192,"max_context_length":32768}]}"#;
-        let windows = parse_model_windows(open, "");
+        let windows = parse_model_windows(&model_catalog(open), "");
         assert_eq!(windows.get("a"), Some(&131_072));
         assert_eq!(windows.get("b"), Some(&8_192));
 
         // Google names its models "models/…" and calls the window inputTokenLimit
         let google = r#"{"models":[{"name":"models/gemini-4-neon","inputTokenLimit":2000000}]}"#;
-        assert_eq!(parse_model_windows(google, "").get("gemini-4-neon"), Some(&2_000_000));
+        assert_eq!(parse_model_windows(&model_catalog(google), "").get("gemini-4-neon"), Some(&2_000_000));
 
         // OpenAI says nothing about windows
-        assert!(parse_model_windows(r#"{"data":[{"id":"gpt-6-luna"}]}"#, "").is_empty());
+        assert!(parse_model_windows(&model_catalog(r#"{"data":[{"id":"gpt-6-luna"}]}"#), "").is_empty());
     }
 
     #[test]
@@ -2403,10 +1885,10 @@ mod tests {
     #[test]
     fn parses_openai_and_ollama_model_lists() {
         let oai = r#"{"data":[{"id":"gpt-5"},{"id":"o3-mini"}]}"#;
-        assert_eq!(parse_models_list(oai), vec!["gpt-5", "o3-mini"]);
+        assert_eq!(parse_models_list(&model_catalog(oai)), vec!["gpt-5", "o3-mini"]);
 
         let ollama = r#"{"models":[{"name":"qwen4:35b"},{"name":"llama4:8b"}]}"#;
-        assert_eq!(parse_models_list(ollama), vec!["llama4:8b", "qwen4:35b"]);
+        assert_eq!(parse_models_list(&model_catalog(ollama)), vec!["llama4:8b", "qwen4:35b"]);
     }
 
     #[test]
@@ -2433,11 +1915,18 @@ mod tests {
             description: "Read".into(),
             parameters: json!({"type": "object"}),
         }];
-        let body = build_anthropic_payload(&route, &msgs, &tools, 0.6, 4096, ReasoningEffort::Off);
+        let body = serialized(build_anthropic_payload(&route, &msgs, &tools, 0.6, 4096, ReasoningEffort::Off));
         assert!(body["tools"][0]["cache_control"].is_object());
         assert!(body["system"][0]["cache_control"].is_object());
         assert!(body["messages"][0]["content"][0]["cache_control"].is_object());
         assert!(body["messages"][2]["content"][0]["cache_control"].is_object());
+    }
+
+    fn serialized(request: impl Serialize) -> Value {
+        let bytes = serde_json::to_vec(&request).unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(bytes, serde_json::to_vec(&body).unwrap());
+        body
     }
 
     // Tests inspect the actual serialized body, including field order and
@@ -2451,13 +1940,9 @@ mod tests {
         max_tokens: u32,
         reasoning: ReasoningEffort,
     ) -> Value {
-        let request = build_openai_payload(
+        serialized(build_openai_payload(
             route, messages, tools, cache_key, temperature, max_tokens, reasoning,
-        );
-        let bytes = serde_json::to_vec(&request).unwrap();
-        let body: Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(bytes, serde_json::to_vec(&body).unwrap());
-        body
+        ))
     }
 
     #[test]
@@ -2513,11 +1998,11 @@ mod tests {
             {"id":"jev-1.14","name":"Jev 1.14","type":"decision"},
             {"id":"text-embedding-3-small","name":"text-embedding-3-small","type":"embedding"}
         ]}"#;
-        let models = parse_opencode_go_models(raw);
+        let models = parse_opencode_go_models(&model_catalog(raw));
         let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(ids, vec!["kimi-k3", "claude-haiku-5-5"]);
         assert_eq!(models[0].name, "Kimi K3");
-        assert!(parse_opencode_go_models("not json").is_empty());
+        assert!(parse_opencode_go_models(&model_catalog("not json")).is_empty());
     }
 
     #[test]
@@ -2622,6 +2107,49 @@ mod tests {
     }
 
     #[test]
+    fn native_payloads_preserve_tool_result_grouping_and_empty_messages() {
+        let mut route = ollama_route();
+        route.model = "gemini-4".into();
+        let messages = vec![
+            ChatMessage::System("One".into()),
+            ChatMessage::System("Two".into()),
+            ChatMessage::user("Weather?".into()),
+            ChatMessage::Assistant { text: String::new(), reasoning: None, tool_calls: vec![] },
+            ChatMessage::Tool { tool_call_id: "1".into(), name: "example".into(), content: "green".into() },
+            ChatMessage::Tool { tool_call_id: "2".into(), name: "example".into(), content: "blue".into() },
+        ];
+        let tools = [ToolDefinition {
+            name: "example".into(),
+            description: "Example".into(),
+            parameters: json!({"type":"object"}),
+        }];
+        let gemini = serialized(build_gemini_payload(
+            &route, &messages, &tools, 0.6, 4096, ReasoningEffort::High,
+        ));
+        assert_eq!(gemini["systemInstruction"]["parts"][0]["text"], "One\n\nTwo");
+        assert_eq!(gemini["contents"][1]["parts"], json!([]));
+        assert_eq!(gemini["contents"][3]["parts"][0]["functionResponse"]["response"]["result"], "blue");
+        assert_eq!(gemini["tools"][0]["functionDeclarations"][0]["name"], "example");
+
+        let claude = serialized(build_anthropic_payload(
+            &route, &messages, &tools, 0.6, 4096, ReasoningEffort::High,
+        ));
+        assert_eq!(claude["messages"][1]["content"][0]["text"], "");
+        let results = claude["messages"][2]["content"].as_array().unwrap();
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0]["tool_use_id"], "1");
+        assert!(results[0].get("cache_control").is_none());
+        assert_eq!(results[1]["cache_control"]["type"], "ephemeral");
+        assert_eq!(claude["thinking"]["budget_tokens"], 3072);
+        assert!(claude.get("temperature").is_none());
+        let limited = serialized(build_anthropic_payload(
+            &route, &messages, &[], 0.6, 1536, ReasoningEffort::High,
+        ));
+        assert!(limited.get("thinking").is_none());
+        assert!(limited.get("temperature").is_some());
+    }
+
+    #[test]
     fn images_and_pdfs_go_to_each_provider_in_its_own_shape() {
         let image = Media {
             name: "shot.png".into(),
@@ -2660,20 +2188,20 @@ mod tests {
         assert_eq!(parts.len(), 2);
         assert!(parts[0]["text"].as_str().unwrap().contains("spec.pdf is a PDF"));
 
-        let claude = build_anthropic_payload(
+        let claude = serialized(build_anthropic_payload(
             &route(ProviderKind::Anthropic, "claude-opus-5-5", false),
             &msgs, &[], 0.6, 4_096, ReasoningEffort::Off,
-        );
+        ));
         let blocks = &claude["messages"][0]["content"];
         assert_eq!(blocks[0]["type"], "image");
         assert_eq!(blocks[0]["source"]["media_type"], "image/png");
         assert_eq!(blocks[1]["type"], "document");
         assert_eq!(blocks[2]["text"], "What is this?");
 
-        let ollama = build_ollama_payload(
+        let ollama = serialized(build_ollama_payload(
             &route(ProviderKind::OpenAiCompatible, "qwen4-35b", true),
             &msgs, &[], 0.6, 4_096, 8_192,
-        );
+        ));
         assert_eq!(ollama["messages"][0]["images"][0], "iVBOR");
 
         assert!(estimate_messages_tokens(&msgs) > 1_600);
