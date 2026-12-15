@@ -10,6 +10,7 @@
 //! to ask in this mode, so anything that would need asking is refused instead.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
     process::Stdio,
@@ -21,6 +22,7 @@ use std::{
 };
 
 use anyhow::{anyhow, Result};
+use serde::Deserialize;
 use serde_json::Value;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -158,7 +160,7 @@ fn forget(kind: ProviderKind, cache_key: Option<&str>) {
 
 /// What to send: only the new message when the session carries on, otherwise
 /// the conversation so far, written out.
-fn prompt_for(messages: &[ChatMessage], resuming: bool, include_system: bool) -> String {
+fn prompt_for(messages: &[ChatMessage], resuming: bool, include_system: bool) -> Cow<'_, str> {
     let last_user = messages
         .iter()
         .rev()
@@ -168,7 +170,7 @@ fn prompt_for(messages: &[ChatMessage], resuming: bool, include_system: bool) ->
         })
         .unwrap_or_default();
     if resuming {
-        return last_user.to_owned();
+        return Cow::Borrowed(last_user);
     }
     // Size from borrowed message lengths and role labels. No tool output
     // or hidden system prompt should inflate the allocation.
@@ -214,7 +216,7 @@ fn prompt_for(messages: &[ChatMessage], resuming: bool, include_system: bool) ->
         out.push_str("Now reply to the user's latest message:\n\n");
     }
     out.push_str(last_user);
-    out
+    Cow::Owned(out)
 }
 
 // ---------- Finding the programs ----------
@@ -668,11 +670,7 @@ impl Job<'_> {
                 self.program.display()
             )
         })?;
-        if let Some(mut stdin) = child.stdin.take() {
-            // A program that stops at once says why on stderr, read below
-            let _ = stdin.write_all(prompt.as_bytes()).await;
-            let _ = stdin.shutdown().await;
-        }
+        let stdin = child.stdin.take();
         let stdout = child.stdout.take().ok_or_else(|| anyhow!("No output"))?;
         let mut stderr = child.stderr.take().ok_or_else(|| anyhow!("No output"))?;
         let errors = tokio::spawn(async move {
@@ -681,26 +679,46 @@ impl Job<'_> {
             text
         });
 
-        let mut lines = BufReader::new(stdout).lines();
-        let mut run = Run::default();
-        loop {
-            tokio::select! {
-                line = lines.next_line() => {
-                    let Some(line) = line? else { break };
-                    let Ok(event) = serde_json::from_str::<Value>(line.trim()) else { continue };
-                    match provider.kind {
-                        ProviderKind::ClaudeCode => run.claude_event(&event, on_delta),
-                        _ => run.codex_event(&event, on_delta),
+        // Drain both output pipes while feeding a long prompt. Startup output
+        // and cancellation need not wait for the program to consume all input.
+        let send = async move {
+            if let Some(mut stdin) = stdin {
+                // A program that stops at once reports its error on stderr.
+                let _ = stdin.write_all(prompt.as_bytes()).await;
+                let _ = stdin.shutdown().await;
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        let receive = async {
+            let mut stdout = BufReader::new(stdout);
+            let mut line = Vec::new();
+            let mut run = Run::default();
+            loop {
+                tokio::select! {
+                    n = stdout.read_until(b'\n', &mut line) => {
+                        if n? == 0 { break; }
+                        let text = std::str::from_utf8(&line).map_err(|_| {
+                            std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "stream did not contain valid UTF-8",
+                            )
+                        })?;
+                        run.line(provider.kind, text.trim(), on_delta);
+                        line.clear();
+                        // Don't pin exceptionally large, one-off records until exit.
+                        if line.capacity() > 64 * 1024 { line = Vec::new(); }
                     }
-                }
-                _ = cancel.changed() => {
-                    if *cancel.borrow() {
-                        let _ = child.kill().await;
-                        return Err(anyhow!("Cancelled"));
+                    Ok(()) = cancel.changed() => {
+                        if *cancel.borrow() {
+                            let _ = child.kill().await;
+                            return Err(anyhow!("Cancelled"));
+                        }
                     }
                 }
             }
-        }
+            Ok(run)
+        };
+        let (_, mut run) = tokio::try_join!(send, receive)?;
         let status = child.wait().await?;
         let stderr_text = errors.await.unwrap_or_default();
 
@@ -843,6 +861,35 @@ fn codex_args(
     cmd.arg("-");
 }
 
+// The common text events need just a handful of strings. Borrow them for
+// the duration of this line; the complete parsers below handle other shapes.
+#[derive(Deserialize)]
+struct TextEvent<'a> {
+    r#type: &'a str,
+    session_id: Option<&'a str>,
+    parent_tool_use_id: Option<serde::de::IgnoredAny>,
+    #[serde(borrow)]
+    event: Option<ClaudeEvent<'a>>,
+    #[serde(borrow)]
+    item: Option<TextItem<'a>>,
+}
+
+#[derive(Deserialize)]
+struct ClaudeEvent<'a> {
+    r#type: &'a str,
+    #[serde(borrow)]
+    delta: TextItem<'a>,
+}
+
+#[derive(Deserialize)]
+struct TextItem<'a> {
+    r#type: &'a str,
+    #[serde(default, borrow)]
+    text: Cow<'a, str>,
+    #[serde(default, borrow)]
+    thinking: Cow<'a, str>,
+}
+
 /// What has come back so far.
 #[derive(Default)]
 struct Run {
@@ -858,6 +905,53 @@ struct Run {
 }
 
 impl Run {
+    fn line<F: FnMut(StreamDelta)>(&mut self, kind: ProviderKind, line: &str, emit: &mut F) {
+        // Serde can read a struct from a positional array, but these events
+        // are strictly objects. Route arrays and large tool records directly
+        // to the full parser instead of interpreting them as text frames.
+        let frame = (line.len() <= 4096 && !line.contains('['))
+            .then(|| serde_json::from_str::<TextEvent>(line).ok())
+            .flatten();
+        if let Some(frame) = frame {
+            match (kind, frame.r#type) {
+                (ProviderKind::ClaudeCode, "stream_event") => {
+                    if let Some(event) = frame.event {
+                        self.session_id(frame.session_id);
+                        if frame.parent_tool_use_id.is_none() && event.r#type == "content_block_delta" {
+                            match event.delta.r#type {
+                                "text_delta" => self.say(&event.delta.text, emit),
+                                "thinking_delta" => self.think(&event.delta.thinking, emit),
+                                _ => {}
+                            }
+                        }
+                        return;
+                    }
+                }
+                (ProviderKind::Codex, "item.completed") => {
+                    if let Some(item) = frame.item.filter(|it| it.r#type == "agent_message") {
+                        self.say(&item.text, emit);
+                        self.after_tool = true;
+                        return;
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Preserve the original permissive handling of other fields, nested
+        // tool events, malformed lines, errors and usage records.
+        let Ok(event) = serde_json::from_str::<Value>(line) else { return };
+        match kind {
+            ProviderKind::ClaudeCode => self.claude_event(&event, emit),
+            _ => self.codex_event(&event, emit),
+        }
+    }
+
+    fn session_id(&mut self, id: Option<&str>) {
+        if let Some(id) = id.filter(|id| self.session.as_deref() != Some(*id)) {
+            self.session = Some(id.to_owned());
+        }
+    }
+
     fn say<F: FnMut(StreamDelta)>(&mut self, chunk: &str, on_delta: &mut F) {
         if chunk.is_empty() {
             return;
@@ -892,9 +986,7 @@ impl Run {
 
     /// `claude -p --output-format stream-json --include-partial-messages`
     fn claude_event<F: FnMut(StreamDelta)>(&mut self, event: &Value, on_delta: &mut F) {
-        if let Some(id) = event.get("session_id").and_then(Value::as_str) {
-            self.session = Some(id.to_string());
-        }
+        self.session_id(event.get("session_id").and_then(Value::as_str));
         match event.get("type").and_then(Value::as_str) {
             Some("stream_event") => {
                 // Only the agent's own words, not those of agents it starts
@@ -1108,13 +1200,49 @@ mod tests {
         let mut run = Run::default();
         let mut sink = |_d: StreamDelta| {};
         for line in lines {
-            let event: Value = serde_json::from_str(line).unwrap();
-            match kind {
-                ProviderKind::ClaudeCode => run.claude_event(&event, &mut sink),
-                _ => run.codex_event(&event, &mut sink),
-            }
+            run.line(kind, line, &mut sink);
         }
         run
+    }
+
+    #[test]
+    fn cli_text_frames_match_the_complete_parser_including_fallbacks() {
+        for (kind, lines) in [
+            (ProviderKind::ClaudeCode, &[
+                r#"{"type":"stream_event","session_id":"s1","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"plan\n"}}}"#,
+                r#"{"type":"stream_event","session_id":"s1","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"青山"}}}"#,
+                r#"{"type":"stream_event","session_id":"s2","parent_tool_use_id":"p1","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"ignored"}}}"#,
+                r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"\nMore."}}}"#,
+                r#"{"type":"result","subtype":"success","usage":{"output_tokens":4}}"#,
+            ]),
+            (ProviderKind::Codex, &[
+                r#"{"type":"item.completed","item":["agent_message","not an object",""]}"#,
+                r#"{"type":"item.completed","item":{"type":"reasoning","text":"Plan"}} "#,
+                r#"{"type":"item.completed","item":{"type":"agent_message","text":"青山\nclouds."}}"#,
+                r#"{"type":"item.completed","item":{"type":"agent_message","text":"Next."}}"#,
+                r#"{"type":"turn.completed","usage":{"input_tokens":30,"output_tokens":5}}"#,
+            ]),
+        ] {
+            let mut actual = Run::default();
+            let mut expected = Run::default();
+            let mut observed = Vec::new();
+            let mut reference = Vec::new();
+            for line in lines {
+                actual.line(kind, line, &mut |d| observed.push(format!("{d:?}")));
+                let v: Value = serde_json::from_str(line).unwrap();
+                let mut sink = |d: StreamDelta| reference.push(format!("{d:?}"));
+                match kind {
+                    ProviderKind::ClaudeCode => expected.claude_event(&v, &mut sink),
+                    _ => expected.codex_event(&v, &mut sink),
+                }
+            }
+            assert_eq!(observed, reference);
+            assert_eq!(actual.text, expected.text);
+            assert_eq!(actual.thinking, expected.thinking);
+            assert_eq!(actual.session, expected.session);
+            assert_eq!(actual.input_tokens, expected.input_tokens);
+            assert_eq!(actual.output_tokens, expected.output_tokens);
+        }
     }
 
     #[test]
@@ -1279,7 +1407,7 @@ mod tests {
             resumable(ProviderKind::Codex, key, &carry_on).as_deref(),
             Some("t9")
         );
-        assert_eq!(prompt_for(&carry_on, true, false), "next");
+        assert!(matches!(prompt_for(&carry_on, true, false), Cow::Borrowed("next")));
 
         // The same reply saved in two parts is still the same reply
         let part = |text: &str| ChatMessage::Assistant {
