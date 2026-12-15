@@ -1,7 +1,7 @@
 //! Multi-provider streaming LLM client: Anthropic Messages API, OpenAI /
 //! OpenAI-compatible / OpenCode Go / Ollama / LM Studio Chat Completions, and Google Gemini.
 
-use std::time::{Duration, Instant};
+use std::{borrow::Cow, sync::Arc, time::{Duration, Instant}};
 
 use anyhow::{anyhow, Result};
 use futures::StreamExt;
@@ -42,7 +42,8 @@ pub struct ToolCall {
 pub struct Media {
     pub name: String,
     pub mime: String,
-    pub data: String,
+    // Immutable; a cache hit or chat clone must not copy megabytes of base64.
+    pub data: Arc<str>,
 }
 
 impl Media {
@@ -52,7 +53,12 @@ impl Media {
 
     /// As a `data:` address, the way OpenAI's API takes it.
     pub fn address(&self) -> String {
-        format!("data:{};base64,{}", self.mime, self.data)
+        let mut address = String::with_capacity(13 + self.mime.len() + self.data.len());
+        address.push_str("data:");
+        address.push_str(&self.mime);
+        address.push_str(";base64,");
+        address.push_str(&self.data);
+        address
     }
 
     /// Roughly what it costs in tokens: an image is about the same whatever
@@ -444,6 +450,41 @@ pub fn estimate_messages_tokens(messages: &[ChatMessage]) -> u32 {
         .sum()
 }
 
+/// Byte-oriented framing for SSE and NDJSON. A record can span many chunks,
+/// including chunks split mid-codepoint. Inspect each byte for a newline once.
+#[derive(Default)]
+struct StreamLines {
+    bytes: Vec<u8>,
+    start: usize,
+    scanned: usize,
+}
+
+impl StreamLines {
+    fn push(&mut self, chunk: &[u8]) {
+        if self.start > 0 {
+            self.bytes.drain(..self.start);
+            self.start = 0;
+        }
+        self.bytes.extend_from_slice(chunk);
+    }
+
+    fn next_line(&mut self) -> Option<&[u8]> {
+        let remaining = &self.bytes[self.start..];
+        let Some(offset) = remaining[self.scanned..].iter().position(|&b| b == b'\n') else {
+            self.scanned = remaining.len();
+            return None;
+        };
+        let end = self.scanned + offset;
+        self.start += end + 1;
+        self.scanned = 0;
+        Some(&remaining[..end])
+    }
+
+    fn tail(&self) -> &[u8] {
+        &self.bytes[self.start..]
+    }
+}
+
 // ---------- OpenAI & OpenAI-Compatible (Ollama, LM Studio, vLLM, Custom) ----------
 
 #[allow(clippy::too_many_arguments)]
@@ -474,6 +515,7 @@ where
     );
 
     let mut req = http.post(&url).json(&body);
+    drop(body);
     if !route.api_key.is_empty() {
         req = req.bearer_auth(&route.api_key);
     }
@@ -499,7 +541,7 @@ where
     let mut thinking = String::new();
     let mut tool_calls: Vec<ToolCall> = Vec::new();
     let mut usage = UsageStats::default();
-    let mut buf: Vec<u8> = Vec::with_capacity(4096);
+    let mut lines = StreamLines::default();
     let mut in_think_tag = false;
 
     let mut stream = response.bytes_stream();
@@ -512,13 +554,8 @@ where
             break;
         };
         let bytes = item.map_err(|e| anyhow!("Stream read error: {e}"))?;
-        buf.extend_from_slice(&bytes);
-
-        let mut cursor = 0usize;
-        while let Some(rel) = buf[cursor..].iter().position(|&b| b == b'\n') {
-            let end = cursor + rel;
-            let raw = &buf[cursor..end];
-            cursor = end + 1;
+        lines.push(&bytes);
+        while let Some(raw) = lines.next_line() {
             let line_cow = String::from_utf8_lossy(raw);
             let line = line_cow.trim();
             if line.is_empty() || line.starts_with(':') {
@@ -609,9 +646,6 @@ where
                     }
                 }
             }
-        }
-        if cursor > 0 {
-            buf.drain(..cursor);
         }
     }
 
@@ -727,7 +761,7 @@ fn build_ollama_payload(
                 let images: Vec<&str> = media
                     .iter()
                     .filter(|m| m.is_image())
-                    .map(|m| m.data.as_str())
+                    .map(|m| m.data.as_ref())
                     .collect();
                 if !images.is_empty() {
                     obj["images"] = json!(images);
@@ -769,7 +803,7 @@ fn build_ollama_payload(
 
     let mut body = json!({
         "model": route.model,
-        "messages": api_messages,
+        "messages": [],
         "stream": true,
         "options": {
             "num_ctx": num_ctx,
@@ -777,6 +811,7 @@ fn build_ollama_payload(
             "temperature": temperature,
         },
     });
+    body["messages"] = Value::Array(api_messages);
     if !tools.is_empty() {
         let defs: Vec<Value> = tools
             .iter()
@@ -921,6 +956,7 @@ where
     }
 
     let mut req = http.post(&url).json(&body);
+    drop(body);
     if !route.api_key.is_empty() {
         req = req.bearer_auth(&route.api_key);
     }
@@ -938,7 +974,7 @@ where
     }
 
     let mut reply = OllamaReply::default();
-    let mut buf: Vec<u8> = Vec::with_capacity(4096);
+    let mut lines = StreamLines::default();
     let mut stream = response.bytes_stream();
     'read: loop {
         let next_chunk = tokio::select! {
@@ -949,29 +985,17 @@ where
             break;
         };
         let bytes = item.map_err(|e| anyhow!("Stream read error: {e}"))?;
-        buf.extend_from_slice(&bytes);
-        let mut cursor = 0usize;
-        let mut done = false;
-        while let Some(rel) = buf[cursor..].iter().position(|&b| b == b'\n') {
-            let end = cursor + rel;
-            let raw = &buf[cursor..end];
-            cursor = end + 1;
+        lines.push(&bytes);
+        while let Some(raw) = lines.next_line() {
             let line = String::from_utf8_lossy(raw);
             if reply.feed(&line, &mut on_delta)? {
-                done = true;
-                break;
+                break 'read;
             }
-        }
-        if cursor > 0 {
-            buf.drain(..cursor);
-        }
-        if done {
-            break 'read;
         }
     }
     // A last line the server did not end with a newline
-    if !buf.is_empty() {
-        let tail = String::from_utf8_lossy(&buf);
+    if !lines.tail().is_empty() {
+        let tail = String::from_utf8_lossy(lines.tail());
         reply.feed(&tail, &mut on_delta)?;
     }
     Ok(reply.finish())
@@ -1046,6 +1070,7 @@ where
         .header("x-api-key", &route.api_key)
         .header("anthropic-version", "2023-06-01")
         .json(&body);
+    drop(body);
 
     let response = tokio::select! {
         res = req.send() => res.map_err(|e| friendly_http_error(route, e))?,
@@ -1065,7 +1090,7 @@ where
     let mut thinking = String::new();
     let mut tool_calls: Vec<ToolCall> = Vec::new();
     let mut usage = UsageStats::default();
-    let mut buf: Vec<u8> = Vec::with_capacity(4096);
+    let mut lines = StreamLines::default();
     let mut active_tool_idx: Option<usize> = None;
 
     let mut stream = response.bytes_stream();
@@ -1078,13 +1103,8 @@ where
             break;
         };
         let bytes = item.map_err(|e| anyhow!("Anthropic stream error: {e}"))?;
-        buf.extend_from_slice(&bytes);
-
-        let mut cursor = 0usize;
-        while let Some(rel) = buf[cursor..].iter().position(|&b| b == b'\n') {
-            let end = cursor + rel;
-            let raw = &buf[cursor..end];
-            cursor = end + 1;
+        lines.push(&bytes);
+        while let Some(raw) = lines.next_line() {
             let line_cow = String::from_utf8_lossy(raw);
             let line = line_cow.trim();
             let Some(data) = line.strip_prefix("data:") else {
@@ -1173,9 +1193,6 @@ where
                 _ => {}
             }
         }
-        if cursor > 0 {
-            buf.drain(..cursor);
-        }
     }
 
     Ok(ModelResponse {
@@ -1217,10 +1234,10 @@ where
             ChatMessage::User(s, media) => {
                 let mut parts: Vec<Value> = media
                     .iter()
-                    .map(|m| json!({ "inline_data": { "mime_type": m.mime, "data": m.data } }))
+                    .map(|m| json!({ "inline_data": { "mime_type": m.mime, "data": m.data.as_ref() } }))
                     .collect();
                 parts.push(json!({ "text": s }));
-                contents.push(json!({ "role": "user", "parts": parts }));
+                contents.push(multipart_message("user", "parts", parts));
             }
             ChatMessage::Assistant { text, tool_calls, .. } => {
                 let mut parts = Vec::new();
@@ -1234,7 +1251,7 @@ where
                         "functionCall": { "name": tc.name, "args": args }
                     }));
                 }
-                contents.push(json!({ "role": "model", "parts": parts }));
+                contents.push(multipart_message("model", "parts", parts));
             }
             ChatMessage::Tool { name, content, .. } => {
                 contents.push(json!({
@@ -1251,12 +1268,13 @@ where
     }
 
     let mut body = json!({
-        "contents": contents,
+        "contents": [],
         "generationConfig": {
             "temperature": temperature,
             "maxOutputTokens": max_tokens,
         }
     });
+    body["contents"] = Value::Array(contents);
     if let Some(thinking) = gemini_thinking(&route.model, reasoning) {
         body["generationConfig"]["thinkingConfig"] = thinking;
     }
@@ -1276,13 +1294,15 @@ where
                 })
             })
             .collect();
-        body["tools"] = json!([{ "functionDeclarations": decls }]);
+        body["tools"] = json!([{}]);
+        body["tools"][0]["functionDeclarations"] = Value::Array(decls);
     }
 
     let req = http
         .post(&url)
         .header("x-goog-api-key", &route.api_key)
         .json(&body);
+    drop(body);
 
     let response = tokio::select! {
         res = req.send() => res.map_err(|e| friendly_http_error(route, e))?,
@@ -1302,7 +1322,7 @@ where
     let mut thinking = String::new();
     let mut tool_calls = Vec::new();
     let mut usage = UsageStats::default();
-    let mut buf: Vec<u8> = Vec::with_capacity(4096);
+    let mut lines = StreamLines::default();
 
     let mut stream = response.bytes_stream();
     loop {
@@ -1314,13 +1334,8 @@ where
             break;
         };
         let bytes = item.map_err(|e| anyhow!("Gemini stream error: {e}"))?;
-        buf.extend_from_slice(&bytes);
-
-        let mut cursor = 0usize;
-        while let Some(rel) = buf[cursor..].iter().position(|&b| b == b'\n') {
-            let end = cursor + rel;
-            let raw = &buf[cursor..end];
-            cursor = end + 1;
+        lines.push(&bytes);
+        while let Some(raw) = lines.next_line() {
             let line_cow = String::from_utf8_lossy(raw);
             let line = line_cow.trim();
             let Some(data) = line.strip_prefix("data:") else {
@@ -1381,9 +1396,6 @@ where
                     }
                 }
             }
-        }
-        if cursor > 0 {
-            buf.drain(..cursor);
         }
     }
 
@@ -1861,17 +1873,25 @@ fn openai_reasons(model: &str) -> bool {
 }
 
 /// The words of a message, with a note for each PDF the model cannot be sent.
-fn with_unread(text: &str, media: &[Media], reads_pdf: bool) -> String {
-    let mut out = text.to_string();
+fn with_unread<'a>(text: &'a str, media: &[Media], reads_pdf: bool) -> Cow<'a, str> {
+    let mut out = Cow::Borrowed(text);
     if !reads_pdf {
         for m in media.iter().filter(|m| !m.is_image()) {
-            out.push_str(&format!(
+            out.to_mut().push_str(&format!(
                 "\n\n[{} is a PDF this model cannot be sent; read it with your tools if you can.]",
                 m.name
             ));
         }
     }
     out
+}
+
+/// Move the already-built array into the message. Passing a Vec<Value> to
+/// json! would serialize the whole subtree again, including any attachments.
+fn multipart_message(role: &str, field: &str, parts: Vec<Value>) -> Value {
+    let mut message = json!({ "role": role });
+    message[field] = Value::Array(parts);
+    message
 }
 
 /// Builds an OpenAI / OpenAI-compatible / DeepSeek chat completions request with:
@@ -1900,29 +1920,26 @@ fn build_openai_payload(
                 let mut parts = vec![json!({ "type": "text", "text": with_unread(s, media, reads_pdf) })];
                 for m in media {
                     if m.is_image() {
-                        parts.push(json!({ "type": "image_url", "image_url": { "url": m.address() } }));
+                        let mut image = json!({ "type": "image_url", "image_url": {} });
+                        image["image_url"]["url"] = Value::String(m.address());
+                        parts.push(image);
                     } else if reads_pdf {
-                        parts.push(json!({
-                            "type": "file",
-                            "file": { "filename": m.name, "file_data": m.address() },
-                        }));
+                        let mut file = json!({ "type": "file", "file": { "filename": m.name } });
+                        file["file"]["file_data"] = Value::String(m.address());
+                        parts.push(file);
                     }
                 }
-                json!({ "role": "user", "content": parts })
+                multipart_message("user", "content", parts)
             }
             ChatMessage::Assistant {
                 text,
                 reasoning,
                 tool_calls,
             } => {
-                let mut obj = json!({
-                    "role": "assistant",
-                    "content": if text.is_empty() && !tool_calls.is_empty() {
-                        Value::Null
-                    } else {
-                        Value::String(text.clone())
-                    },
-                });
+                let mut obj = json!({ "role": "assistant", "content": null });
+                if !text.is_empty() || tool_calls.is_empty() {
+                    obj["content"] = Value::String(text.clone());
+                }
                 if let Some(reason) = reasoning.as_deref().filter(|r| !r.is_empty()) {
                     obj["reasoning_content"] = Value::String(reason.to_string());
                 }
@@ -1959,10 +1976,11 @@ fn build_openai_payload(
 
     let mut body = json!({
         "model": route.model,
-        "messages": api_messages,
+        "messages": [],
         "stream": true,
         "max_tokens": max_tokens,
     });
+    body["messages"] = Value::Array(api_messages);
     // OpenAI's reasoning models take their limit as `max_completion_tokens`
     // and refuse any temperature but their own
     let reasons = route.kind == ProviderKind::OpenAi && openai_reasons(&route.model);
@@ -2041,12 +2059,12 @@ fn build_anthropic_payload(
                     .map(|m| {
                         json!({
                             "type": if m.is_image() { "image" } else { "document" },
-                            "source": { "type": "base64", "media_type": m.mime, "data": m.data },
+                            "source": { "type": "base64", "media_type": m.mime, "data": m.data.as_ref() },
                         })
                     })
                     .collect();
                 blocks.push(json!({ "type": "text", "text": s }));
-                api_messages.push(json!({ "role": "user", "content": blocks }));
+                api_messages.push(multipart_message("user", "content", blocks));
             }
             ChatMessage::Assistant {
                 text, tool_calls, ..
@@ -2068,7 +2086,7 @@ fn build_anthropic_payload(
                 if blocks.is_empty() {
                     blocks.push(json!({ "type": "text", "text": "" }));
                 }
-                api_messages.push(json!({ "role": "assistant", "content": blocks }));
+                api_messages.push(multipart_message("assistant", "content", blocks));
             }
             ChatMessage::Tool {
                 tool_call_id,
@@ -2088,7 +2106,7 @@ fn build_anthropic_payload(
                         }
                     }
                 }
-                api_messages.push(json!({ "role": "user", "content": [block] }));
+                api_messages.push(multipart_message("user", "content", vec![block]));
             }
         }
     }
@@ -2119,8 +2137,9 @@ fn build_anthropic_payload(
         "model": route.model,
         "max_tokens": max_tokens,
         "stream": true,
-        "messages": api_messages,
+        "messages": [],
     });
+    body["messages"] = Value::Array(api_messages);
     if !system_blocks.is_empty() {
         body["system"] = Value::Array(system_blocks);
     }
@@ -2166,6 +2185,24 @@ fn build_anthropic_payload(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stream_lines_preserve_records_and_tail_across_every_chunk_size() {
+        let wire = "data: 你好\r\n\n: comment\ndata: [DONE]\nlast".as_bytes();
+        for size in 1..=wire.len() {
+            let mut lines = StreamLines::default();
+            let mut records = Vec::new();
+            for chunk in wire.chunks(size) {
+                lines.push(chunk);
+                while let Some(line) = lines.next_line() {
+                    records.push(std::str::from_utf8(line).unwrap().to_owned());
+                }
+                assert!(lines.next_line().is_none());
+            }
+            assert_eq!(records, ["data: 你好\r", "", ": comment", "data: [DONE]"]);
+            assert_eq!(lines.tail(), b"last");
+        }
+    }
 
     fn ollama_route() -> ResolvedRoute {
         local_route(&LocalServerConfig::default(), "qwen4:35b")

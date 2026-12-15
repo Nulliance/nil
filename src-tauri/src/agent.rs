@@ -676,14 +676,7 @@ async fn run_single_turn(
             .or_else(|| bot.as_ref().map(|b| b.model.clone()))
             .filter(|m| !m.trim().is_empty())
             .unwrap_or_else(|| settings.default_model.clone());
-        let start_idx = session
-            .entries
-            .iter()
-            .rposition(|e| {
-                matches!(&e.body, EntryKindDto::Note { text } if text.starts_with("Compacted summary:"))
-            })
-            .unwrap_or(0);
-        let entries_snap = session.entries[start_idx..].to_vec();
+        let entries_snap = replay_snapshot(&session.entries);
         let needs_title =
             !is_persistent && (session.title == "New chat" || session.title.trim().is_empty());
         (
@@ -712,7 +705,7 @@ async fn run_single_turn(
                 &all_bots,
                 is_group,
                 &workspace_str,
-                &entries_snap,
+                entries_snap,
                 &facts_snap,
                 &log_snap,
             )
@@ -769,18 +762,11 @@ async fn run_single_turn(
                     let bot = bot_id
                         .or(session.bot)
                         .and_then(|bid| guard.bootstrap.bots.iter().find(|b| b.id == bid).cloned());
-                    let start_idx = session
-                        .entries
-                        .iter()
-                        .rposition(|e| {
-                            matches!(&e.body, EntryKindDto::Note { text } if text.starts_with("Compacted summary:"))
-                        })
-                        .unwrap_or(0);
                     (
                         bot,
                         guard.bootstrap.bots.clone(),
                         session.group_name.is_some(),
-                        session.entries[start_idx..].to_vec(),
+                        replay_snapshot(&session.entries),
                         guard.bootstrap.facts.clone(),
                         guard.bootstrap.log.clone(),
                     )
@@ -797,7 +783,7 @@ async fn run_single_turn(
                     &all_bots,
                     is_group,
                     &ws_c,
-                    &entries_snap,
+                    entries_snap,
                     &facts_snap,
                     &log_snap,
                 )
@@ -855,13 +841,8 @@ async fn run_single_turn(
         // only fires once significant bloat has accumulated, keeping prefix cache warm.
         prune_stale_tool_outputs(&mut messages);
 
-        let batch_state = std::sync::Arc::new(std::sync::Mutex::new(StreamBatch::new(
-            session_id,
-            bot_id,
-            settings.stream_replies,
-        )));
-        let batch_cb = batch_state.clone();
-        let state_ref = state.clone();
+        // The callback is FnMut and never outlives this await.
+        let mut batch = StreamBatch::new(session_id, bot_id, settings.stream_replies);
 
         let response = providers::complete_streaming(
             state.http(),
@@ -872,22 +853,18 @@ async fn run_single_turn(
             Some(&cache_key),
             Some(&agent_turn),
             cancel,
-            move |delta| {
-                let mut b = batch_cb.lock().unwrap_or_else(|p| p.into_inner());
-                b.push(delta, || state_ref.next_id());
-                b.deliver(&state_ref);
+            |delta| {
+                batch.push(delta, || state.next_id());
+                batch.deliver(&state);
             },
         )
         .await?;
 
-        let (unsaved, said) = {
-            let mut b = batch_state.lock().unwrap_or_else(|p| p.into_inner());
-            let unsaved = b.end(&response.text);
-            b.deliver(&state);
-            (unsaved, b.said.take())
-        };
+        let unsaved = batch.end(&response.text);
+        batch.deliver(&state);
+        let said = batch.said.take();
 
-        final_usage = response.usage.clone();
+        final_usage = response.usage;
 
         if response.tool_calls.is_empty() {
             match (unsaved, said) {
@@ -907,16 +884,15 @@ async fn run_single_turn(
         // Persist assistant tool-request message in context, preserving active-turn
         // `reasoning_content` for DeepSeek reasoning KV-cache continuity.
         messages.push(ChatMessage::Assistant {
-            text: response.text.clone(),
-            reasoning: (!response.thinking.is_empty()).then(|| response.thinking.clone()),
+            text: response.text,
+            reasoning: (!response.thinking.is_empty()).then_some(response.thinking),
             tool_calls: response.tool_calls.clone(),
         });
 
         // Words written before the tools are finished; what follows gets its own entry
         if let Some((id, text)) = unsaved {
-            let mut b = batch_state.lock().unwrap_or_else(|p| p.into_inner());
-            b.save_reply(id, text);
-            b.deliver(&state);
+            batch.save_reply(id, text);
+            batch.deliver(&state);
         }
 
         // Images and PDFs the tools opened, shown to the model after the results
@@ -1972,9 +1948,9 @@ fn parse_utility_facts(raw: &str) -> Vec<String> {
 /// A message that opens with a Markdown quote and a blank line answers those
 /// words, picked out of an earlier reply. The agent is told so, as it would not
 /// otherwise know that the quote is not the person's own writing.
-fn frame_quote(text: &str) -> String {
+fn frame_quote(text: String) -> String {
     if !text.starts_with('>') {
-        return text.to_string();
+        return text;
     }
     let mut end = 0;
     for line in text.split_inclusive('\n') {
@@ -1985,7 +1961,7 @@ fn frame_quote(text: &str) -> String {
     }
     let (quote, rest) = text.split_at(end);
     if rest.is_empty() || !rest.starts_with(['\n', '\r']) {
-        return text.to_string();
+        return text;
     }
     format!(
         "The person is replying to this passage from one of your earlier messages:\n\n{}\n\n{}",
@@ -1994,33 +1970,62 @@ fn frame_quote(text: &str) -> String {
     )
 }
 
+/// Only these fields participate in model replay. Tool output, diffs, thinking,
+/// reactions and other UI history stay in the session and off the turn's hot path.
+enum ReplayEntry {
+    Said { text: String, files: Vec<String> },
+    Reply { text: String, from: Option<u32> },
+    Summary(String),
+}
+
+// Copy under the state lock; keep attachment I/O and prompt formatting off-lock.
+fn replay_snapshot(entries: &[EntryDto]) -> Vec<ReplayEntry> {
+    let start = entries
+        .iter()
+        .rposition(|e| matches!(&e.body, EntryKindDto::Note { text } if text.starts_with("Compacted summary:")))
+        .unwrap_or(0);
+    entries[start..]
+        .iter()
+        .filter_map(|entry| match &entry.body {
+            EntryKindDto::Said { text, files } => Some(ReplayEntry::Said {
+                text: text.clone(),
+                files: files.clone(),
+            }),
+            EntryKindDto::Reply { text } => Some(ReplayEntry::Reply {
+                text: text.clone(),
+                from: entry.from,
+            }),
+            EntryKindDto::Note { text } if text.starts_with("Compacted summary:") => {
+                Some(ReplayEntry::Summary(text.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 fn assemble_turn_messages(
     settings: &AppSettings,
     bot: Option<&BotDto>,
     all_bots: &[BotDto],
     is_group: bool,
     workspace_str: &str,
-    entries: &[EntryDto],
+    entries: Vec<ReplayEntry>,
     facts: &[crate::protocol::FactDto],
     log: &[crate::protocol::WorkDto],
 ) -> Vec<ChatMessage> {
     let (static_prompt, memory_prompt) =
         build_system_prompts(settings, bot, all_bots, workspace_str, facts, log);
-    let mut msgs = vec![ChatMessage::System(static_prompt)];
+    let mut msgs = Vec::with_capacity(entries.len() + 2);
+    msgs.push(ChatMessage::System(static_prompt));
     if let Some(mem) = memory_prompt {
         msgs.push(ChatMessage::System(mem));
     }
     let my_bot_id = bot.map(|b| b.id);
-    // Start active LLM replay from the latest compaction checkpoint so earlier history costs 0 tokens
-    let start_idx = entries
-        .iter()
-        .rposition(|e| matches!(&e.body, EntryKindDto::Note { text } if text.starts_with("Compacted summary:")))
-        .unwrap_or(0);
-    for entry in &entries[start_idx..] {
-        match &entry.body {
-            EntryKindDto::Said { text, files } => {
+    for entry in entries {
+        match entry {
+            ReplayEntry::Said { text, files } => {
                 let mut body = frame_quote(text);
-                let (note, media) = crate::attachments::gather(files);
+                let (note, media) = crate::attachments::gather(&files);
                 if !note.is_empty() {
                     if !body.is_empty() {
                         body.push_str("\n\n");
@@ -2031,20 +2036,19 @@ fn assemble_turn_messages(
                     msgs.push(ChatMessage::User(body, media));
                 }
             }
-            EntryKindDto::Reply { text } => {
+            ReplayEntry::Reply { text, from } => {
                 if !text.trim().is_empty() {
                     // In multi-bot groups, attribute teammate replies so each bot knows
                     // which words were its own vs. another bot's!
-                    if is_group && entry.from.is_some() && entry.from != my_bot_id {
-                        let speaker = entry
-                            .from
+                    if is_group && from.is_some() && from != my_bot_id {
+                        let speaker = from
                             .and_then(|bid| all_bots.iter().find(|b| b.id == bid))
                             .map(|b| b.name.as_str())
                             .unwrap_or("Teammate");
                         msgs.push(ChatMessage::user(format!("[{speaker}]: {text}")));
                     } else {
                         msgs.push(ChatMessage::Assistant {
-                            text: text.clone(),
+                            text,
                             // Cleared across completed turns to avoid chain-of-thought bloat
                             reasoning: None,
                             tool_calls: Vec::new(),
@@ -2052,13 +2056,12 @@ fn assemble_turn_messages(
                     }
                 }
             }
-            EntryKindDto::Note { text } if text.starts_with("Compacted summary:") => {
+            ReplayEntry::Summary(text) => {
                 msgs.push(ChatMessage::user(format!(
                     "[Previous conversation summary]\n{}",
                     text.trim_start_matches("Compacted summary:").trim()
                 )));
             }
-            _ => {}
         }
     }
     msgs
@@ -2400,8 +2403,9 @@ mod tests {
         // Full scrollback is preserved (4 original + 1 checkpoint = 5)
         assert_eq!(entries.len(), 5);
         let settings = AppSettings::default();
-        let active =
-            assemble_turn_messages(&settings, None, &[], false, "/repo", &entries, &[], &[]);
+        let active = assemble_turn_messages(
+            &settings, None, &[], false, "/repo", replay_snapshot(&entries), &[], &[],
+        );
         // Active LLM context starts at the checkpoint and does NOT include old messages 1 & 2
         let joined: String = active
             .iter()
@@ -2497,7 +2501,7 @@ mod tests {
             &bots,
             true,
             "/repo",
-            &entries,
+            replay_snapshot(&entries),
             &[],
             &[],
         );
@@ -2510,13 +2514,52 @@ mod tests {
     }
 
     #[test]
+    fn replay_keeps_only_visible_turns_after_the_latest_checkpoint() {
+        let note = |s: &str| EntryKindDto::Note { text: s.into() };
+        let entries: Vec<_> = [
+            note("Compacted summary: stale"),
+            EntryKindDto::Reply { text: "old".into() },
+            note("Compacted summary: current"),
+            EntryKindDto::Thinking { text: "private".repeat(8_192), elapsed_ms: None },
+            EntryKindDto::Said { text: "你好".into(), files: vec!["a.png".into()] },
+            note("status"),
+            EntryKindDto::Steps { steps: vec![] },
+            EntryKindDto::Reply { text: "reply".into() },
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(id, body)| EntryDto {
+            id: id as u32,
+            body,
+            at: None,
+            read: true,
+            from: Some(2),
+            reactions: vec![],
+            reply_to: None,
+            edited: false,
+        })
+        .collect();
+        let snapshot = replay_snapshot(&entries);
+        assert!(matches!(
+            snapshot.as_slice(),
+            [
+                ReplayEntry::Summary(summary),
+                ReplayEntry::Said { text, files },
+                ReplayEntry::Reply { text: reply, from: Some(2) },
+            ] if summary == "Compacted summary: current" && text == "你好"
+                && files == &["a.png"] && reply == "reply"
+        ));
+        assert_eq!(entries.len(), 8);
+    }
+
+    #[test]
     fn a_reply_to_picked_words_tells_the_agent_which_words() {
         assert_eq!(
-            frame_quote("> the plan\n> in two parts\n\nWhy two?"),
+            frame_quote("> the plan\n> in two parts\n\nWhy two?".into()),
             "The person is replying to this passage from one of your earlier messages:\n\n> the plan\n> in two parts\n\nWhy two?"
         );
         for text in ["hello", "> only a quote", "> a\nb", ""] {
-            assert_eq!(frame_quote(text), text);
+            assert_eq!(frame_quote(text.into()), text);
         }
     }
 

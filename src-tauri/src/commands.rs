@@ -354,7 +354,12 @@ pub fn branch_chat(
             fault: None,
             usage: None,
             pinned: false,
-            ..from.clone()
+            bot: from.bot,
+            group_name: from.group_name.clone(),
+            group_members: from.group_members.clone(),
+            workspace: from.workspace.clone(),
+            files: from.files.clone(),
+            category: from.category.clone(),
         };
         guard.bootstrap.sessions.insert(0, branch);
         guard.next_id = guard.next_id.max(id.saturating_add(1));

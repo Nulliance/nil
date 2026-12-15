@@ -111,7 +111,7 @@ pub fn gather(files: &[String]) -> (String, Vec<Media>) {
                             let item = Media {
                                 name,
                                 mime: mime.to_string(),
-                                data: base64::engine::general_purpose::STANDARD.encode(bytes),
+                                data: base64::engine::general_purpose::STANDARD.encode(bytes).into(),
                             };
                             cache_media(path, &meta, &item);
                             note.push_str(&format!("- {file} (attached below)\n"));
@@ -211,6 +211,11 @@ mod tests {
         assert_eq!(media.len(), 1);
         assert_eq!(media[0].mime, "image/png");
         assert_eq!(media[0].name, "shot.png");
+        let (_, cached) = gather(&files[..1]);
+        assert!(std::sync::Arc::ptr_eq(&media[0].data, &cached[0].data));
+        std::fs::write(&png, [0x89, b'P', b'N', b'G', 0]).unwrap();
+        let (_, changed) = gather(&files[..1]);
+        assert_ne!(media[0].data, changed[0].data);
         assert!(note.starts_with("[Attached files]"));
         assert!(note.contains("# Plan\nship it"));
         assert!(note.contains("data.bin (open it with your tools)"));
