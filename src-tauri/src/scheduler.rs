@@ -163,7 +163,7 @@ fn tick_schedules(state: &Arc<AppState>, now: DateTime<Local>) {
         state.log(
             LogLevel::Info,
             "scheduler",
-            &format!("Triggering schedule '{name}' (routine #{routine_id}) on session {session_id}"),
+            &format!("Triggering routine #{routine_id} on session {session_id}"),
         );
         // Never interrupt an active direct user conversation: queue politely behind it!
         let job = BackgroundJob {

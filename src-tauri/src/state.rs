@@ -310,29 +310,33 @@ impl AppState {
         })
     }
 
-    pub fn mcp_http(&self) -> &reqwest::Client {
-        self.mcp_http.get_or_init(|| {
-            reqwest::Client::builder()
-                .user_agent(concat!("NilAgent/", env!("CARGO_PKG_VERSION")))
-                .redirect(reqwest::redirect::Policy::custom(|attempt| {
-                    if attempt.previous().len() >= 5 {
-                        return attempt.error("too many MCP redirects");
-                    }
-                    let allowed = attempt
-                        .previous()
-                        .first()
-                        .is_some_and(|origin| mcp_redirect_allowed(origin, attempt.url()));
-                    if allowed {
-                        attempt.follow()
-                    } else {
-                        attempt.stop()
-                    }
-                }))
-                .connect_timeout(Duration::from_secs(15))
-                .timeout(Duration::from_secs(30))
-                .build()
-                .unwrap_or_else(|_| reqwest::Client::new())
-        })
+    pub fn mcp_http(&self) -> anyhow::Result<&reqwest::Client> {
+        if let Some(existing) = self.mcp_http.get() {
+            return Ok(existing);
+        }
+        // A failed initialization must not silently bypass the redirect policy.
+        // Leave the cell empty so a later connection can try again.
+        let client = reqwest::Client::builder()
+            .user_agent(concat!("NilAgent/", env!("CARGO_PKG_VERSION")))
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() >= 5 {
+                    return attempt.error("too many MCP redirects");
+                }
+                let allowed = attempt
+                    .previous()
+                    .first()
+                    .is_some_and(|origin| mcp_redirect_allowed(origin, attempt.url()));
+                if allowed {
+                    attempt.follow()
+                } else {
+                    attempt.stop()
+                }
+            }))
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(30))
+            .build()
+            .map_err(|_| anyhow::anyhow!("Could not initialize the restricted MCP client"))?;
+        Ok(self.mcp_http.get_or_init(|| client))
     }
 
     /// The browser client for `session_id`, created on first use. Each session has

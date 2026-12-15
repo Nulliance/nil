@@ -19,6 +19,7 @@ use tokio::{
 };
 
 use crate::{
+    network::{bounded_text, endpoint},
     protocol::{ConnectionCheck, McpServerConfig, McpTransport},
     providers::ToolDefinition,
     state::AppState,
@@ -33,7 +34,7 @@ pub struct McpRemoteTool {
 }
 
 /// Tests an MCP server by performing the `initialize` + `tools/list` JSON-RPC handshake.
-pub async fn test_mcp_server(http: &reqwest::Client, server: &McpServerConfig) -> ConnectionCheck {
+pub async fn test_mcp_server(state: &AppState, server: &McpServerConfig) -> ConnectionCheck {
     let started = Instant::now();
     // A connection test always performs a fresh handshake.
     forget_http_session(server);
@@ -41,7 +42,7 @@ pub async fn test_mcp_server(http: &reqwest::Client, server: &McpServerConfig) -
     if let Ok(mut neg) = MCP_FAIL_CACHE.lock() {
         neg.remove(&server.id);
     }
-    match list_server_tools(http, server).await {
+    match list_server_tools(state, server).await {
         Ok(tools) => {
             let latency_ms = Some(started.elapsed().as_millis() as u64);
             let names: Vec<String> = tools.iter().map(|t| t.tool_name.clone()).collect();
@@ -102,11 +103,10 @@ pub async fn discover_enabled_tools_cached(
     }
 
     if !to_fetch.is_empty() {
-        let http = state.mcp_http();
         let results = futures::future::join_all(
             to_fetch
                 .into_iter()
-                .map(|server| async move { (server.id.clone(), list_server_tools(http, server).await) }),
+                .map(|server| async move { (server.id.clone(), list_server_tools(state, server).await) }),
         )
         .await;
         for (server_id, res) in results {
@@ -134,12 +134,14 @@ pub async fn discover_enabled_tools_cached(
 }
 
 pub async fn list_server_tools(
-    http: &reqwest::Client,
+    state: &AppState,
     server: &McpServerConfig,
 ) -> Result<Vec<McpRemoteTool>> {
     let resp = match server.transport {
         McpTransport::Stdio => stdio_rpc(server, "tools/list", json!({})).await?,
-        McpTransport::HttpSse => http_rpc(http, server, "tools/list", json!({})).await?,
+        McpTransport::HttpSse => {
+            http_rpc(state.mcp_http()?, server, "tools/list", json!({})).await?
+        }
     };
 
     let arr = resp
@@ -179,7 +181,7 @@ pub async fn list_server_tools(
 }
 
 pub async fn call_server_tool(
-    http: &reqwest::Client,
+    state: &AppState,
     server: &McpServerConfig,
     tool_name: &str,
     arguments: Value,
@@ -190,7 +192,9 @@ pub async fn call_server_tool(
     });
     let resp = match server.transport {
         McpTransport::Stdio => stdio_rpc(server, "tools/call", params).await?,
-        McpTransport::HttpSse => http_rpc(http, server, "tools/call", params).await?,
+        McpTransport::HttpSse => {
+            http_rpc(state.mcp_http()?, server, "tools/call", params).await?
+        }
     };
 
     if let Some(content) = resp.get("content").and_then(Value::as_array) {
@@ -553,7 +557,7 @@ async fn post_http_json(
     let resp = req
         .send()
         .await
-        .map_err(|e| anyhow!("Could not reach MCP endpoint {url}: {e}"))?;
+        .map_err(|e| anyhow!("Could not reach MCP endpoint {}: {}", endpoint(url), e.without_url()))?;
     let status = resp.status();
     let session_id = resp
         .headers()
@@ -569,13 +573,14 @@ async fn post_http_json(
             .headers()
             .get(reqwest::header::LOCATION)
             .and_then(|value| value.to_str().ok())
-            .unwrap_or("another address")
-            .to_string();
+            .map(endpoint)
+            .unwrap_or_else(|| "another address".into());
         return Err(McpHttpStatus {
             status,
             message: format!(
-                "MCP endpoint {url} redirected to {location}, which is a different site. \
-                 If that is the right server, use that URL in the server settings."
+                "MCP endpoint {} redirected to {location}, which is a different site. \
+                 Check the server URL in settings.",
+                endpoint(url)
             ),
         }
         .into());
@@ -623,21 +628,7 @@ async fn post_http_json(
 }
 
 async fn read_http_body(resp: reqwest::Response) -> Result<String> {
-    if resp
-        .content_length()
-        .is_some_and(|len| len > MCP_MAX_BYTES as u64)
-    {
-        return Err(anyhow!(
-            "MCP response is larger than the {MCP_MAX_BYTES} byte limit."
-        ));
-    }
-    let bytes = resp.bytes().await?;
-    if bytes.len() > MCP_MAX_BYTES {
-        return Err(anyhow!(
-            "MCP response is larger than the {MCP_MAX_BYTES} byte limit."
-        ));
-    }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    bounded_text(resp, MCP_MAX_BYTES, "MCP response").await
 }
 
 /// Reads a Streamable HTTP SSE response until the JSON-RPC result with the
@@ -649,7 +640,7 @@ async fn read_sse_response(resp: reqwest::Response, expected_id: u64) -> Result<
     let mut total = 0usize;
 
     while let Some(chunk) = stream.next().await {
-        let bytes = chunk.map_err(|e| anyhow!("MCP SSE stream error: {e}"))?;
+        let bytes = chunk.map_err(|e| anyhow!("MCP SSE stream error: {}", e.without_url()))?;
         total = total.saturating_add(bytes.len());
         if total > MCP_MAX_BYTES {
             return Err(anyhow!(

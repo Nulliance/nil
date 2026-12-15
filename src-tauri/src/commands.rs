@@ -89,7 +89,7 @@ pub async fn test_mcp_server(
     server: McpServerConfig,
 ) -> Result<ConnectionCheck, String> {
     state.invalidate_mcp_cache();
-    Ok(mcp::test_mcp_server(state.mcp_http(), &server).await)
+    Ok(mcp::test_mcp_server(&state, &server).await)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -216,7 +216,7 @@ pub async fn transcribe(state: State<'_, Shared>, audio: String) -> Result<Strin
     crate::voice::transcribe(state.http(), &settings, wav)
         .await
         .map_err(|e| {
-            state.log(LogLevel::Warn, "voice", &e.to_string());
+            state.log(LogLevel::Warn, "voice", "Transcription failed");
             e.to_string()
         })
 }

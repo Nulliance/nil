@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::watch;
 
+use crate::network::endpoint;
 use crate::protocol::{
     AppSettings, ConnectionCheck, LocalProtocol, LocalServerConfig, NamedModel, ProviderConfig,
     ProviderKind, ReasoningEffort, UsageStats, CLAUDE_CODE_ID, CODEX_ID, OPENCODE_GO_ID,
@@ -574,7 +575,7 @@ where
         let Some(item) = next_chunk else {
             break;
         };
-        let bytes = item.map_err(|e| anyhow!("Stream read error: {e}"))?;
+        let bytes = item.map_err(|e| anyhow!("Stream read error: {}", e.without_url()))?;
         lines.push(&bytes);
         while let Some(raw) = lines.next_line() {
             let line_cow = String::from_utf8_lossy(raw);
@@ -916,7 +917,7 @@ where
         let Some(item) = next_chunk else {
             break;
         };
-        let bytes = item.map_err(|e| anyhow!("Stream read error: {e}"))?;
+        let bytes = item.map_err(|e| anyhow!("Stream read error: {}", e.without_url()))?;
         lines.push(&bytes);
         while let Some(raw) = lines.next_line() {
             let line = String::from_utf8_lossy(raw);
@@ -1034,7 +1035,7 @@ where
         let Some(item) = next_chunk else {
             break;
         };
-        let bytes = item.map_err(|e| anyhow!("Anthropic stream error: {e}"))?;
+        let bytes = item.map_err(|e| anyhow!("Anthropic stream error: {}", e.without_url()))?;
         lines.push(&bytes);
         while let Some(raw) = lines.next_line() {
             let line_cow = String::from_utf8_lossy(raw);
@@ -1193,7 +1194,7 @@ where
         let Some(item) = next_chunk else {
             break;
         };
-        let bytes = item.map_err(|e| anyhow!("Gemini stream error: {e}"))?;
+        let bytes = item.map_err(|e| anyhow!("Gemini stream error: {}", e.without_url()))?;
         lines.push(&bytes);
         while let Some(raw) = lines.next_line() {
             let line_cow = String::from_utf8_lossy(raw);
@@ -1354,7 +1355,7 @@ pub async fn test_provider(
         }
         Err(err) => ConnectionCheck {
             ok: false,
-            message: format!("Could not reach {base}: {err}"),
+            message: format!("Could not reach {}: {}", endpoint(base), err.without_url()),
             models: Vec::new(),
             latency_ms: None,
             named_models: Vec::new(),
@@ -1398,7 +1399,7 @@ async fn test_opencode_go(http: &reqwest::Client, api_key: &str, base: &str) -> 
                 latency_ms,
             );
         }
-        Err(err) => return failed(format!("Could not reach {base}: {err}"), None),
+        Err(err) => return failed(format!("Could not reach {}: {}", endpoint(base), err.without_url()), None),
     }
 
     let (named_models, windows) = match listed {
@@ -1419,7 +1420,7 @@ async fn test_opencode_go(http: &reqwest::Client, api_key: &str, base: &str) -> 
                 latency_ms,
             )
         }
-        Err(err) => return failed(format!("Could not list models: {err}"), latency_ms),
+        Err(err) => return failed(format!("Could not list models: {}", err.without_url()), latency_ms),
     };
     ConnectionCheck {
         ok: true,
@@ -1494,10 +1495,10 @@ pub async fn discover_local_models(
                 };
             }
             Ok(resp) => {
-                last_err = format!("HTTP {} at {url}", resp.status());
+                last_err = format!("HTTP {} at {}", resp.status(), endpoint(&url));
             }
             Err(err) => {
-                last_err = format!("No answer at {base} ({err})");
+                last_err = format!("No answer at {} ({})", endpoint(base), err.without_url());
             }
         }
     }
@@ -1505,7 +1506,7 @@ pub async fn discover_local_models(
     ConnectionCheck {
         ok: false,
         message: if last_err.is_empty() {
-            format!("No answer at {base}")
+            format!("No answer at {}", endpoint(base))
         } else {
             last_err
         },
@@ -1662,13 +1663,12 @@ fn extract_api_error(body: &str) -> String {
 }
 
 fn friendly_http_error(route: &ResolvedRoute, err: reqwest::Error) -> anyhow::Error {
+    let service = endpoint(&route.base_url);
+    let err = err.without_url();
     if route.is_local {
-        anyhow!(
-            "Nothing answered at {} ({err}). Check that your local model server is running.",
-            route.base_url
-        )
+        anyhow!("Nothing answered at {service} ({err}). Check that your local model server is running.")
     } else {
-        anyhow!("Request to {} failed: {err}", route.base_url)
+        anyhow!("Request to {service} failed: {err}")
     }
 }
 

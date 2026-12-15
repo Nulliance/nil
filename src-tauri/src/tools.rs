@@ -467,9 +467,16 @@ pub async fn execute_tool(
             model_output
         }
         Err(err) => {
-            let msg = err.to_string();
-            ctx.state
-                .log(LogLevel::Warn, "tool", &format!("{name} failed: {msg}"));
+            // Keep the detailed message in its chat, not in global diagnostics.
+            let msg = match err.downcast::<reqwest::Error>() {
+                Ok(http) => http.without_url().to_string(),
+                Err(other) => other.to_string(),
+            };
+            ctx.state.log(
+                LogLevel::Warn,
+                "tool",
+                &format!("A tool failed in session {}", ctx.session_id),
+            );
             ctx.state.emit(BackendEvent::StepUpdated {
                 session_id: ctx.session_id,
                 title,
@@ -1895,14 +1902,7 @@ fn tag_length(html: &str) -> usize {
 const BROWSER_MAX_BYTES: usize = 8 * 1024 * 1024;
 
 async fn read_response_text(resp: reqwest::Response, max: usize) -> Result<String> {
-    if resp.content_length().is_some_and(|len| len > max as u64) {
-        return Err(anyhow!("Response is larger than the {max} byte limit."));
-    }
-    let bytes = resp.bytes().await?;
-    if bytes.len() > max {
-        return Err(anyhow!("Response is larger than the {max} byte limit."));
-    }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    crate::network::bounded_text(resp, max, "Response").await
 }
 
 fn strip_html_tags(input: &str) -> String {
@@ -2664,7 +2664,8 @@ pub async fn deliver_message_update(
                 .json(&json!({ "text": format!("*{title}*\n{message}") }))
                 .timeout(Duration::from_secs(15))
                 .send()
-                .await?;
+                .await
+                .map_err(reqwest::Error::without_url)?;
             if !resp.status().is_success() {
                 return Err(anyhow!("Slack webhook returned HTTP {}", resp.status()));
             }
@@ -2682,7 +2683,8 @@ pub async fn deliver_message_update(
                 .json(&json!({ "content": format!("**{title}**\n{message}") }))
                 .timeout(Duration::from_secs(15))
                 .send()
-                .await?;
+                .await
+                .map_err(reqwest::Error::without_url)?;
             if !resp.status().is_success() {
                 return Err(anyhow!("Discord webhook returned HTTP {}", resp.status()));
             }
@@ -2705,7 +2707,8 @@ pub async fn deliver_message_update(
                 }))
                 .timeout(Duration::from_secs(15))
                 .send()
-                .await?;
+                .await
+                .map_err(reqwest::Error::without_url)?;
             if !resp.status().is_success() {
                 return Err(anyhow!("Telegram API returned HTTP {}", resp.status()));
             }
@@ -2727,7 +2730,8 @@ pub async fn deliver_message_update(
                 }))
                 .timeout(Duration::from_secs(15))
                 .send()
-                .await?;
+                .await
+                .map_err(reqwest::Error::without_url)?;
             if !resp.status().is_success() {
                 return Err(anyhow!("Webhook returned HTTP {}", resp.status()));
             }
@@ -3276,7 +3280,7 @@ async fn tool_mcp(ctx: &ToolContext, name: &str, args: Value) -> Result<(String,
         .into_iter()
         .find(|s| s.id == remote.server_id)
         .ok_or_else(|| anyhow!("MCP server `{}` not found", remote.server_id))?;
-    let out = mcp::call_server_tool(ctx.state.mcp_http(), &server, &remote.tool_name, args).await?;
+    let out = mcp::call_server_tool(&ctx.state, &server, &remote.tool_name, args).await?;
     Ok((format!("MCP · {}", server.name), out))
 }
 

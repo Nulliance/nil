@@ -266,10 +266,7 @@ fn start_background_job(
                 state.log(
                     crate::protocol::LogLevel::Info,
                     "scheduler",
-                    &format!(
-                        "'{}' is waiting: {max} scheduled run(s) already in progress",
-                        job.label
-                    ),
+                    &format!("Session {session_id} is waiting: {max} scheduled run(s) in progress"),
                 );
             }
             state.enqueue_background(session_id, job, from_queue);
@@ -1187,16 +1184,13 @@ Assistant: {}",
         .await
         {
             Ok(resp) => resp,
-            Err(err) => {
-                eprintln!("chat title: model {model} failed for session {session_id}: {err}");
+            Err(_) => {
+                eprintln!("chat title: model request failed for session {session_id}");
                 return;
             }
         };
         let Some(title) = clean_title(&resp.text) else {
-            eprintln!(
-                "chat title: model {model} gave no usable title for session {session_id}: {:?}",
-                tools::truncate_str(&resp.text, 200)
-            );
+            eprintln!("chat title: no usable title for session {session_id}");
             return;
         };
         let changed = {

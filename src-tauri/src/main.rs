@@ -6,6 +6,7 @@ mod attachments;
 mod cli_agents;
 mod commands;
 mod mcp;
+mod network;
 mod os;
 mod protocol;
 mod providers;

@@ -5,6 +5,7 @@
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 
+use crate::network::endpoint;
 use crate::protocol::{AppSettings, LocalProtocol, ProviderKind, VoiceProvider};
 
 /// The usual speech model for each kind of service.
@@ -131,11 +132,15 @@ pub async fn transcribe(http: &reqwest::Client, settings: &AppSettings, wav: Vec
             let response = request
                 .send()
                 .await
-                .map_err(|e| anyhow!("Nothing answered at {base} ({e})."))?;
+                .map_err(|e| anyhow!("Nothing answered at {} ({}).", endpoint(&base), e.without_url()))?;
             let status = response.status();
             let raw = response.text().await.unwrap_or_default();
             if !status.is_success() {
-                return Err(anyhow!("{base} could not write it down ({status}): {}", error_text(&raw)));
+                return Err(anyhow!(
+                    "{} could not write it down ({status}): {}",
+                    endpoint(&base),
+                    error_text(&raw)
+                ));
             }
             serde_json::from_str::<Value>(&raw)
                 .ok()
@@ -163,7 +168,7 @@ pub async fn transcribe(http: &reqwest::Client, settings: &AppSettings, wav: Vec
                 .json(&body)
                 .send()
                 .await
-                .map_err(|e| anyhow!("Nothing answered at {base} ({e})."))?;
+                .map_err(|e| anyhow!("Nothing answered at {} ({}).", endpoint(&base), e.without_url()))?;
             let status = response.status();
             let raw = response.text().await.unwrap_or_default();
             if !status.is_success() {
