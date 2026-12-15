@@ -818,12 +818,12 @@ pub fn react_message(
 #[tauri::command(rename_all = "snake_case")]
 pub fn answer_permission(
     state: State<'_, Shared>,
-    #[allow(unused_variables)] session_id: u32,
+    session_id: u32,
     request_id: String,
     answer: String,
 ) -> Result<bool, String> {
     // Whether a run was still waiting on it, rather than one that has ended
-    Ok(state.resolve_permission(&request_id, permission_decision(&answer)))
+    Ok(state.resolve_permission(session_id, request_id, permission_decision(&answer)))
 }
 
 /// Reads an answer as the interface sends it. Anything unknown declines.

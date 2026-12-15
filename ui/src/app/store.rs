@@ -98,6 +98,7 @@ pub struct Request {
     pub edits: bool,
     pub runs: bool,
     pub web: bool,
+    pub external: bool,
     pub answer: Option<Answer>,
     then: &'static [Action],
     outcome: String,
@@ -1224,6 +1225,7 @@ impl Store {
                                     edits,
                                     runs,
                                     web,
+                                    external: false,
                                     answer: answer.as_deref().and_then(|a| match a {
                                         "allow_once" => Some(Answer::Allowed),
                                         "always_allow" => Some(Answer::Always),
@@ -3475,6 +3477,7 @@ impl Store {
                 edits,
                 runs,
                 web,
+                external,
             } => {
                 self.edit(session_id, |s| {
                     s.busy = false;
@@ -3488,6 +3491,7 @@ impl Store {
                             edits,
                             runs,
                             web,
+                            external,
                             answer: None,
                             then: &[],
                             outcome: String::new(),
@@ -3828,7 +3832,19 @@ impl Store {
     /// Lets a bot go on doing, without asking, the kinds of thing a request
     /// asked about.
     fn allow_always(&self, bot: Option<u32>, request: &Request) {
-        let access = untrack(|| self.access(bot));
+        if request.external {
+            self.settings.update(|s| s.permissions.external_freely = true);
+            return;
+        }
+        let access = match bot {
+            Some(id) => {
+                let Some(access) = untrack(|| self.with_bot(id, |b| b.access)) else {
+                    return;
+                };
+                access
+            }
+            None => self.chat_access,
+        };
         if request.edits {
             access.edit_freely.set(true);
         }
@@ -3845,6 +3861,9 @@ impl Store {
         self.edit(id, |t| {
             if let Some(entry) = t.entries.iter_mut().find(|e| e.id == entry_id) {
                 if let Kind::Ask(request) = &mut entry.kind {
+                    if request.answer.is_some() {
+                        return;
+                    }
                     request.answer = Some(answer);
                     entry.revision += 1;
                     found = Some((entry.from.or(t.bot), request.clone()));
@@ -3872,18 +3891,27 @@ impl Store {
                         "answer": choice,
                     }),
                 )
-                .await
-                .unwrap_or(false);
-                // The run that asked goes on, whatever the answer was, so it
-                // can be stopped again. A request left from an ended run has
-                // nothing waiting on it.
-                if waiting {
+                .await;
+                // Never persist a decision for an expired or unconfirmed prompt.
+                if matches!(waiting, Ok(true)) {
+                    if answer == Answer::Always {
+                        store.allow_always(bot, &request);
+                    }
                     store.edit(id, |t| t.busy = true);
+                } else {
+                    let note = if waiting.is_err() {
+                        "Could not confirm this permission response."
+                    } else {
+                        "This permission request is no longer active."
+                    };
+                    store.edit(id, |t| {
+                        if let Some(entry) = t.entries.iter_mut().find(|e| e.id == entry_id) {
+                            entry.kind = Kind::Note(note.into());
+                            entry.revision += 1;
+                        }
+                    });
                 }
             });
-            if answer == Answer::Always {
-                self.allow_always(bot, &request);
-            }
             return;
         }
 
@@ -4322,6 +4350,25 @@ mod tests {
         BusySendMode, Entry, Kind, QueuedMessage,
     };
     use crate::components::State;
+
+    #[test]
+    fn permission_events_keep_web_and_external_actions_separate() {
+        let mut event = serde_json::json!({
+            "type": "permission_requested", "session_id": 1, "request_id": "sample",
+            "question": "Continue?", "edits": false, "runs": false, "web": true
+        });
+        // The previous wire format has no external field.
+        let previous: super::BackendEvent = serde_json::from_value(event.clone()).unwrap();
+        assert!(matches!(previous, super::BackendEvent::PermissionRequested {
+            web: true, external: false, ..
+        }));
+        event["external"] = true.into();
+        event["web"] = false.into();
+        let current: super::BackendEvent = serde_json::from_value(event).unwrap();
+        assert!(matches!(current, super::BackendEvent::PermissionRequested {
+            web: false, external: true, ..
+        }));
+    }
 
     #[test]
     fn token_counts_read_short() {
@@ -4784,6 +4831,7 @@ fn sample_sessions(workspace: &str) -> Vec<Session> {
                     edits: true,
                     runs: true,
                     web: false,
+                    external: false,
                     answer: None,
                     then: &SYNC_ACTIONS,
                     outcome: "Fixed. The test now waits for the server to acknowledge the message, \
@@ -4814,6 +4862,7 @@ fn sample_sessions(workspace: &str) -> Vec<Session> {
                     edits: false,
                     runs: true,
                     web: false,
+                    external: false,
                     answer: None,
                     then: &AUDIT_ACTIONS,
                     outcome:
@@ -4875,6 +4924,7 @@ fn sample_sessions(workspace: &str) -> Vec<Session> {
                 edits: false,
                 runs: true,
                 web: false,
+                external: false,
                 answer: None,
                 then: &CONFIG_ACTIONS,
                 outcome: "All 9 pass, and nothing reads the old names any more.".into(),

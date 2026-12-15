@@ -728,21 +728,26 @@ async fn require_permission_ext(
         return Ok(());
     }
 
+    if *cancel.borrow() || cancel.has_changed().is_err() {
+        return Err(anyhow!("Cancelled while waiting for permission"));
+    }
     let request_id = format!("req-{}", ctx.state.next_id());
-    let rx = ctx.state.register_permission(request_id.clone());
+    let mut pending = ctx.state.register_permission(ctx.session_id, &request_id, cancel);
     ctx.state.emit(BackendEvent::PermissionRequested {
         session_id: ctx.session_id,
-        request_id: request_id.clone(),
+        request_id,
         bot_id: ctx.bot_id,
         question,
         command,
         edits,
         runs,
-        web: web || external,
+        web: web && !external,
+        external,
     });
 
     let decision = tokio::select! {
-        res = rx => res.unwrap_or(PermissionDecision::Declined),
+        biased;
+        res = &mut pending.receiver => res.unwrap_or(PermissionDecision::Declined),
         _ = cancel.changed() => return Err(anyhow!("Cancelled while waiting for permission")),
     };
 
@@ -779,7 +784,11 @@ async fn require_permission_ext(
                     }
                 }
             }
-            ctx.state.save();
+            if external || ctx.bot_id.is_none() {
+                ctx.state.save_settings();
+            } else {
+                ctx.state.save();
+            }
             Ok(())
         }
         PermissionDecision::Declined => Err(anyhow!("Permission declined by user.")),

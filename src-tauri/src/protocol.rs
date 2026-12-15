@@ -697,6 +697,8 @@ pub enum BackendEvent {
         edits: bool,
         runs: bool,
         web: bool,
+        #[serde(default)]
+        external: bool,
     },
     BotTyping {
         session_id: u32,

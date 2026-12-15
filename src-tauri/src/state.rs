@@ -169,6 +169,26 @@ pub enum PermissionDecision {
     Declined,
 }
 
+struct PendingPermission {
+    cancel: watch::Receiver<bool>,
+    reply: oneshot::Sender<PermissionDecision>,
+}
+
+/// A dropped or cancelled tool must not leave a live approval in the queue.
+pub struct PermissionWait<'a> {
+    state: &'a AppState,
+    key: (u32, String),
+    pub receiver: oneshot::Receiver<PermissionDecision>,
+}
+
+impl Drop for PermissionWait<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut pending) = self.state.permissions.lock() {
+            pending.remove(&self.key);
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct QueuedItem {
     pub queue_id: u32,
@@ -242,7 +262,7 @@ pub struct AppState {
     pub queues: Mutex<HashMap<u32, Vec<QueuedItem>>>,
     /// Per-bot/group background queue for schedules & bot-to-bot handoffs waiting behind user turns.
     pub bg_queues: Mutex<HashMap<u32, Vec<BackgroundJob>>>,
-    pub permissions: Mutex<HashMap<String, oneshot::Sender<PermissionDecision>>>,
+    permissions: Mutex<HashMap<(u32, String), PendingPermission>>,
     pub subagents: Mutex<HashMap<String, SubagentHandle>>,
     /// Cached MCP tool schemas keyed by server ID so we don't respawn stdio servers every turn.
     pub mcp_cache: Mutex<HashMap<String, (Instant, Vec<McpRemoteTool>)>>,
@@ -274,7 +294,10 @@ pub struct AppState {
 
 impl AppState {
     pub fn load() -> Arc<Self> {
-        let state = load_persisted_state().unwrap_or_default();
+        Self::from_persisted(load_persisted_state().unwrap_or_default())
+    }
+
+    fn from_persisted(state: PersistedState) -> Arc<Self> {
         let log_rank = crate::os::level_rank(state.bootstrap.settings.diagnostics.log_level);
         let arc = Arc::new(Self {
             data: Mutex::new(state),
@@ -360,6 +383,9 @@ impl AppState {
     /// Drops everything kept in memory for a session that is being deleted: its
     /// queued background jobs, queued messages, browser cookies, snapshots and CLI threads.
     pub fn forget_session(&self, session_id: u32) {
+        if let Ok(mut pending) = self.permissions.lock() {
+            pending.retain(|(session, _), _| *session != session_id);
+        }
         if let Ok(mut queues) = self.bg_queues.lock() {
             queues.remove(&session_id);
         }
@@ -840,27 +866,40 @@ impl AppState {
 
     // ---------- Permission Gates ----------
 
-    pub fn register_permission(&self, request_id: String) -> oneshot::Receiver<PermissionDecision> {
-        let (tx, rx) = oneshot::channel();
+    pub fn register_permission(
+        &self,
+        session_id: u32,
+        request_id: &str,
+        cancel: &watch::Receiver<bool>,
+    ) -> PermissionWait<'_> {
+        let (reply, receiver) = oneshot::channel();
+        let key = (session_id, request_id.to_owned());
+        let pending = PendingPermission { cancel: cancel.clone(), reply };
         self.permissions
             .lock()
             .expect("permissions mutex poisoned")
-            .insert(request_id, tx);
-        rx
+            .insert(key.clone(), pending);
+        PermissionWait { state: self, key, receiver }
     }
 
-    pub fn resolve_permission(&self, request_id: &str, decision: PermissionDecision) -> bool {
-        if let Some(tx) = self
+    pub fn resolve_permission(
+        &self,
+        session_id: u32,
+        request_id: String,
+        decision: PermissionDecision,
+    ) -> bool {
+        let request = self
             .permissions
             .lock()
             .expect("permissions mutex poisoned")
-            .remove(request_id)
-        {
-            let _ = tx.send(decision);
-            true
-        } else {
-            false
+            .remove(&(session_id, request_id));
+        let Some(request) = request else {
+            return false;
+        };
+        if *request.cancel.borrow() || request.cancel.has_changed().is_err() {
+            return false;
         }
+        request.reply.send(decision).is_ok()
     }
 
     // ---------- Subagents ----------
@@ -1561,6 +1600,35 @@ mod tests {
         assert!(!state.try_acquire_scheduled(1));
         drop(slot);
         assert_eq!(state.scheduled_running(), 0);
+    }
+
+    #[test]
+    fn permission_answers_belong_to_one_live_chat_and_one_request() {
+        let state = AppState::from_persisted(PersistedState::default());
+        let (stop, cancel) = watch::channel(false);
+        let mut waiting = state.register_permission(11, "one", &cancel);
+        let answer = |session, id: &str| {
+            state.resolve_permission(session, id.to_owned(), PermissionDecision::Allowed)
+        };
+        assert!(!answer(12, "one"));
+        assert!(answer(11, "one"));
+        assert_eq!(waiting.receiver.try_recv().unwrap(), PermissionDecision::Allowed);
+        assert!(!answer(11, "one"));
+
+        drop(state.register_permission(11, "two", &cancel));
+        assert!(state.permissions.lock().unwrap().is_empty());
+        assert!(!answer(11, "two"));
+
+        let _waiting = state.register_permission(11, "three", &cancel);
+        stop.send(true).unwrap();
+        assert!(!answer(11, "three"));
+        assert!(state.permissions.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn restricted_mcp_client_is_shared_across_requests() {
+        let state = AppState::from_persisted(PersistedState::default());
+        assert!(std::ptr::eq(state.mcp_http().unwrap(), state.mcp_http().unwrap()));
     }
 
     #[test]
