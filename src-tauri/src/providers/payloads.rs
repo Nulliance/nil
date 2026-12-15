@@ -319,7 +319,7 @@ pub(super) fn build_ollama_payload<'a>(
                 msg.images = media
                     .iter()
                     .filter(|m| m.is_image())
-                    .map(|m| m.data.as_ref())
+                    .map(|m| m.data.as_str())
                     .collect();
                 msg
             }

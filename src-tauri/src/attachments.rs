@@ -6,7 +6,7 @@ use std::{
     collections::HashMap,
     fmt::Write as _,
     path::{Path, PathBuf},
-    sync::{LazyLock, Mutex},
+    sync::{Arc, LazyLock, Mutex},
     time::UNIX_EPOCH,
 };
 
@@ -14,51 +14,62 @@ use base64::Engine;
 
 use crate::providers::Media;
 
-/// Cached base64-encoded media keyed by (path, byte_len, mtime_nanos) so multi-turn
-/// conversations never re-read and re-encode multi-MB images/PDFs on every step.
+// A count alone would let 24 PDFs pin a GiB of base64 between turns.
+// This limits only idle reuse. It never limits what a request may include.
 const MEDIA_CACHE_MAX: usize = 24;
+const MEDIA_CACHE_BYTES: usize = 128 * 1024 * 1024;
 type MediaCacheKey = (PathBuf, u64, u128);
-static MEDIA_CACHE: LazyLock<Mutex<HashMap<MediaCacheKey, (u64, Media)>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-static MEDIA_CACHE_TICK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+static MEDIA_CACHE: LazyLock<Mutex<MediaCache>> = LazyLock::new(Mutex::default);
 
-fn cached_media(path: &Path, meta: &std::fs::Metadata) -> Option<Media> {
-    let mtime = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let key = (path.to_path_buf(), meta.len(), mtime);
-    let mut cache = MEDIA_CACHE.lock().ok()?;
-    if let Some((used_at, media)) = cache.get_mut(&key) {
-        *used_at = MEDIA_CACHE_TICK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        return Some(media.clone());
-    }
-    None
+#[derive(Default)]
+struct MediaCache {
+    entries: HashMap<MediaCacheKey, (u64, Media)>,
+    tick: u64,
 }
 
-fn cache_media(path: &Path, meta: &std::fs::Metadata, media: &Media) {
+impl MediaCache {
+    fn get(&mut self, key: &MediaCacheKey) -> Option<Media> {
+        let (used_at, media) = self.entries.get_mut(key)?;
+        self.tick = self.tick.wrapping_add(1);
+        *used_at = self.tick;
+        Some(media.clone())
+    }
+
+    fn insert(&mut self, key: MediaCacheKey, media: &Media, budget: usize) {
+        // Don't leave superseded versions consuming space after a file changes.
+        self.entries.retain(|k, _| k.0 != key.0);
+        if media.data.capacity() > budget {
+            return;
+        }
+        let mut bytes = media.data.capacity()
+            + self.entries.values().map(|(_, m)| m.data.capacity()).sum::<usize>();
+        while self.entries.len() >= MEDIA_CACHE_MAX || bytes > budget {
+            // Keep the files already being replayed. Rotating those out here
+            // would cause a full re-encode on every pass over a large chat.
+            let Some(oldest) = self.entries.iter()
+                .filter(|(_, (_, m))| Arc::strong_count(&m.data) == 1)
+                .min_by_key(|(_, (used_at, _))| *used_at)
+                .map(|(key, _)| key.clone())
+            else {
+                return;
+            };
+            if let Some((_, removed)) = self.entries.remove(&oldest) {
+                bytes -= removed.data.capacity();
+            }
+        }
+        self.tick = self.tick.wrapping_add(1);
+        self.entries.insert(key, (self.tick, media.clone()));
+    }
+}
+
+fn media_key(path: &Path, meta: &std::fs::Metadata) -> MediaCacheKey {
     let mtime = meta
         .modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let key = (path.to_path_buf(), meta.len(), mtime);
-    if let Ok(mut cache) = MEDIA_CACHE.lock() {
-        if cache.len() >= MEDIA_CACHE_MAX && !cache.contains_key(&key) {
-            if let Some(oldest_key) = cache
-                .iter()
-                .min_by_key(|(_, (tick, _))| *tick)
-                .map(|(k, _)| k.clone())
-            {
-                cache.remove(&oldest_key);
-            }
-        }
-        let tick = MEDIA_CACHE_TICK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        cache.insert(key, (tick, media.clone()));
-    }
+    (path.to_path_buf(), meta.len(), mtime)
 }
 
 /// The largest image sent as itself; providers refuse larger ones.
@@ -101,7 +112,9 @@ pub fn gather(files: &[String]) -> (String, Vec<Media>) {
         let limit = if kind == Some("application/pdf") { PDF_LIMIT } else { IMAGE_LIMIT };
         match kind {
             Some(mime) if meta.len() <= limit => {
-                if let Some(hit) = cached_media(path, &meta) {
+                let key = media_key(path, &meta);
+                let cached = MEDIA_CACHE.lock().ok().and_then(|mut cache| cache.get(&key));
+                if let Some(hit) = cached {
                     note.push_str(&format!("- {file} (attached below)\n"));
                     media.push(hit);
                 } else {
@@ -114,9 +127,11 @@ pub fn gather(files: &[String]) -> (String, Vec<Media>) {
                                     .unwrap_or(file)
                                     .to_owned(),
                                 mime: mime.to_string(),
-                                data: base64::engine::general_purpose::STANDARD.encode(bytes).into(),
+                                data: Arc::new(base64::engine::general_purpose::STANDARD.encode(bytes)),
                             };
-                            cache_media(path, &meta, &item);
+                            if let Ok(mut cache) = MEDIA_CACHE.lock() {
+                                cache.insert(key, &item, MEDIA_CACHE_BYTES);
+                            }
                             note.push_str(&format!("- {file} (attached below)\n"));
                             media.push(item);
                         }
@@ -194,6 +209,40 @@ pub fn image_address(path: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cache_limits_only_retention_not_active_media() {
+        let key = |id: usize| (PathBuf::from(format!("{id}.png")), 3, 1);
+        let media = || Media {
+            name: "sample.png".into(),
+            mime: "image/png".into(),
+            data: Arc::new("Kioq".to_string()),
+        };
+        let mut cache = MediaCache::default();
+        let budget = media().data.capacity() * 2;
+        cache.insert(key(0), &media(), budget);
+        cache.insert(key(1), &media(), budget);
+        let active = cache.get(&key(0)).unwrap();
+        cache.insert(key(2), &media(), budget);
+        assert!(cache.get(&key(1)).is_none());
+        let next = cache.get(&key(2)).unwrap();
+        cache.insert(key(3), &media(), budget);
+        assert!(cache.get(&key(3)).is_none());
+        assert_eq!(cache.entries.len(), 2);
+        let mut changed = key(0);
+        changed.2 += 1;
+        cache.insert(changed, &media(), budget);
+        assert!(cache.get(&key(0)).is_none());
+        assert_eq!(active.data.as_str(), "Kioq");
+        assert_eq!(next.data.as_str(), "Kioq");
+        drop((active, next));
+
+        for id in 0..=MEDIA_CACHE_MAX {
+            cache.insert(key(id), &media(), MEDIA_CACHE_BYTES);
+        }
+        assert_eq!(cache.entries.len(), MEDIA_CACHE_MAX);
+        assert!(cache.get(&key(0)).is_none());
+    }
 
     #[test]
     fn attachments_go_as_media_text_or_names() {

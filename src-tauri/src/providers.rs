@@ -48,7 +48,9 @@ pub struct Media {
     pub name: String,
     pub mime: String,
     // Immutable; a cache hit or chat clone must not copy megabytes of base64.
-    pub data: Arc<str>,
+    // Put the String in the shared allocation, not the encoded bytes:
+    // this retains the encoder's original buffer even for a cold file.
+    pub data: Arc<String>,
 }
 
 impl Media {
@@ -2178,12 +2180,12 @@ mod tests {
         let image = Media {
             name: "shot.png".into(),
             mime: "image/png".into(),
-            data: "iVBOR".into(),
+            data: Arc::new("iVBOR".into()),
         };
         let pdf = Media {
             name: "spec.pdf".into(),
             mime: "application/pdf".into(),
-            data: "JVBER".into(),
+            data: Arc::new("JVBER".into()),
         };
         let msgs = vec![ChatMessage::User("What is this?".into(), vec![image, pdf])];
         let route = |kind, model: &str, is_local| ResolvedRoute {
