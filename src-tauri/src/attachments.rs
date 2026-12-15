@@ -4,6 +4,7 @@
 
 use std::{
     collections::HashMap,
+    fmt::Write as _,
     path::{Path, PathBuf},
     sync::{LazyLock, Mutex},
     time::UNIX_EPOCH,
@@ -85,15 +86,13 @@ pub fn media_type(path: &Path) -> Option<&'static str> {
 /// The attachments of one message: a note naming each, with text files written
 /// out, and the images and PDFs to send as they are.
 pub fn gather(files: &[String]) -> (String, Vec<Media>) {
-    let mut note = String::new();
+    if files.is_empty() {
+        return (String::new(), Vec::new());
+    }
+    let mut note = String::from("[Attached files]\n");
     let mut media = Vec::new();
     for file in files {
         let path = Path::new(file);
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or(file)
-            .to_string();
         let Ok(meta) = std::fs::metadata(path) else {
             note.push_str(&format!("- {file} (no longer there)\n"));
             continue;
@@ -109,7 +108,11 @@ pub fn gather(files: &[String]) -> (String, Vec<Media>) {
                     match std::fs::read(path) {
                         Ok(bytes) => {
                             let item = Media {
-                                name,
+                                name: path
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .unwrap_or(file)
+                                    .to_owned(),
                                 mime: mime.to_string(),
                                 data: base64::engine::general_purpose::STANDARD.encode(bytes).into(),
                             };
@@ -125,16 +128,15 @@ pub fn gather(files: &[String]) -> (String, Vec<Media>) {
             None => match text_of(path, meta.len()) {
                 Some(text) => {
                     let fence = if text.contains("```") { "````" } else { "```" };
-                    note.push_str(&format!("- {file}:\n{fence}\n{text}\n{fence}\n"));
+                    // Write directly to the combined note; text can be up to 256 KiB per file.
+                    writeln!(note, "- {file}:\n{fence}\n{text}\n{fence}").unwrap();
                 }
                 None => note.push_str(&format!("- {file} (open it with your tools)\n")),
             },
         }
     }
-    if note.is_empty() {
-        return (note, media);
-    }
-    (format!("[Attached files]\n{}", note.trim_end()), media)
+    note.truncate(note.trim_end().len());
+    (note, media)
 }
 
 /// A file's text, if it is a small text file.
@@ -181,10 +183,12 @@ pub fn image_address(path: &Path) -> Result<String, String> {
         return Err("The image is too large to show.".into());
     }
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    Ok(format!(
-        "data:{mime};base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(bytes)
-    ))
+    // Encode into the final address rather than building a second image-sized String.
+    let prefix = format!("data:{mime};base64,");
+    let mut address = String::with_capacity(prefix.len() + bytes.len().div_ceil(3) * 4);
+    address.push_str(&prefix);
+    base64::engine::general_purpose::STANDARD.encode_string(bytes, &mut address);
+    Ok(address)
 }
 
 #[cfg(test)]
@@ -216,16 +220,19 @@ mod tests {
         std::fs::write(&png, [0x89, b'P', b'N', b'G', 0]).unwrap();
         let (_, changed) = gather(&files[..1]);
         assert_ne!(media[0].data, changed[0].data);
-        assert!(note.starts_with("[Attached files]"));
-        assert!(note.contains("# Plan\nship it"));
-        assert!(note.contains("data.bin (open it with your tools)"));
-        assert!(note.contains("gone.txt (no longer there)"));
+        assert_eq!(
+            note,
+            format!(
+                "[Attached files]\n- {} (attached below)\n- {}:\n```\n# Plan\nship it\n```\n- {} (open it with your tools)\n- {} (no longer there)",
+                files[0], files[1], files[2], files[3],
+            )
+        );
         assert_eq!(gather(&[]), (String::new(), Vec::new()));
 
         let saved = save(&dir, "image (1).png", b"x").unwrap();
         assert!(saved.starts_with(dir.join("attachments")));
         assert!(saved.to_string_lossy().ends_with("image--1-.png"));
-        assert!(image_address(&png).unwrap().starts_with("data:image/png;base64,"));
+        assert_eq!(image_address(&png).unwrap(), "data:image/png;base64,iVBORwA=");
         assert!(image_address(&notes).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }

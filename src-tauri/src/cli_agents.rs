@@ -15,7 +15,7 @@ use std::{
     process::Stdio,
     sync::{
         atomic::{AtomicBool, Ordering},
-        LazyLock, Mutex,
+        Arc, LazyLock, Mutex,
     },
     time::{Duration, Instant},
 };
@@ -75,7 +75,7 @@ impl AgentTurn {
 struct Thread {
     id: String,
     /// The reply it ended on, to tell that the chat was not edited since.
-    last_reply: String,
+    last_reply: Arc<str>,
 }
 
 static THREADS: LazyLock<Mutex<HashMap<String, Thread>>> =
@@ -105,25 +105,34 @@ fn resumable(
         .ok()?
         .get(&thread_key(kind, cache_key?))
         .cloned()?;
-    let talk: Vec<&ChatMessage> = messages
-        .iter()
-        .filter(|m| !matches!(m, ChatMessage::System(_)))
-        .collect();
-    let [earlier @ .., ChatMessage::User(..)] = talk.as_slice() else {
-        return None;
-    };
-    // A reply with thinking partway through is saved in parts
-    let mut parts: Vec<&str> = earlier
+    let mut talk = messages
         .iter()
         .rev()
+        .filter(|m| !matches!(m, ChatMessage::System(_)));
+    if !matches!(talk.next(), Some(ChatMessage::User(..))) {
+        return None;
+    }
+    // Thinking can split a reply into several parts. Match just that tail,
+    // without materializing the history, joining parts or copying the reply.
+    let mut parts = talk
         .map_while(|m| match m {
             ChatMessage::Assistant { text, .. } => Some(text.as_str()),
             _ => None,
         })
-        .collect();
-    parts.reverse();
-    let bare = |text: &str| text.split_whitespace().collect::<String>();
-    (!parts.is_empty() && bare(&parts.concat()) == bare(&thread.last_reply)).then_some(thread.id)
+        .peekable();
+    parts.peek()?;
+    let exact = parts
+        .clone()
+        .try_fold(thread.last_reply.as_ref(), |rest, part| rest.strip_suffix(part));
+    if exact == Some("") {
+        return Some(thread.id);
+    }
+    // Preserve whitespace-insensitive matching, including Unicode whitespace.
+    let actual = parts
+        .flat_map(|s| s.chars().rev())
+        .filter(|c| !c.is_whitespace());
+    let expected = thread.last_reply.chars().rev().filter(|c| !c.is_whitespace());
+    actual.eq(expected).then_some(thread.id)
 }
 
 fn remember(kind: ProviderKind, cache_key: Option<&str>, id: Option<String>, reply: &str) {
@@ -135,7 +144,7 @@ fn remember(kind: ProviderKind, cache_key: Option<&str>, id: Option<String>, rep
             thread_key(kind, key),
             Thread {
                 id,
-                last_reply: reply.to_string(),
+                last_reply: Arc::from(reply),
             },
         );
     }
@@ -154,14 +163,25 @@ fn prompt_for(messages: &[ChatMessage], resuming: bool, include_system: bool) ->
         .iter()
         .rev()
         .find_map(|m| match m {
-            ChatMessage::User(text, _) => Some(text.clone()),
+            ChatMessage::User(text, _) => Some(text.as_str()),
             _ => None,
         })
         .unwrap_or_default();
     if resuming {
-        return last_user;
+        return last_user.to_owned();
     }
-    let mut out = String::new();
+    // Size from borrowed message lengths and role labels. No tool output
+    // or hidden system prompt should inflate the allocation.
+    let text_bytes: usize = messages
+        .iter()
+        .map(|m| match m {
+            ChatMessage::System(s) if include_system => s.len() + 2,
+            ChatMessage::User(text, _) => text.len() + 8,
+            ChatMessage::Assistant { text, .. } => text.len() + 13,
+            _ => 0,
+        })
+        .sum();
+    let mut out = String::with_capacity(text_bytes + 80);
     if include_system {
         for m in messages {
             if let ChatMessage::System(text) = m {
@@ -170,13 +190,14 @@ fn prompt_for(messages: &[ChatMessage], resuming: bool, include_system: bool) ->
             }
         }
     }
-    let talk: Vec<&ChatMessage> = messages
+    let mut talk = messages
         .iter()
-        .filter(|m| matches!(m, ChatMessage::User(..) | ChatMessage::Assistant { .. }))
-        .collect();
-    if talk.len() > 1 {
+        .filter(|m| matches!(m, ChatMessage::User(..) | ChatMessage::Assistant { .. }));
+    talk.next_back(); // The final message is appended separately below.
+    let mut earlier = talk.peekable();
+    if earlier.peek().is_some() {
         out.push_str("The conversation so far:\n\n");
-        for m in &talk[..talk.len() - 1] {
+        for m in earlier {
             match m {
                 ChatMessage::User(text, _) => {
                     out.push_str("User: ");
@@ -192,7 +213,7 @@ fn prompt_for(messages: &[ChatMessage], resuming: bool, include_system: bool) ->
         }
         out.push_str("Now reply to the user's latest message:\n\n");
     }
-    out.push_str(&last_user);
+    out.push_str(last_user);
     out
 }
 
@@ -1201,6 +1222,43 @@ mod tests {
             second.text, second.usage.input_tokens, second.usage.output_tokens
         );
         assert!(second.text.to_lowercase().contains("lantern"));
+    }
+
+    #[test]
+    fn resume_matches_consecutive_reply_parts_and_unicode_whitespace_only() {
+        let key = Some("nil-resume-parts");
+        let kind = ProviderKind::Codex;
+        let assistant = |text: &str| ChatMessage::Assistant {
+            text: text.into(),
+            reasoning: None,
+            tool_calls: Vec::new(),
+        };
+        let next = ChatMessage::user("next".into());
+        let mut messages = vec![
+            assistant("earlier"),
+            ChatMessage::user("first".into()),
+            assistant("今天"),
+            ChatMessage::System("sys".into()),
+            assistant(" 很好"),
+            next.clone(),
+        ];
+        for reply in ["今天 很好", "今\u{3000}天很\n好"] {
+            remember(kind, key, Some("t1".into()), reply);
+            assert_eq!(resumable(kind, key, &messages).as_deref(), Some("t1"));
+        }
+        messages[4] = assistant("很冷");
+        assert!(resumable(kind, key, &messages).is_none());
+        messages[4] = assistant("很好");
+        messages[3] = ChatMessage::Tool {
+            name: "example".into(),
+            tool_call_id: "1".into(),
+            content: "ok".into(),
+        };
+        assert!(resumable(kind, key, &messages).is_none());
+        remember(kind, key, Some("t2".into()), "");
+        assert!(resumable(kind, key, &[next.clone()]).is_none());
+        assert!(resumable(kind, key, &[assistant(""), next]).is_some());
+        forget(kind, key);
     }
 
     #[test]

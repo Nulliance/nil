@@ -15,8 +15,8 @@ use crate::{
     cli_agents::AgentTurn,
     mcp,
     protocol::{
-        AppSettings, BackendEvent, BotDto, EntryDto, EntryKindDto, ReactionDto, StepDto,
-        SubagentDto, UsageStats,
+        AppSettings, BackendEvent, BootstrapState, BotDto, EntryDto, EntryKindDto, FactDto,
+        ReactionDto, StepDto, SubagentDto, UsageStats, WorkDto,
     },
     providers::{self, ChatMessage, StreamDelta},
     scheduler,
@@ -645,11 +645,9 @@ async fn run_single_turn(
         workspace_str,
         model_id,
         bot_snap,
-        all_bots,
+        prompt,
         is_group,
         entries_snap,
-        facts_snap,
-        log_snap,
         needs_title,
         is_persistent,
     ) = {
@@ -677,6 +675,7 @@ async fn run_single_turn(
             .filter(|m| !m.trim().is_empty())
             .unwrap_or_else(|| settings.default_model.clone());
         let entries_snap = replay_snapshot(&session.entries);
+        let prompt = prompt_snapshot(&guard.bootstrap, &settings, bot.as_ref(), is_group);
         let needs_title =
             !is_persistent && (session.title == "New chat" || session.title.trim().is_empty());
         (
@@ -684,11 +683,9 @@ async fn run_single_turn(
             workspace_str,
             model_id,
             bot,
-            guard.bootstrap.bots.clone(),
+            prompt,
             is_group,
             entries_snap,
-            guard.bootstrap.facts.clone(),
-            guard.bootstrap.log.clone(),
             needs_title,
             is_persistent,
         )
@@ -702,12 +699,12 @@ async fn run_single_turn(
             assemble_turn_messages(
                 &settings,
                 bot_snap.as_ref(),
-                &all_bots,
+                &prompt.bots,
                 is_group,
                 &workspace_str,
                 entries_snap,
-                &facts_snap,
-                &log_snap,
+                &prompt.facts,
+                &prompt.log,
             )
         })
         .await
@@ -762,30 +759,24 @@ async fn run_single_turn(
                     let bot = bot_id
                         .or(session.bot)
                         .and_then(|bid| guard.bootstrap.bots.iter().find(|b| b.id == bid).cloned());
-                    (
-                        bot,
-                        guard.bootstrap.bots.clone(),
-                        session.group_name.is_some(),
-                        replay_snapshot(&session.entries),
-                        guard.bootstrap.facts.clone(),
-                        guard.bootstrap.log.clone(),
-                    )
+                    let is_group = session.group_name.is_some();
+                    let prompt = prompt_snapshot(&guard.bootstrap, &settings, bot.as_ref(), is_group);
+                    (bot, prompt, is_group, replay_snapshot(&session.entries))
                 })
         };
-        if let Some((bot, all_bots, is_group, entries_snap, facts_snap, log_snap)) = reassemble_data
-        {
+        if let Some((bot, prompt, is_group, entries_snap)) = reassemble_data {
             let settings_c = settings.clone();
             let ws_c = workspace_str.clone();
             if let Ok(rebuilt) = tokio::task::spawn_blocking(move || {
                 assemble_turn_messages(
                     &settings_c,
                     bot.as_ref(),
-                    &all_bots,
+                    &prompt.bots,
                     is_group,
                     &ws_c,
                     entries_snap,
-                    &facts_snap,
-                    &log_snap,
+                    &prompt.facts,
+                    &prompt.log,
                 )
             })
             .await
@@ -1967,6 +1958,43 @@ fn frame_quote(text: String) -> String {
     )
 }
 
+fn prompt_facts(facts: &[FactDto], bot: Option<u32>) -> impl Iterator<Item = &FactDto> {
+    facts.iter().filter(move |f| f.bot == bot).take(40)
+}
+
+fn prompt_work(log: &[WorkDto], bot: u32) -> impl Iterator<Item = &WorkDto> {
+    log.iter().filter(move |w| w.bot == bot).take(12)
+}
+
+#[derive(Default)]
+struct PromptSnapshot {
+    bots: Vec<BotDto>,
+    facts: Vec<FactDto>,
+    log: Vec<WorkDto>,
+}
+
+// Copy only what build_system_prompts and group speaker attribution can use.
+// Keep the same effective settings when a turn rebuilds after compaction.
+fn prompt_snapshot(
+    state: &BootstrapState,
+    settings: &AppSettings,
+    bot: Option<&BotDto>,
+    is_group: bool,
+) -> PromptSnapshot {
+    let mut prompt = PromptSnapshot::default();
+    if bot.is_some() || is_group {
+        prompt.bots = state.bots.clone();
+    }
+    if settings.memory.global_memory_enabled {
+        prompt.facts.extend(prompt_facts(&state.facts, None).cloned());
+    }
+    if let Some(b) = bot {
+        prompt.facts.extend(prompt_facts(&state.facts, Some(b.id)).cloned());
+        prompt.log.extend(prompt_work(&state.log, b.id).cloned());
+    }
+    prompt
+}
+
 /// Only these fields participate in model replay. Tool output, diffs, thinking,
 /// reactions and other UI history stay in the session and off the turn's hot path.
 enum ReplayEntry {
@@ -2007,8 +2035,8 @@ fn assemble_turn_messages(
     is_group: bool,
     workspace_str: &str,
     entries: Vec<ReplayEntry>,
-    facts: &[crate::protocol::FactDto],
-    log: &[crate::protocol::WorkDto],
+    facts: &[FactDto],
+    log: &[WorkDto],
 ) -> Vec<ChatMessage> {
     let (static_prompt, memory_prompt) =
         build_system_prompts(settings, bot, all_bots, workspace_str, facts, log);
@@ -2151,8 +2179,8 @@ fn build_system_prompts(
     bot: Option<&BotDto>,
     all_bots: &[BotDto],
     workspace: &str,
-    facts: &[crate::protocol::FactDto],
-    log: &[crate::protocol::WorkDto],
+    facts: &[FactDto],
+    log: &[WorkDto],
 ) -> (String, Option<String>) {
     let mut static_parts = Vec::new();
     // Date-only (YYYY-MM-DD): never put HH:MM timestamps in the cached system prefix!
@@ -2181,12 +2209,12 @@ fn build_system_prompts(
     let mut mem_sections = Vec::new();
     let mut mem_lines = Vec::new();
     if settings.memory.global_memory_enabled {
-        for f in facts.iter().filter(|f| f.bot.is_none()).take(40) {
+        for f in prompt_facts(facts, None) {
             mem_lines.push(format!("- [Global] {}", f.text));
         }
     }
     if let Some(b) = bot {
-        for f in facts.iter().filter(|f| f.bot == Some(b.id)).take(40) {
+        for f in prompt_facts(facts, Some(b.id)) {
             mem_lines.push(format!("- [{}] {}", b.name, f.text));
         }
     }
@@ -2207,10 +2235,7 @@ fn build_system_prompts(
             ));
         }
 
-        let recent_work: Vec<String> = log
-            .iter()
-            .filter(|w| w.bot == b.id)
-            .take(12)
+        let recent_work: Vec<String> = prompt_work(log, b.id)
             .map(|w| format!("- {} {}: {}", w.day, w.at, w.what))
             .collect();
         if !recent_work.is_empty() {
@@ -2326,6 +2351,51 @@ mod tests {
 
         let (chat, _) = build_system_prompts(&settings, None, &[], "/repo", &[], &[]);
         assert!(chat.contains("User: Sam") && chat.contains("Never edit files under vendor/."));
+    }
+
+    #[test]
+    fn narrow_snapshots_preserve_memory_limits_scope_and_speakers() {
+        let mut state = crate::state::PersistedState::default().bootstrap;
+        let mut second = state.bots[0].clone();
+        second.id = 2;
+        second.name = "Ada".into();
+        state.bots.push(second);
+        for id in 0..150 {
+            state.facts.push(FactDto {
+                id,
+                text: format!("fact {id}"),
+                bot: [None, Some(1), Some(2)][id as usize % 3],
+                source: "test".into(),
+            });
+            state.log.push(WorkDto {
+                bot: id % 2 + 1,
+                day: "Wed".into(),
+                at: "noon".into(),
+                what: format!("work {id}"),
+            });
+        }
+        let mut settings = state.settings.clone();
+        for enabled in [false, true] {
+            settings.memory.global_memory_enabled = enabled;
+            for (bot, group) in [
+                (None, false),
+                (None, true),
+                (state.bots.first(), false),
+                (state.bots.first(), true),
+            ] {
+                let snap = prompt_snapshot(&state, &settings, bot, group);
+                assert_eq!(snap.bots.len(), if group || bot.is_some() { 2 } else { 0 });
+                assert_eq!(snap.log.len(), if bot.is_some() { 12 } else { 0 });
+                assert_eq!(snap.facts.len(), (enabled as usize + bot.is_some() as usize) * 40);
+                let expected = build_system_prompts(
+                    &settings, bot, &state.bots, "/repo", &state.facts, &state.log,
+                );
+                assert_eq!(
+                    build_system_prompts(&settings, bot, &snap.bots, "/repo", &snap.facts, &snap.log),
+                    expected
+                );
+            }
+        }
     }
 
     #[test]
