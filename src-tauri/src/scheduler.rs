@@ -257,9 +257,9 @@ impl ParsedCron {
 
     #[inline]
     fn matches(&self, dt: DateTime<Local>) -> bool {
-        self.matches_day(dt)
+        (self.minutes & (1u64 << dt.minute())) != 0
             && (self.hours & (1u32 << dt.hour())) != 0
-            && (self.minutes & (1u64 << dt.minute())) != 0
+            && self.matches_day(dt)
     }
 }
 
@@ -327,28 +327,30 @@ pub fn find_missed_routines(
     since: DateTime<Local>,
     now: DateTime<Local>,
 ) -> Vec<RoutineDto> {
-    let parsed: Vec<(&RoutineDto, ParsedCron)> = routines
+    let mut pending: Vec<(&RoutineDto, ParsedCron)> = routines
         .iter()
         .filter(|r| r.on)
         .filter_map(|r| ParsedCron::parse(&r.cron).map(|p| (r, p)))
         .collect();
-    if parsed.is_empty() {
+    if pending.is_empty() {
         return Vec::new();
     }
     let earliest = (now - chrono::Duration::hours(24)).max(since);
     let mut cursor = earliest + chrono::Duration::minutes(1);
     let mut seen: HashSet<u32> = HashSet::new();
     let mut missed = Vec::new();
-    while cursor <= now {
-        for (r, cron) in &parsed {
-            if !seen.contains(&r.id) && cron.matches(cursor) {
-                seen.insert(r.id);
+    while cursor <= now && !pending.is_empty() {
+        // Retain preserves schedule order for ties. Once a routine has matched,
+        // stop polling it; duplicate IDs still produce just one catch-up job.
+        pending.retain(|(r, cron)| {
+            if !cron.matches(cursor) {
+                return true;
+            }
+            if seen.insert(r.id) {
                 missed.push((*r).clone());
             }
-        }
-        if seen.len() == parsed.len() {
-            break;
-        }
+            false
+        });
         cursor += chrono::Duration::minutes(1);
     }
     missed
@@ -462,6 +464,27 @@ mod tests {
         assert!(is_valid_cron("30 9 * * 1-5"));
         assert!(!is_valid_cron("99 9 * * *"));
         assert!(!is_valid_cron("invalid"));
+    }
+
+    #[test]
+    fn catch_up_preserves_first_run_and_input_order_for_ties() {
+        let since = Local.with_ymd_and_hms(2026, 12, 7, 8, 59, 0).unwrap();
+        let now = since + chrono::Duration::hours(2);
+        let routine = |id, cron: &str| RoutineDto {
+            id, bot: 1, name: format!("Check {id}"), cron: cron.into(),
+            when: String::new(), about: String::new(), next: String::new(),
+            on: true, ran_in: None, last_run: None, last_error: None,
+        };
+        let routines = [
+            routine(4, "15 9 * * *"),
+            routine(2, "*/5 * * * *"),
+            routine(8, "0 9 * * *"),
+            routine(2, "1 9 * * *"),
+            routine(9, "0 15 * * *"),
+        ];
+        let missed = find_missed_routines(&routines, since, now);
+        assert_eq!(missed.iter().map(|r| r.id).collect::<Vec<_>>(), [2, 8, 4]);
+        assert_eq!(missed[0].cron, "*/5 * * * *");
     }
 
     #[test]

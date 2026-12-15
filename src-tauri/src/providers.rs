@@ -51,16 +51,6 @@ impl Media {
         self.mime.starts_with("image/")
     }
 
-    /// As a `data:` address, the way OpenAI's API takes it.
-    pub fn address(&self) -> String {
-        let mut address = String::with_capacity(13 + self.mime.len() + self.data.len());
-        address.push_str("data:");
-        address.push_str(&self.mime);
-        address.push_str(";base64,");
-        address.push_str(&self.data);
-        address
-    }
-
     /// Roughly what it costs in tokens: an image is about the same whatever
     /// its size once scaled, and a PDF goes by its length.
     fn tokens(&self) -> u32 {
@@ -1894,141 +1884,198 @@ fn multipart_message(role: &str, field: &str, parts: Vec<Value>) -> Value {
     message
 }
 
-/// Builds an OpenAI / OpenAI-compatible / DeepSeek chat completions request with:
-/// - `prompt_cache_key` for session-level KV cache routing on OpenAI
-/// - `reasoning_content` preserved on active tool-loop assistant turns (DeepSeek Harness pattern)
-/// - Deterministic sorted tool schemas
-fn build_openai_payload(
-    route: &ResolvedRoute,
-    messages: &[ChatMessage],
-    tools: &[ToolDefinition],
-    cache_key: Option<&str>,
-    temperature: f32,
-    max_tokens: u32,
-    reasoning: ReasoningEffort,
-) -> Value {
-    let api_messages: Vec<Value> = messages
-        .iter()
-        .map(|m| match m {
-            ChatMessage::System(s) => json!({ "role": "system", "content": s }),
+// Borrow prompt text, tool schemas and media while reqwest serializes the request.
+// Fields intentionally follow serde_json::Value's original sorted key order:
+// identical messages and schemas must keep their cache prefixes byte for byte.
+mod chat_completions {
+    use super::*;
+
+    #[derive(Serialize)]
+    struct Request<'a> {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        max_completion_tokens: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        max_tokens: Option<u32>,
+        messages: Vec<Message<'a>>,
+        model: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        prompt_cache_key: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reasoning_effort: Option<&'static str>,
+        stream: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        stream_options: Option<Value>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        temperature: Option<Value>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        tools: Vec<Tool<'a>>,
+    }
+
+    #[derive(Serialize)]
+    #[serde(untagged)]
+    enum Message<'a> {
+        Text {
+            content: &'a str,
+            role: &'static str,
+        },
+        Multipart {
+            content: Vec<Part<'a>>,
+            role: &'static str,
+        },
+        Assistant {
+            content: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            reasoning_content: Option<&'a str>,
+            role: &'static str,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            tool_calls: Vec<Call<'a>>,
+        },
+        Result {
+            content: &'a str,
+            name: &'a str,
+            role: &'static str,
+            tool_call_id: &'a str,
+        },
+    }
+
+    #[derive(Serialize)]
+    struct Call<'a> {
+        function: Arguments<'a>,
+        id: &'a str,
+        r#type: &'static str,
+    }
+
+    #[derive(Serialize)]
+    struct Arguments<'a> {
+        arguments: &'a str,
+        name: &'a str,
+    }
+
+    #[derive(Serialize)]
+    struct Tool<'a> {
+        function: Schema<'a>,
+        r#type: &'static str,
+    }
+
+    #[derive(Serialize)]
+    struct Schema<'a> {
+        description: &'a str,
+        name: &'a str,
+        parameters: &'a Value,
+    }
+
+    #[derive(Serialize)]
+    #[serde(untagged)]
+    enum Part<'a> {
+        Text { text: Cow<'a, str>, r#type: &'static str },
+        Image { image_url: ImageUrl<'a>, r#type: &'static str },
+        File { file: File<'a>, r#type: &'static str },
+    }
+
+    #[derive(Serialize)]
+    struct ImageUrl<'a> {
+        url: Address<'a>,
+    }
+
+    #[derive(Serialize)]
+    struct File<'a> {
+        file_data: Address<'a>,
+        filename: &'a str,
+    }
+
+    struct Address<'a>(&'a Media);
+
+    impl Serialize for Address<'_> {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+            // serde_json writes the three fragments directly into the escaped JSON string.
+            serializer.collect_str(&format_args!("data:{};base64,{}", self.0.mime, self.0.data))
+        }
+    }
+
+    fn message(input: &ChatMessage, reads_pdf: bool) -> Message<'_> {
+        match input {
+            ChatMessage::System(s) => Message::Text { content: s, role: "system" },
             ChatMessage::User(s, media) if media.is_empty() => {
-                json!({ "role": "user", "content": s })
+                Message::Text { content: s, role: "user" }
             }
             ChatMessage::User(s, media) => {
-                // Only OpenAI's own API takes PDFs in chat; images go everywhere
-                let reads_pdf = route.kind == ProviderKind::OpenAi;
-                let mut parts = vec![json!({ "type": "text", "text": with_unread(s, media, reads_pdf) })];
+                let mut content = Vec::with_capacity(media.len() + 1);
+                content.push(Part::Text { text: with_unread(s, media, reads_pdf), r#type: "text" });
                 for m in media {
                     if m.is_image() {
-                        let mut image = json!({ "type": "image_url", "image_url": {} });
-                        image["image_url"]["url"] = Value::String(m.address());
-                        parts.push(image);
+                        content.push(Part::Image {
+                            image_url: ImageUrl { url: Address(m) },
+                            r#type: "image_url",
+                        });
                     } else if reads_pdf {
-                        let mut file = json!({ "type": "file", "file": { "filename": m.name } });
-                        file["file"]["file_data"] = Value::String(m.address());
-                        parts.push(file);
+                        content.push(Part::File {
+                            file: File { file_data: Address(m), filename: &m.name },
+                            r#type: "file",
+                        });
                     }
                 }
-                multipart_message("user", "content", parts)
+                Message::Multipart { content, role: "user" }
             }
-            ChatMessage::Assistant {
-                text,
-                reasoning,
-                tool_calls,
-            } => {
-                let mut obj = json!({ "role": "assistant", "content": null });
-                if !text.is_empty() || tool_calls.is_empty() {
-                    obj["content"] = Value::String(text.clone());
-                }
-                if let Some(reason) = reasoning.as_deref().filter(|r| !r.is_empty()) {
-                    obj["reasoning_content"] = Value::String(reason.to_string());
-                }
-                if !tool_calls.is_empty() {
-                    let calls: Vec<Value> = tool_calls
-                        .iter()
-                        .map(|tc| {
-                            json!({
-                                "id": tc.id,
-                                "type": "function",
-                                "function": {
-                                    "name": tc.name,
-                                    "arguments": tc.arguments,
-                                }
-                            })
-                        })
-                        .collect();
-                    obj["tool_calls"] = Value::Array(calls);
-                }
-                obj
-            }
-            ChatMessage::Tool {
-                tool_call_id,
-                name,
+            ChatMessage::Assistant { text, reasoning, tool_calls } => Message::Assistant {
+                content: (!text.is_empty() || tool_calls.is_empty()).then_some(text),
+                reasoning_content: reasoning.as_deref().filter(|r| !r.is_empty()),
+                role: "assistant",
+                tool_calls: tool_calls.iter().map(|tc| Call {
+                    function: Arguments { arguments: &tc.arguments, name: &tc.name },
+                    id: &tc.id,
+                    r#type: "function",
+                }).collect(),
+            },
+            ChatMessage::Tool { tool_call_id, name, content } => Message::Result {
                 content,
-            } => json!({
-                "role": "tool",
-                "tool_call_id": tool_call_id,
-                "name": name,
-                "content": content,
-            }),
-        })
-        .collect();
+                name,
+                role: "tool",
+                tool_call_id,
+            },
+        }
+    }
 
-    let mut body = json!({
-        "model": route.model,
-        "messages": [],
-        "stream": true,
-        "max_tokens": max_tokens,
-    });
-    body["messages"] = Value::Array(api_messages);
-    // OpenAI's reasoning models take their limit as `max_completion_tokens`
-    // and refuse any temperature but their own
-    let reasons = route.kind == ProviderKind::OpenAi && openai_reasons(&route.model);
-    if reasons {
-        if let Some(limit) = body.as_object_mut().and_then(|b| b.remove("max_tokens")) {
-            body["max_completion_tokens"] = limit;
-        }
-    }
-    // Several Go models report `capabilities.temperature: false` (e.g. Kimi K3), so Go
-    // gets each model's own default instead.
-    if route.kind != ProviderKind::OpenCodeGo && !reasons {
-        body["temperature"] = json!(temperature);
-    }
-    if !route.is_local {
-        body["stream_options"] = json!({ "include_usage": true });
-    }
-    if route.kind == ProviderKind::OpenAi {
-        if let Some(key) = cache_key.filter(|k| !k.is_empty()) {
-            body["prompt_cache_key"] = json!(key);
-        }
-        if reasons {
-            // These always reason, so the least they are asked for is a little
-            let effort = match reasoning {
+    pub(super) fn build_openai_payload<'a>(
+        route: &'a ResolvedRoute,
+        messages: &'a [ChatMessage],
+        tools: &'a [ToolDefinition],
+        cache_key: Option<&'a str>,
+        temperature: f32,
+        max_tokens: u32,
+        reasoning: ReasoningEffort,
+    ) -> impl Serialize + 'a {
+        let openai = route.kind == ProviderKind::OpenAi;
+        let reasons = openai && openai_reasons(&route.model);
+        Request {
+            max_completion_tokens: reasons.then_some(max_tokens),
+            max_tokens: (!reasons).then_some(max_tokens),
+            messages: messages.iter().map(|m| message(m, openai)).collect(),
+            model: &route.model,
+            prompt_cache_key: cache_key.filter(|k| openai && !k.is_empty()),
+            reasoning_effort: reasons.then_some(match reasoning {
                 ReasoningEffort::Off | ReasoningEffort::Low => "low",
                 ReasoningEffort::Medium => "medium",
                 ReasoningEffort::High => "high",
-            };
-            body["reasoning_effort"] = json!(effort);
+            }),
+            stream: true,
+            stream_options: (!route.is_local).then(|| json!({ "include_usage": true })),
+            // Go and reasoning models use their own defaults. Retain the same
+            // serde_json number representation as the original f32 -> Value.
+            temperature: (route.kind != ProviderKind::OpenCodeGo && !reasons)
+                .then(|| json!(temperature)),
+            tools: tools.iter().map(|t| Tool {
+                function: Schema {
+                    description: &t.description,
+                    name: &t.name,
+                    parameters: &t.parameters,
+                },
+                r#type: "function",
+            }).collect(),
         }
     }
-    if !tools.is_empty() {
-        let defs: Vec<Value> = tools
-            .iter()
-            .map(|t| {
-                json!({
-                    "type": "function",
-                    "function": {
-                        "name": t.name,
-                        "description": t.description,
-                        "parameters": t.parameters,
-                    }
-                })
-            })
-            .collect();
-        body["tools"] = Value::Array(defs);
-    }
-    body
 }
+
+use chat_completions::build_openai_payload;
 
 /// Builds an Anthropic Messages API request with up to 4 ephemeral `cache_control`
 /// breakpoints following OpenCode & Anthropic prefix caching hierarchy:
@@ -2393,6 +2440,26 @@ mod tests {
         assert!(body["messages"][2]["content"][0]["cache_control"].is_object());
     }
 
+    // Tests inspect the actual serialized body, including field order and
+    // the distinction between omitted fields, explicit null and empty text.
+    fn openai_json(
+        route: &ResolvedRoute,
+        messages: &[ChatMessage],
+        tools: &[ToolDefinition],
+        cache_key: Option<&str>,
+        temperature: f32,
+        max_tokens: u32,
+        reasoning: ReasoningEffort,
+    ) -> Value {
+        let request = build_openai_payload(
+            route, messages, tools, cache_key, temperature, max_tokens, reasoning,
+        );
+        let bytes = serde_json::to_vec(&request).unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(bytes, serde_json::to_vec(&body).unwrap());
+        body
+    }
+
     #[test]
     fn openai_payload_sets_cache_key_and_preserves_reasoning_content() {
         let route = ResolvedRoute {
@@ -2414,7 +2481,7 @@ mod tests {
                 }],
             },
         ];
-        let body = build_openai_payload(
+        let body = openai_json(
             &route,
             &msgs,
             &[],
@@ -2424,6 +2491,12 @@ mod tests {
             ReasoningEffort::Medium,
         );
         assert_eq!(body["prompt_cache_key"], "nil-agent-s42");
+        assert_eq!(body["messages"][1].get("content"), Some(&Value::Null));
+        assert_eq!(
+            body["messages"][1]["tool_calls"][0],
+            json!({"function":{"arguments":r#"{"path":"src/main.rs"}"#,"name":"read_file"},
+                   "id":"c1","type":"function"})
+        );
         assert_eq!(body["messages"][1]["reasoning_content"], "need to inspect main.rs");
     }
 
@@ -2476,7 +2549,7 @@ mod tests {
             is_local: false,
         };
         let msgs = vec![ChatMessage::user("hi".into())];
-        let body = build_openai_payload(
+        let body = openai_json(
             &route,
             &msgs,
             &[],
@@ -2533,16 +2606,16 @@ mod tests {
             is_local: false,
         };
         let msgs = vec![ChatMessage::user("hi".into())];
-        let body = build_openai_payload(&route, &msgs, &[], None, 0.6, 32_768, ReasoningEffort::High);
+        let body = openai_json(&route, &msgs, &[], None, 0.6, 32_768, ReasoningEffort::High);
         assert_eq!(body["reasoning_effort"], "high");
         assert_eq!(body["max_completion_tokens"], 32_768);
         assert!(body.get("max_tokens").is_none());
         assert!(body.get("temperature").is_none());
-        let off = build_openai_payload(&route, &msgs, &[], None, 0.6, 32_768, ReasoningEffort::Off);
+        let off = openai_json(&route, &msgs, &[], None, 0.6, 32_768, ReasoningEffort::Off);
         assert_eq!(off["reasoning_effort"], "low");
 
         let older = ResolvedRoute { model: "gpt-4.1".into(), ..route };
-        let body = build_openai_payload(&older, &msgs, &[], None, 0.6, 32_768, ReasoningEffort::High);
+        let body = openai_json(&older, &msgs, &[], None, 0.6, 32_768, ReasoningEffort::High);
         assert!(body.get("reasoning_effort").is_none());
         assert_eq!(body["max_tokens"], 32_768);
         assert!(body.get("temperature").is_some());
@@ -2569,7 +2642,7 @@ mod tests {
             is_local,
         };
 
-        let openai = build_openai_payload(
+        let openai = openai_json(
             &route(ProviderKind::OpenAi, "gpt-6.2-astra", false),
             &msgs, &[], None, 0.6, 4_096, ReasoningEffort::Medium,
         );
@@ -2579,7 +2652,7 @@ mod tests {
         assert_eq!(parts[2]["file"]["file_data"], "data:application/pdf;base64,JVBER");
 
         // Other OpenAI-style servers get the image, and are told of the PDF
-        let other = build_openai_payload(
+        let other = openai_json(
             &route(ProviderKind::OpenAiCompatible, "vision-7b", true),
             &msgs, &[], None, 0.6, 4_096, ReasoningEffort::Medium,
         );
