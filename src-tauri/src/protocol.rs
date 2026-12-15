@@ -1,6 +1,8 @@
 //! Wire-compatible protocol types shared with the Leptos frontend (`ui/src/backend.rs`).
 //! Every struct, enum tag, and field name matches the frontend's JSON contract exactly.
 
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
 pub const BACKEND_EVENT_CHANNEL: &str = "nil-agent://event";
@@ -856,7 +858,9 @@ pub struct SessionDto {
     pub workspace: String,
     pub when: String,
     pub files: Vec<String>,
-    pub entries: Vec<EntryDto>,
+    /// Disk saves, UI snapshots and branched chats share unchanged history.
+    /// Arc::make_mut isolates later edits; serde still reads/writes plain entries.
+    pub entries: Vec<Arc<EntryDto>>,
     pub plan: Vec<PlanStepDto>,
     #[serde(default)]
     pub subagents: Vec<SubagentDto>,

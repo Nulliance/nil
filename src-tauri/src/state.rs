@@ -894,7 +894,7 @@ impl AppState {
                 .iter_mut()
                 .find(|s| s.id == session_id)
             {
-                session.entries.push(entry);
+                session.entries.push(Arc::new(entry));
                 session.when = "Just now".into();
             }
         }
@@ -934,13 +934,15 @@ impl AppState {
             source,
             bot,
         };
+        let candidate = fact_words(&fact.text);
         {
             let mut guard = self.data.lock().expect("state mutex poisoned");
             let max_facts = guard.bootstrap.settings.memory.max_facts.max(10) as usize;
             // A bot also reads global memory, unless that is switched off
             let reads_global = guard.bootstrap.settings.memory.global_memory_enabled;
             let known = guard.bootstrap.facts.iter().any(|f| {
-                (f.bot == bot || (f.bot.is_none() && reads_global)) && same_fact(&f.text, &fact.text)
+                (f.bot == bot || (f.bot.is_none() && reads_global))
+                    && same_fact(&fact_words(&f.text), &candidate)
             });
             if known {
                 return None;
@@ -994,7 +996,7 @@ impl AppState {
                 .iter_mut()
                 .find(|s| s.id == session_id)
             {
-                session.entries.push(EntryDto {
+                session.entries.push(Arc::new(EntryDto {
                     id: entry_id,
                     body: EntryKindDto::Subagent {
                         subagent_id: subagent.id.clone(),
@@ -1006,7 +1008,7 @@ impl AppState {
                     reactions: Vec::new(),
                     reply_to: None,
                     edited: false,
-                });
+                }));
                 session.subagents.push(subagent.clone());
             }
         }
@@ -1340,29 +1342,29 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
+fn fact_words(text: &str) -> Vec<String> {
+    const FILLER: [&str; 13] = [
+        "a", "an", "the", "user", "they", "their", "he", "she", "i", "is", "are", "to", "s",
+    ];
+    text.to_lowercase()
+        .replace('\u{2019}', "'")
+        .replace("n't", " not")
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty() && !FILLER.contains(w))
+        .map(|w| match w.strip_suffix('s') {
+            Some(one) if one.len() > 2 && !one.ends_with('s') => one.to_string(),
+            _ => w.to_string(),
+        })
+        .filter(|w| w != "user")
+        .collect()
+}
+
 /// Whether two memories say the same thing in nearly the same words: ignoring
 /// case, punctuation, plurals and who it is about ("User prefers…" and
 /// "Prefers…"), with at most one word more in one of them. Rewordings that go
 /// further are left to the model, which is told what is already remembered.
-fn same_fact(a: &str, b: &str) -> bool {
-    const FILLER: [&str; 13] = [
-        "a", "an", "the", "user", "they", "their", "he", "she", "i", "is", "are", "to", "s",
-    ];
+fn same_fact(a: &[String], b: &[String]) -> bool {
     const NEGATIONS: [&str; 4] = ["not", "no", "never", "without"];
-    let words = |text: &str| -> Vec<String> {
-        text.to_lowercase()
-            .replace('\u{2019}', "'")
-            .replace("n't", " not")
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|w| !w.is_empty() && !FILLER.contains(w))
-            .map(|w| match w.strip_suffix('s') {
-                Some(one) if one.len() > 2 && !one.ends_with('s') => one.to_string(),
-                _ => w.to_string(),
-            })
-            .filter(|w| w != "user")
-            .collect()
-    };
-    let (a, b) = (words(a), words(b));
     let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
     if short == long {
         return !short.is_empty();
@@ -1372,7 +1374,7 @@ fn same_fact(a: &str, b: &str) -> bool {
     }
     let at = short
         .iter()
-        .zip(&long)
+        .zip(long)
         .position(|(x, y)| x != y)
         .unwrap_or(short.len());
     let extra = &long[at];
@@ -1385,8 +1387,41 @@ fn same_fact(a: &str, b: &str) -> bool {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn snapshot_shares_unchanged_history_and_isolates_later_edits() {
+        let mut live = PersistedState::default();
+        let entry = EntryDto {
+            id: 9,
+            body: EntryKindDto::Said { text: "original".into(), files: vec!["a.png".into()] },
+            at: None,
+            read: false,
+            from: None,
+            reactions: vec![],
+            reply_to: Some(2),
+            edited: false,
+        };
+        let plain = serde_json::to_vec(&entry).unwrap();
+        live.bootstrap.sessions[0].entries.push(Arc::new(entry));
+        let saved = live.clone();
+        let old = &saved.bootstrap.sessions[0].entries[0];
+        let changed = &mut live.bootstrap.sessions[0].entries[0];
+        assert!(Arc::ptr_eq(old, changed));
+        let edit = Arc::make_mut(changed);
+        edit.edited = true;
+        edit.read = true;
+        if let EntryKindDto::Said { text, .. } = &mut edit.body {
+            *text = "edited".into();
+        }
+        assert!(!Arc::ptr_eq(old, changed));
+        assert_eq!(serde_json::to_vec(old).unwrap(), plain);
+        assert_ne!(serde_json::to_vec(changed).unwrap(), plain);
+        let recovered: PersistedState =
+            serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert_eq!(serde_json::to_vec(&recovered.bootstrap.sessions[0].entries[0]).unwrap(), plain);
+    }
+
+    #[test]
     fn the_same_memory_in_other_words_is_recognised() {
-        use super::same_fact;
+        let same_fact = |a: &str, b: &str| super::same_fact(&fact_words(a), &fact_words(b));
 
         let kept = "User prefers maximally succinct responses.";
         for again in [

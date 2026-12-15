@@ -507,11 +507,11 @@ pub fn send_message(
         }
         session.fault = None;
         session.when = "Just now".into();
-        session.entries.push(EntryDto {
+        session.entries.push(Arc::new(EntryDto {
             id: entry_id,
             body: EntryKindDto::Said {
-                text: text.clone(),
-                files: files.clone(),
+                text,
+                files,
             },
             at: Some("Now".into()),
             read: false,
@@ -523,7 +523,7 @@ pub fn send_message(
             reactions: Vec::new(),
             reply_to,
             edited: false,
-        });
+        }));
 
         resolved_targets = match targets {
             Some(list) if !list.is_empty() => list.into_iter().map(Some).collect(),
@@ -672,12 +672,12 @@ pub fn retry_run(state: State<'_, Shared>, session_id: u32) -> Result<(), String
 /// Takes out the whole reply that `entry_id` is part of, ready for another. A
 /// turn is saved in parts, so this is everything its speaker thought and said
 /// since they were last asked. What they did, such as file changes, stays.
-fn drop_turn(entries: &mut Vec<EntryDto>, entry_id: u32) {
+fn drop_turn(entries: &mut Vec<Arc<EntryDto>>, entry_id: u32) {
     let Some(at) = entries.iter().position(|e| e.id == entry_id) else {
         return;
     };
     let speaker = entries[at].from;
-    let asks = |e: &EntryDto| {
+    let asks = |e: &Arc<EntryDto>| {
         matches!(
             e.body,
             EntryKindDto::Said { .. }
@@ -752,6 +752,7 @@ pub fn edit_message(
             .find(|s| s.id == session_id)
         {
             if let Some(e) = s.entries.iter_mut().find(|e| e.id == entry_id) {
+                let e = Arc::make_mut(e);
                 if let EntryKindDto::Said { text: old, .. } = &mut e.body {
                     *old = text;
                     e.edited = true;
@@ -800,6 +801,7 @@ pub fn react_message(
             .find(|s| s.id == session_id)
         {
             if let Some(e) = s.entries.iter_mut().find(|e| e.id == entry_id) {
+                let e = Arc::make_mut(e);
                 let before = e.reactions.len();
                 e.reactions
                     .retain(|r| !(r.by.is_none() && r.emoji == emoji));
@@ -882,6 +884,7 @@ pub async fn revert_change(
             .find(|s| s.id == session_id)
         {
             if let Some(e) = s.entries.iter_mut().find(|e| e.id == entry_id) {
+                let e = Arc::make_mut(e);
                 if let EntryKindDto::Change { reverted, .. } = &mut e.body {
                     *reverted = true;
                 }
@@ -1475,7 +1478,7 @@ mod tests {
     fn regenerating_takes_out_the_whole_turn() {
         use super::{drop_turn, EntryDto, EntryKindDto};
 
-        let entry = |id: u32, body: EntryKindDto| EntryDto {
+        let entry = |id: u32, body: EntryKindDto| std::sync::Arc::new(EntryDto {
             id,
             body,
             at: None,
@@ -1484,7 +1487,7 @@ mod tests {
             reactions: Vec::new(),
             reply_to: None,
             edited: false,
-        };
+        });
         let said = || EntryKindDto::Said {
             text: "hi".into(),
             files: Vec::new(),

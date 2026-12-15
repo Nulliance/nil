@@ -2,6 +2,7 @@
 //! diff snapshots, and interactive permission approval gates.
 
 use std::{
+    borrow::Cow,
     fs,
     path::{Component, Path, PathBuf},
     sync::Arc,
@@ -945,31 +946,22 @@ fn record_and_emit_diff(
 }
 
 pub fn compute_simple_diff(old: &str, new: &str) -> (Vec<String>, Vec<String>) {
-    let old_lines: Vec<&str> = old.lines().collect();
-    let new_lines: Vec<&str> = new.lines().collect();
-    let mut prefix = 0;
-    while prefix < old_lines.len()
-        && prefix < new_lines.len()
-        && old_lines[prefix] == new_lines[prefix]
-    {
-        prefix += 1;
+    // Only a short preview is displayed. Walk in from both ends instead of
+    // building two file-sized line indexes for a one-line change.
+    let mut before = old.lines().peekable();
+    let mut after = new.lines().peekable();
+    while before.peek().is_some() && before.peek() == after.peek() {
+        before.next();
+        after.next();
     }
-    let mut old_end = old_lines.len();
-    let mut new_end = new_lines.len();
-    while old_end > prefix && new_end > prefix && old_lines[old_end - 1] == new_lines[new_end - 1] {
-        old_end -= 1;
-        new_end -= 1;
+    let mut before = before.rev().peekable();
+    let mut after = after.rev().peekable();
+    while before.peek().is_some() && before.peek() == after.peek() {
+        before.next();
+        after.next();
     }
-    let removed = old_lines[prefix..old_end]
-        .iter()
-        .take(16)
-        .map(|s| (*s).to_string())
-        .collect();
-    let added = new_lines[prefix..new_end]
-        .iter()
-        .take(16)
-        .map(|s| (*s).to_string())
-        .collect();
+    let removed = before.rev().take(16).map(str::to_owned).collect();
+    let added = after.rev().take(16).map(str::to_owned).collect();
     (removed, added)
 }
 
@@ -2996,11 +2988,11 @@ fn tool_read_history(ctx: &ToolContext, args: &Value) -> Result<(String, String)
     }
 }
 
-fn format_history_entry(
+fn format_history_entry<'a>(
     idx: usize,
-    entry: &EntryDto,
+    entry: &'a EntryDto,
     bots: &[crate::protocol::BotDto],
-) -> Option<(String, String)> {
+) -> Option<(String, Cow<'a, str>)> {
     let bot_label = |id: Option<u32>| -> String {
         id.and_then(|bid| bots.iter().find(|b| b.id == bid).map(|b| b.name.clone()))
             .unwrap_or_else(|| "Assistant".into())
@@ -3008,8 +3000,9 @@ fn format_history_entry(
     let when = entry.at.as_deref().unwrap_or("-");
     match &entry.body {
         EntryKindDto::Said { text, files } => {
-            let mut body = text.clone();
+            let mut body = Cow::Borrowed(text.as_str());
             if !files.is_empty() {
+                let body = body.to_mut();
                 if !body.is_empty() {
                     body.push(' ');
                 }
@@ -3019,27 +3012,27 @@ fn format_history_entry(
         }
         EntryKindDto::Reply { text } => Some((
             format!("[#{idx} | {when} | {}]", bot_label(entry.from)),
-            text.clone(),
+            Cow::Borrowed(text),
         )),
         EntryKindDto::Change { file, reverted, .. } => {
             let status = if *reverted { "reverted" } else { "changed" };
             Some((
                 format!("[#{idx} | {when} | File]"),
-                format!("{status} {file}"),
+                Cow::Owned(format!("{status} {file}")),
             ))
         }
         EntryKindDto::Routine { name } => {
-            Some((format!("[#{idx} | {when} | Schedule]"), name.clone()))
+            Some((format!("[#{idx} | {when} | Schedule]"), Cow::Borrowed(name)))
         }
         EntryKindDto::Note { text } if !text.starts_with("Compacted summary:") => {
-            Some((format!("[#{idx} | {when} | Note]"), text.clone()))
+            Some((format!("[#{idx} | {when} | Note]"), Cow::Borrowed(text)))
         }
         _ => None,
     }
 }
 
 pub fn search_session_entries(
-    entries: &[EntryDto],
+    entries: &[Arc<EntryDto>],
     bots: &[crate::protocol::BotDto],
     query: &str,
     limit: usize,
@@ -3070,8 +3063,9 @@ pub fn search_session_entries(
             continue;
         }
         if let Some((prefix, body)) = format_history_entry(idx, entry, bots) {
-            let one_line = body.replace('\n', " ");
-            hits.push(format!("{prefix} {}", truncate_str(&one_line, 200)));
+            // Newline and space are both one byte: trim before normalizing.
+            let one_line = truncate_str(&body, 200).replace('\n', " ");
+            hits.push(format!("{prefix} {one_line}"));
             if hits.len() >= limit {
                 break;
             }
@@ -3081,7 +3075,7 @@ pub fn search_session_entries(
 }
 
 pub fn read_session_entries_slice(
-    entries: &[EntryDto],
+    entries: &[Arc<EntryDto>],
     bots: &[crate::protocol::BotDto],
     start_index: Option<usize>,
     limit: usize,
@@ -3359,6 +3353,31 @@ mod tests {
     }
 
     #[test]
+    fn diff_handles_empty_edges_repeated_lines_and_truncated_previews() {
+        let samples = [
+            "", "\n", "\r", "\r\n", "a", "a\n", "a\r\n", "b\n", "b\na\n",
+            "a\nb\n", "a\na\nb\n", "a\nb\nb\n", "a\n\nb\n", "你好\nb\n",
+        ];
+        for old in samples {
+            for new in samples {
+                // Independent indexed reference for the original prefix/suffix semantics.
+                let a: Vec<_> = old.lines().collect();
+                let b: Vec<_> = new.lines().collect();
+                let start = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+                let suffix = a[start..].iter().rev().zip(b[start..].iter().rev())
+                    .take_while(|(x, y)| x == y).count();
+                let (removed, added) = compute_simple_diff(old, new);
+                assert_eq!(removed, a[start..a.len() - suffix], "{old:?} -> {new:?}");
+                assert_eq!(added, b[start..b.len() - suffix], "{old:?} -> {new:?}");
+            }
+        }
+        let long = (0..100).map(|i| format!("{i}\n")).collect::<String>();
+        let (_, added) = compute_simple_diff("", &long);
+        assert_eq!(added.len(), 16);
+        assert_eq!(added[15], "15");
+    }
+
+    #[test]
     fn head_tail_retention_preserves_beginning_and_errors_at_end() {
         let mut big = String::from("HEADER_START\n");
         for i in 0..400 {
@@ -3377,7 +3396,7 @@ mod tests {
 
     #[test]
     fn bot_history_search_and_slice_recall_pre_compaction_messages() {
-        let mk = |id: u32, body: EntryKindDto| EntryDto {
+        let mk = |id: u32, body: EntryKindDto| Arc::new(EntryDto {
             id,
             body,
             at: Some("Yesterday".into()),
@@ -3386,7 +3405,7 @@ mod tests {
             reactions: vec![],
             reply_to: None,
             edited: false,
-        };
+        });
         let entries = vec![
             mk(
                 1,
@@ -3426,6 +3445,14 @@ mod tests {
         assert!(header.contains("0..2 of 4"));
         assert_eq!(lines.len(), 2);
         assert!(lines[1].contains("proxy_read_timeout"));
+
+        let long = format!("a\n{}🔎\nsecond line", "x".repeat(197));
+        let expected = truncate_str(&long.replace('\n', " "), 200);
+        let history = [mk(5, EntryKindDto::Reply { text: long })];
+        assert_eq!(
+            search_session_entries(&history, &[], "second line", 1),
+            [format!("[#0 | Yesterday | Assistant] {expected}")]
+        );
     }
 
     #[test]

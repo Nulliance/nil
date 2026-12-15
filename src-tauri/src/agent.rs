@@ -308,7 +308,7 @@ fn start_background_job(
                     .iter_mut()
                     .find(|s| s.id == session_id)
                 {
-                    s.entries.push(EntryDto {
+                    s.entries.push(Arc::new(EntryDto {
                         id: note_id,
                         body: EntryKindDto::Routine { name: name.clone() },
                         at: Some("Now".into()),
@@ -317,8 +317,8 @@ fn start_background_job(
                         reactions: Vec::new(),
                         reply_to: None,
                         edited: false,
-                    });
-                    s.entries.push(EntryDto {
+                    }));
+                    s.entries.push(Arc::new(EntryDto {
                         id: prompt_id,
                         body: EntryKindDto::Said {
                             text: format!("[Scheduled run · {name}]: {about}"),
@@ -330,7 +330,7 @@ fn start_background_job(
                         reactions: Vec::new(),
                         reply_to: None,
                         edited: false,
-                    });
+                    }));
                 }
             }
             state.save();
@@ -367,7 +367,7 @@ fn start_background_job(
                     .iter_mut()
                     .find(|s| s.id == session_id)
                 {
-                    s.entries.push(EntryDto {
+                    s.entries.push(Arc::new(EntryDto {
                         id: handoff_id,
                         body: EntryKindDto::Handoff { from: from_bot },
                         at: Some("Now".into()),
@@ -376,8 +376,8 @@ fn start_background_job(
                         reactions: Vec::new(),
                         reply_to: None,
                         edited: false,
-                    });
-                    s.entries.push(EntryDto {
+                    }));
+                    s.entries.push(Arc::new(EntryDto {
                         id: msg_id,
                         body: EntryKindDto::Said {
                             text: format!("[Handoff from {sender_name}]: {message}"),
@@ -389,7 +389,7 @@ fn start_background_job(
                         reactions: Vec::new(),
                         reply_to: None,
                         edited: false,
-                    });
+                    }));
                 }
             }
             state.save();
@@ -621,7 +621,7 @@ async fn run_single_turn(
         {
             for e in &mut session.entries {
                 if matches!(e.body, EntryKindDto::Said { .. }) && !e.read {
-                    e.read = true;
+                    Arc::make_mut(e).read = true;
                     marked.push(e.id);
                 }
             }
@@ -1045,13 +1045,13 @@ async fn run_single_turn(
                 });
             for e in &mut session.entries {
                 if matches!(e.body, EntryKindDto::Said { .. }) && !e.read {
-                    e.read = true;
+                    Arc::make_mut(e).read = true;
                 }
             }
             session.fault = None;
             session.usage = Some(final_usage.clone());
             if !reply_saved {
-                session.entries.push(EntryDto {
+                session.entries.push(Arc::new(EntryDto {
                     id: reply_entry_id,
                     body: EntryKindDto::Reply {
                         text: final_reply_text.clone(),
@@ -1062,7 +1062,7 @@ async fn run_single_turn(
                     reactions: Vec::new(),
                     reply_to: None,
                     edited: false,
-                });
+                }));
             }
         }
     }
@@ -1083,7 +1083,7 @@ async fn run_single_turn(
                             if entry.reactions.iter().any(|r| r.by == Some(bot)) {
                                 false
                             } else {
-                                entry.reactions.push(ReactionDto {
+                                Arc::make_mut(entry).reactions.push(ReactionDto {
                                     emoji: emoji.to_string(),
                                     by: Some(bot),
                                 });
@@ -1566,7 +1566,7 @@ impl Drop for Compacting {
 
 /// Whether anything has been said, since the last summary, that is old enough to
 /// be summarized. The latest four entries are always kept as they are.
-fn has_something_to_compact(entries: &[EntryDto]) -> bool {
+fn has_something_to_compact(entries: &[Arc<EntryDto>]) -> bool {
     let from = entries
         .iter()
         .rposition(|e| matches!(&e.body, EntryKindDto::Note { text } if text.starts_with("Compacted summary:")))
@@ -1825,13 +1825,13 @@ pub async fn compact_session(state: Arc<AppState>, session_id: u32) -> Result<()
 /// Inserts a non-destructive checkpoint for persistent bots/groups (preserving all
 /// visible scrollback and on-demand history recall), or folds older turns for chats.
 pub fn apply_compaction_checkpoint(
-    entries: &mut Vec<EntryDto>,
+    entries: &mut Vec<Arc<EntryDto>>,
     note_id: u32,
     summary_text: String,
     split_at: usize,
     non_destructive: bool,
 ) {
-    let checkpoint = EntryDto {
+    let checkpoint = Arc::new(EntryDto {
         id: note_id,
         body: EntryKindDto::Note {
             text: format!("Compacted summary: {summary_text}"),
@@ -1842,15 +1842,12 @@ pub fn apply_compaction_checkpoint(
         reactions: Vec::new(),
         reply_to: None,
         edited: false,
-    };
+    });
     let pos = split_at.min(entries.len());
     if non_destructive {
         entries.insert(pos, checkpoint);
     } else {
-        let keep_tail = entries.split_off(pos);
-        entries.clear();
-        entries.push(checkpoint);
-        entries.extend(keep_tail);
+        entries.splice(..pos, [checkpoint]);
     }
 }
 
@@ -1979,7 +1976,7 @@ enum ReplayEntry {
 }
 
 // Copy under the state lock; keep attachment I/O and prompt formatting off-lock.
-fn replay_snapshot(entries: &[EntryDto]) -> Vec<ReplayEntry> {
+fn replay_snapshot(entries: &[Arc<EntryDto>]) -> Vec<ReplayEntry> {
     let start = entries
         .iter()
         .rposition(|e| matches!(&e.body, EntryKindDto::Note { text } if text.starts_with("Compacted summary:")))
@@ -2244,7 +2241,7 @@ mod tests {
     fn compacting_twice_in_a_row_does_nothing_the_second_time() {
         use super::{apply_compaction_checkpoint, has_something_to_compact, EntryDto, EntryKindDto};
 
-        let said = |id: u32| EntryDto {
+        let said = |id: u32| Arc::new(EntryDto {
             id,
             body: EntryKindDto::Said {
                 text: "hi".into(),
@@ -2256,9 +2253,9 @@ mod tests {
             reactions: Vec::new(),
             reply_to: None,
             edited: false,
-        };
+        });
         for keeps_history in [true, false] {
-            let mut entries: Vec<EntryDto> = (1..=8).map(said).collect();
+            let mut entries: Vec<_> = (1..=8).map(said).collect();
             assert!(has_something_to_compact(&entries));
             apply_compaction_checkpoint(&mut entries, 9, "summary".into(), 4, keeps_history);
             assert!(!has_something_to_compact(&entries));
@@ -2380,7 +2377,7 @@ mod tests {
 
     #[test]
     fn non_destructive_bot_checkpoint_preserves_scrollback_and_advances_replay() {
-        let mk = |id: u32, text: &str| EntryDto {
+        let mk = |id: u32, text: &str| Arc::new(EntryDto {
             id,
             body: EntryKindDto::Said {
                 text: text.into(),
@@ -2392,7 +2389,7 @@ mod tests {
             reactions: vec![],
             reply_to: None,
             edited: false,
-        };
+        });
         let mut entries = vec![
             mk(1, "old message 1"),
             mk(2, "old message 2"),
@@ -2490,7 +2487,10 @@ mod tests {
                 reply_to: None,
                 edited: false,
             },
-        ];
+        ]
+        .into_iter()
+        .map(Arc::new)
+        .collect::<Vec<_>>();
 
         // From Forge's perspective (bot 2), Atlas's reply is attributed as `[Atlas]: ...` (User role),
         // while Forge's own reply stays Assistant role.
@@ -2538,6 +2538,7 @@ mod tests {
             reply_to: None,
             edited: false,
         })
+        .map(Arc::new)
         .collect();
         let snapshot = replay_snapshot(&entries);
         assert!(matches!(
