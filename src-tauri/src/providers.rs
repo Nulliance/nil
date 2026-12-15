@@ -32,7 +32,7 @@ const OPENCODE_GO_MAX_OUTPUT: u32 = 65_536;
 pub struct ToolDefinition {
     pub name: String,
     pub description: String,
-    pub parameters: Value,
+    pub parameters: Arc<Value>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -291,6 +291,30 @@ where
     F: FnMut(StreamDelta) + Send,
 {
     let route = resolve_route(settings, model_id)?;
+    complete_resolved(
+        http, settings, model_id, &route, messages, tools, cache_key, turn, cancel, on_delta,
+    )
+    .await
+}
+
+/// A chat turn can reuse its route across requests: its settings and model
+/// remain the same until the turn ends, even if global settings change.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn complete_resolved<F>(
+    http: &reqwest::Client,
+    settings: &AppSettings,
+    model_id: &str,
+    route: &ResolvedRoute,
+    messages: &[ChatMessage],
+    tools: &[ToolDefinition],
+    cache_key: Option<&str>,
+    turn: Option<&AgentTurn>,
+    cancel: &mut watch::Receiver<bool>,
+    on_delta: F,
+) -> Result<ModelResponse>
+where
+    F: FnMut(StreamDelta) + Send,
+{
     let started = Instant::now();
     if route.kind.is_program() {
         let provider = settings
@@ -344,7 +368,7 @@ where
         _ if ollama => {
             stream_ollama(
                 http,
-                &route,
+                route,
                 messages,
                 &sorted_tools,
                 temperature,
@@ -359,7 +383,7 @@ where
         ProviderKind::Anthropic => {
             stream_anthropic(
                 http,
-                &route,
+                route,
                 messages,
                 &sorted_tools,
                 temperature,
@@ -373,7 +397,7 @@ where
         ProviderKind::Google => {
             stream_gemini(
                 http,
-                &route,
+                route,
                 messages,
                 &sorted_tools,
                 temperature,
@@ -391,7 +415,7 @@ where
         | ProviderKind::Codex => {
             stream_openai_compat(
                 http,
-                &route,
+                route,
                 messages,
                 &sorted_tools,
                 cache_key,
@@ -405,7 +429,7 @@ where
         }
     };
 
-    resp.usage.model = route.model;
+    resp.usage.model = route.model.clone();
     resp.usage.elapsed_ms = started.elapsed().as_millis() as u64;
     if resp.usage.input_tokens == 0 {
         resp.usage.input_tokens = estimate_messages_tokens(messages);
@@ -1762,7 +1786,7 @@ mod tests {
         let tools = vec![ToolDefinition {
             name: "read_file".into(),
             description: "Reads a file".into(),
-            parameters: json!({ "type": "object" }),
+            parameters: json!({ "type": "object" }).into(),
         }];
         let body = serialized(build_ollama_payload(&route, &messages, &tools, 0.6, 4096, 32_768));
         assert_eq!(body["options"]["num_ctx"], 32_768);
@@ -1913,7 +1937,7 @@ mod tests {
         let tools = vec![ToolDefinition {
             name: "read_file".into(),
             description: "Read".into(),
-            parameters: json!({"type": "object"}),
+            parameters: json!({"type": "object"}).into(),
         }];
         let body = serialized(build_anthropic_payload(&route, &msgs, &tools, 0.6, 4096, ReasoningEffort::Off));
         assert!(body["tools"][0]["cache_control"].is_object());
@@ -2121,7 +2145,7 @@ mod tests {
         let tools = [ToolDefinition {
             name: "example".into(),
             description: "Example".into(),
-            parameters: json!({"type":"object"}),
+            parameters: json!({"type":"object"}).into(),
         }];
         let gemini = serialized(build_gemini_payload(
             &route, &messages, &tools, 0.6, 4096, ReasoningEffort::High,

@@ -171,7 +171,7 @@ pub async fn list_server_tools(
             definition: ToolDefinition {
                 name: exposed_name,
                 description: format!("[MCP: {}] {description}", server.name),
-                parameters,
+                parameters: Arc::new(parameters),
             },
         });
     }

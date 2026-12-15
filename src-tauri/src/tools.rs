@@ -35,6 +35,16 @@ pub struct ToolContext {
     pub mcp_tools: Vec<McpRemoteTool>,
 }
 
+// Built-in schemas are literal constants. Share just the immutable JSON
+// trees, never a selected tool list, setting, permission or piece of chat.
+macro_rules! schema {
+    ($($json:tt)+) => {{
+        static VALUE: std::sync::LazyLock<Arc<Value>> =
+            std::sync::LazyLock::new(|| Arc::new(json!($($json)+)));
+        Arc::clone(&VALUE)
+    }};
+}
+
 /// Returns the JSON-schema tool definitions enabled for this session.
 pub fn builtin_tool_definitions(
     settings: &AppSettings,
@@ -42,13 +52,13 @@ pub fn builtin_tool_definitions(
     allow_subagents: bool,
     is_persistent: bool,
 ) -> Vec<ToolDefinition> {
-    let mut tools = Vec::new();
+    let mut tools = Vec::with_capacity(16);
 
     if skills_on.files {
         tools.push(ToolDefinition {
             name: "read_file".into(),
             description: "Read a file inside the workspace. Supports optional 1-based line range. Images (PNG, JPEG, GIF, WebP) and PDFs are shown to you instead.".into(),
-            parameters: json!({
+            parameters: schema!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "Relative or absolute path to read" },
@@ -61,7 +71,7 @@ pub fn builtin_tool_definitions(
         tools.push(ToolDefinition {
             name: "write_file".into(),
             description: "Create or overwrite a file in the workspace with new content.".into(),
-            parameters: json!({
+            parameters: schema!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "File path to write" },
@@ -73,7 +83,7 @@ pub fn builtin_tool_definitions(
         tools.push(ToolDefinition {
             name: "edit_file".into(),
             description: "Replace an exact substring in an existing workspace file.".into(),
-            parameters: json!({
+            parameters: schema!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "File path to edit" },
@@ -86,7 +96,7 @@ pub fn builtin_tool_definitions(
         tools.push(ToolDefinition {
             name: "list_files".into(),
             description: "List files and directories under a workspace path (skips ignored dirs).".into(),
-            parameters: json!({
+            parameters: schema!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "Subdirectory to list (defaults to workspace root)" },
@@ -97,7 +107,7 @@ pub fn builtin_tool_definitions(
         tools.push(ToolDefinition {
             name: "search_files".into(),
             description: "Search for a text pattern across files in the workspace.".into(),
-            parameters: json!({
+            parameters: schema!({
                 "type": "object",
                 "properties": {
                     "query": { "type": "string", "description": "Case-insensitive substring to search for" },
@@ -112,7 +122,7 @@ pub fn builtin_tool_definitions(
         tools.push(ToolDefinition {
             name: "run_command".into(),
             description: "Execute a shell command in the workspace and return stdout/stderr.".into(),
-            parameters: json!({
+            parameters: schema!({
                 "type": "object",
                 "properties": {
                     "command": { "type": "string", "description": "Shell command line to run" },
@@ -129,7 +139,7 @@ pub fn builtin_tool_definitions(
             description:
                 "Search the web for current information and return titles, URLs, and snippets."
                     .into(),
-            parameters: json!({
+            parameters: schema!({
                 "type": "object",
                 "properties": {
                     "query": { "type": "string", "description": "Search query" }
@@ -140,7 +150,7 @@ pub fn builtin_tool_definitions(
         tools.push(ToolDefinition {
             name: "fetch_url".into(),
             description: "Fetch an http(s) URL and return its text, with links. A long page comes in parts: pass `offset` to read on.".into(),
-            parameters: json!({
+            parameters: schema!({
                 "type": "object",
                 "properties": {
                     "url": { "type": "string", "description": "HTTP or HTTPS URL to fetch" },
@@ -155,7 +165,7 @@ pub fn builtin_tool_definitions(
         tools.push(ToolDefinition {
             name: "browse_page".into(),
             description: "Load a web page (optionally rendering JavaScript via local headless Chrome/Edge) and extract its title, clean text, hyperlinks, and HTML forms/fields. A long page comes in parts: pass `offset` to read on.".into(),
-            parameters: json!({
+            parameters: schema!({
                 "type": "object",
                 "properties": {
                     "url": { "type": "string", "description": "HTTP or HTTPS URL to inspect" },
@@ -168,7 +178,7 @@ pub fn builtin_tool_definitions(
         tools.push(ToolDefinition {
             name: "submit_form".into(),
             description: "Submit an HTML or JSON form using the persistent browser session (cookies are kept between calls) and return the response status, title, and page text. Pass `form_page` (on the same site as `url`) to include the hidden fields, such as a CSRF token, of the form on that page that posts to `url`.".into(),
-            parameters: json!({
+            parameters: schema!({
                 "type": "object",
                 "properties": {
                     "url": { "type": "string", "description": "Form action URL (http:// or https://)" },
@@ -183,7 +193,7 @@ pub fn builtin_tool_definitions(
         tools.push(ToolDefinition {
             name: "open_url".into(),
             description: "Open a web URL in the user's default desktop browser.".into(),
-            parameters: json!({
+            parameters: schema!({
                 "type": "object",
                 "properties": {
                     "url": { "type": "string", "description": "HTTP or HTTPS URL to open" }
@@ -197,7 +207,7 @@ pub fn builtin_tool_definitions(
         tools.push(ToolDefinition {
             name: "send_message_update".into(),
             description: "Send a concise update or alert to the user via their configured messaging channel (Desktop notification, Slack, Discord, Telegram, or Webhook).".into(),
-            parameters: json!({
+            parameters: schema!({
                 "type": "object",
                 "properties": {
                     "title": { "type": "string", "description": "Short headline for the update" },
@@ -211,7 +221,7 @@ pub fn builtin_tool_definitions(
     tools.push(ToolDefinition {
         name: "update_plan".into(),
         description: "Publish or update the checklist of steps for a multi-step task.".into(),
-        parameters: json!({
+        parameters: schema!({
             "type": "object",
             "properties": {
                 "steps": {
@@ -234,7 +244,7 @@ pub fn builtin_tool_definitions(
         tools.push(ToolDefinition {
             name: "remember_fact".into(),
             description: "Save a durable user preference or project fact to memory.".into(),
-            parameters: json!({
+            parameters: schema!({
                 "type": "object",
                 "properties": {
                     "text": { "type": "string", "description": "Short factual statement to remember" },
@@ -249,7 +259,7 @@ pub fn builtin_tool_definitions(
         tools.push(ToolDefinition {
             name: "search_history".into(),
             description: "Search older compacted conversation history in this bot session by keyword. Use only when you need past details no longer in active context.".into(),
-            parameters: json!({
+            parameters: schema!({
                 "type": "object",
                 "properties": {
                     "query": { "type": "string", "description": "Case-insensitive keyword or phrase to search for" },
@@ -261,7 +271,7 @@ pub fn builtin_tool_definitions(
         tools.push(ToolDefinition {
             name: "read_history".into(),
             description: "Read a bounded slice of older messages from this bot conversation by message index (from search_history) or just before the latest compaction checkpoint.".into(),
-            parameters: json!({
+            parameters: schema!({
                 "type": "object",
                 "properties": {
                     "start_index": { "type": "integer", "description": "0-based message index to start reading from (omit to read messages just before the latest checkpoint)" },
@@ -272,7 +282,7 @@ pub fn builtin_tool_definitions(
         tools.push(ToolDefinition {
             name: "handoff_to_bot".into(),
             description: "Hand off a task or message asynchronously to another teammate bot by name. Queues politely behind any active user turn on the target bot.".into(),
-            parameters: json!({
+            parameters: schema!({
                 "type": "object",
                 "properties": {
                     "bot_name": { "type": "string", "description": "Exact name of the teammate bot to hand off to" },
@@ -285,7 +295,7 @@ pub fn builtin_tool_definitions(
             tools.push(ToolDefinition {
                 name: "list_schedules".into(),
                 description: "List scheduled routines assigned to this bot.".into(),
-                parameters: json!({
+                parameters: schema!({
                     "type": "object",
                     "properties": {}
                 }),
@@ -293,7 +303,7 @@ pub fn builtin_tool_definitions(
             tools.push(ToolDefinition {
                 name: "create_schedule".into(),
                 description: "Create a recurring cron schedule for this bot.".into(),
-                parameters: json!({
+                parameters: schema!({
                     "type": "object",
                     "properties": {
                         "name": { "type": "string", "description": "Short schedule name" },
@@ -307,7 +317,7 @@ pub fn builtin_tool_definitions(
             tools.push(ToolDefinition {
                 name: "toggle_schedule".into(),
                 description: "Enable or pause one of this bot's schedules by ID.".into(),
-                parameters: json!({
+                parameters: schema!({
                     "type": "object",
                     "properties": {
                         "schedule_id": { "type": "integer", "description": "Numeric schedule ID from list_schedules" },
@@ -323,7 +333,7 @@ pub fn builtin_tool_definitions(
         tools.push(ToolDefinition {
             name: "spawn_subagent".into(),
             description: "Delegate a focused sub-task to an independent subagent and receive its summary.".into(),
-            parameters: json!({
+            parameters: schema!({
                 "type": "object",
                 "properties": {
                     "role": { "type": "string", "description": "Short role label, e.g. 'Test Runner' or 'Codebase Researcher'" },
@@ -3342,6 +3352,34 @@ pub fn truncate_str(s: &str, max_bytes: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sharing_the_schema_does_not_share_the_selected_tools() {
+        let mut settings = AppSettings::default();
+        settings.subagents.enabled = true;
+        settings.memory.global_memory_enabled = false;
+        let mut skills = EnabledSkills {
+            files: true,
+            terminal: false,
+            web_search: false,
+            browser: false,
+            messages: false,
+            schedules: false,
+        };
+        let full = builtin_tool_definitions(&settings, &skills, true, true);
+        let file = full.iter().find(|t| t.name == "read_file").unwrap();
+        skills.files = false;
+        let limited = builtin_tool_definitions(&settings, &skills, false, false);
+        for name in ["read_file", "search_history", "spawn_subagent"] {
+            assert!(full.iter().any(|t| t.name == name));
+            assert!(!limited.iter().any(|t| t.name == name));
+        }
+        skills.files = true;
+        let later = builtin_tool_definitions(&settings, &skills, false, false);
+        let again = later.iter().find(|t| t.name == "read_file").unwrap();
+        assert!(Arc::ptr_eq(&file.parameters, &again.parameters));
+        assert_eq!(serde_json::to_value(file).unwrap()["parameters"]["type"], "object");
+    }
 
     #[test]
     fn simple_diff_extracts_changed_lines() {

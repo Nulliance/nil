@@ -787,13 +787,19 @@ async fn run_single_turn(
     }
 
     let workspace = expand_tilde(&workspace_str);
-    let skills_on = EnabledSkills::for_session(&state, bot_id);
-    let mcp_tools = mcp::discover_enabled_tools_cached(&state, &settings.mcp_servers).await;
-    let mut tool_defs = tools::builtin_tool_definitions(&settings, &skills_on, true, is_persistent);
-    for remote in &mcp_tools {
-        tool_defs.push(remote.definition.clone());
-    }
-    tool_defs.sort_by(|a, b| a.name.cmp(&b.name));
+    let route = providers::resolve_route(&settings, &model_id)?;
+    let (tool_defs, mcp_tools) = if route.kind.is_program() {
+        // The official programs use their own tools. Nil's schema list is
+        // never sent to them; unrelated MCP discovery should not delay them.
+        (Vec::new(), Vec::new())
+    } else {
+        let skills = EnabledSkills::for_session(&state, bot_id);
+        let remote = mcp::discover_enabled_tools_cached(&state, &settings.mcp_servers).await;
+        let mut defs = tools::builtin_tool_definitions(&settings, &skills, true, is_persistent);
+        defs.extend(remote.iter().map(|tool| tool.definition.clone()));
+        defs.sort_by(|a, b| a.name.cmp(&b.name));
+        (defs, remote)
+    };
 
     // Claude Code and Codex run the turn themselves, under the same permissions
     let (edit, run, web, _) = tools::session_permissions(&state, bot_id, true);
@@ -835,10 +841,11 @@ async fn run_single_turn(
         // The callback is FnMut and never outlives this await.
         let mut batch = StreamBatch::new(session_id, bot_id, settings.stream_replies);
 
-        let response = providers::complete_streaming(
+        let response = providers::complete_resolved(
             state.http(),
             &settings,
             &model_id,
+            &route,
             &messages,
             &tool_defs,
             Some(&cache_key),
