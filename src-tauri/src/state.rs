@@ -4,7 +4,7 @@
 use std::{
     collections::HashMap,
     fs,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
         Arc, Condvar, Mutex, OnceLock, Weak,
@@ -19,6 +19,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::{
     mcp::McpRemoteTool,
+    os::{atomic_write, create_private_dir},
     protocol::{
         AppSettings, BackendEvent, BackgroundTaskDto, BootstrapState, BotDto, BusySendMode,
         EntryDto, EntryKindDto, FactDto, SessionDto, SkillDto, SubagentDto, SubagentMessageDto,
@@ -229,6 +230,8 @@ pub struct SubagentHandle {
 struct SaveFlags {
     state_dirty: bool,
     settings_dirty: bool,
+    /// Retry on the next save or explicit flush, never in a busy loop.
+    retry_pending: bool,
     flush_requested: bool,
     first_dirty_at: Option<Instant>,
 }
@@ -604,7 +607,7 @@ impl AppState {
     }
 
     /// Synchronously flushes any pending state/settings changes to disk.
-    /// Called on application exit so nothing is ever lost.
+    /// Called on application exit, including after a prior failed write.
     pub fn flush_sync(&self) {
         {
             let (lock, cv) = &self.save_signal;
@@ -620,7 +623,8 @@ impl AppState {
         let (need_state, need_settings) = {
             let (lock, _) = &self.save_signal;
             let mut flags = lock.lock().unwrap_or_else(|p| p.into_inner());
-            let s = flags.state_dirty;
+            let s = flags.state_dirty || flags.retry_pending;
+            flags.retry_pending = false;
             let cfg = flags.settings_dirty;
             flags.state_dirty = false;
             flags.settings_dirty = false;
@@ -640,15 +644,35 @@ impl AppState {
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         let write_settings = need_settings || cached_enc.is_none();
+        let mut complete = true;
         if write_settings {
-            *cached_enc = Some(crate::os::encrypt_settings_secrets(
-                &snapshot.bootstrap.settings,
-            ));
+            let (protected, ready) =
+                crate::os::encrypt_settings_secrets(&snapshot.bootstrap.settings);
+            *cached_enc = Some(protected);
+            complete = ready;
         }
         let encrypted_settings = cached_enc
             .as_ref()
             .expect("cached encrypted settings initialized");
-        let _ = save_persisted_state(&snapshot, encrypted_settings, write_settings);
+        // Still save conversations when OS protection is unavailable. Keep
+        // the last good settings file and retry with the live keys later.
+        let saved = save_persisted_state(&snapshot, encrypted_settings, write_settings && complete);
+        if !complete || saved.is_err() {
+            *cached_enc = None;
+            let (lock, _) = &self.save_signal;
+            lock.lock().unwrap_or_else(|p| p.into_inner()).retry_pending = true;
+            let reason = if saved.is_err() {
+                "Could not finish writing local data; will retry on the next save"
+            } else {
+                "Could not protect credentials; keeping previous settings until the next save"
+            };
+            crate::os::log_event(
+                &snapshot.bootstrap.settings,
+                crate::protocol::LogLevel::Error,
+                "storage",
+                reason,
+            );
+        }
     }
 
     pub fn settings(&self) -> AppSettings {
@@ -1034,8 +1058,10 @@ impl AppState {
         let entry_key = format!("{session_id}:{entry_id}");
         let file_key = format!("{session_id}:{file}");
         if let Ok(bytes) = serde_json::to_vec(&snapshot) {
-            let _ = fs::create_dir_all(&dir);
-            if fs::write(&path, &bytes).is_ok() {
+            if create_private_dir(&dir)
+                .and_then(|_| atomic_write(&path, &bytes))
+                .is_ok()
+            {
                 let mut idx = self
                     .snapshot_files
                     .lock()
@@ -1254,8 +1280,7 @@ fn load_persisted_state() -> Option<PersistedState> {
     Some(persisted)
 }
 
-/// Saves come from many tasks at once, and each writes through the same
-/// temporary files, so they take turns; two at once could mix their bytes.
+/// Serialize snapshots and writes together so older saves cannot publish last.
 static SAVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Zero-copy serialization view of `BootstrapState` substituting encrypted settings
@@ -1288,22 +1313,20 @@ fn save_persisted_state(
     write_settings: bool,
 ) -> std::io::Result<()> {
     let dir = data_dir_for(&state.bootstrap.settings);
-    fs::create_dir_all(&dir)?;
+    create_private_dir(&dir)?;
 
+    let mut pointer_result = Ok(());
     if write_settings {
         let settings_bytes = serde_json::to_vec_pretty(encrypted_settings)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         let settings_file = dir.join("settings.json");
         atomic_write(&settings_file, &settings_bytes)?;
-        crate::os::restrict_secret_file(&settings_file);
 
         // Keep default bootstrap settings pointer synced if user configured a custom data_dir
         let default_dir = default_state_dir();
         if dir != default_dir {
-            let _ = fs::create_dir_all(&default_dir);
-            let default_settings = default_dir.join("settings.json");
-            let _ = atomic_write(&default_settings, &settings_bytes);
-            crate::os::restrict_secret_file(&default_settings);
+            pointer_result = create_private_dir(&default_dir)
+                .and_then(|_| atomic_write(&default_dir.join("settings.json"), &settings_bytes));
         }
     }
 
@@ -1326,20 +1349,8 @@ fn save_persisted_state(
     // Compact JSON for `state.json`: ~40% smaller on disk and significantly faster to serialize/parse
     let state_bytes = serde_json::to_vec(&state_for_disk)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    let state_file = dir.join("state.json");
-    atomic_write(&state_file, &state_bytes)?;
-    crate::os::restrict_secret_file(&state_file);
-    Ok(())
-}
-
-fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, bytes)?;
-    if path.exists() {
-        let _ = fs::remove_file(path);
-    }
-    fs::rename(&tmp, path)?;
-    Ok(())
+    atomic_write(&dir.join("state.json"), &state_bytes)?;
+    pointer_result
 }
 
 fn fact_words(text: &str) -> Vec<String> {
@@ -1386,6 +1397,26 @@ fn same_fact(a: &[String], b: &[String]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn state_only_save_keeps_the_previous_settings_and_current_history() {
+        let dir = std::env::temp_dir().join(format!("nil-stateonly-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let config = dir.join("settings.json");
+        atomic_write(&config, b"previous settings").unwrap();
+        let mut state = PersistedState::default();
+        state.bootstrap.settings.diagnostics.data_dir = dir.to_string_lossy().into_owned();
+        state.bootstrap.sessions[0].title = "Current chat".into();
+        let redacted = state.bootstrap.settings.clone();
+        state.bootstrap.settings.providers[0].api_key = "sample credential".into();
+        save_persisted_state(&state, &redacted, false).unwrap();
+        assert_eq!(fs::read(config).unwrap(), b"previous settings");
+        let raw = fs::read_to_string(dir.join("state.json")).unwrap();
+        assert!(!raw.contains("sample credential"));
+        let saved: PersistedState = serde_json::from_str(&raw).unwrap();
+        assert_eq!(saved.bootstrap.sessions[0].title, "Current chat");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn snapshot_shares_unchanged_history_and_isolates_later_edits() {
         let mut live = PersistedState::default();

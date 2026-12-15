@@ -3324,9 +3324,9 @@ pub fn retain_head_tail(
 
     let spill_note = spill
         .and_then(|(dir, id)| {
-            fs::create_dir_all(dir).ok()?;
+            crate::os::create_private_dir(dir).ok()?;
             let path = dir.join(format!("tool-{id}.txt"));
-            fs::write(&path, output).ok()?;
+            crate::os::atomic_write(&path, output.as_bytes()).ok()?;
             Some(format!("; full output saved to {}", path.display()))
         })
         .unwrap_or_default();

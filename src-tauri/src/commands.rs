@@ -60,7 +60,7 @@ pub fn save_settings(state: State<'_, Shared>, settings: AppSettings) -> Result<
     };
     state.invalidate_mcp_cache();
     state.save_settings();
-    state.log(LogLevel::Info, "settings", "Saved settings to disk");
+    state.log(LogLevel::Info, "settings", "Queued settings for saving");
     if autostart_changed {
         crate::os::sync_autostart(autostart);
     }
@@ -240,7 +240,7 @@ pub async fn open_data_dir(
         Some(p) if !p.trim().is_empty() => expand_tilde(&p),
         _ => data_dir_for(&state.settings()),
     };
-    let _ = fs::create_dir_all(&dir);
+    let _ = crate::os::create_private_dir(&dir);
     open_in_os(&dir).await
 }
 

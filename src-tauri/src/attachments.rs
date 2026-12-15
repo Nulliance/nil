@@ -170,7 +170,7 @@ fn text_of(path: &Path, size: u64) -> Option<String> {
 /// and says where.
 pub fn save(data_dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
     let folder = data_dir.join("attachments");
-    std::fs::create_dir_all(&folder)?;
+    crate::os::create_private_dir(&folder)?;
     let tidy: String = name
         .chars()
         .map(|c| if c.is_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '-' })
@@ -180,12 +180,16 @@ pub fn save(data_dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBu
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
     let mut path = folder.join(format!("{stamp}-{tidy}"));
     let mut n = 1;
-    while path.exists() {
-        n += 1;
-        path = folder.join(format!("{stamp}-{n}-{tidy}"));
+    loop {
+        match crate::os::write_private_new(&path, bytes) {
+            Ok(()) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                n += 1;
+                path = folder.join(format!("{stamp}-{n}-{tidy}"));
+            }
+            Err(e) => return Err(e),
+        }
     }
-    std::fs::write(&path, bytes)?;
-    Ok(path)
 }
 
 /// An image on disk as a `data:` address the interface can draw.
@@ -209,6 +213,31 @@ pub fn image_address(path: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parallel_pastes_keep_every_file_private_and_distinct() {
+        let dir = std::env::temp_dir().join(format!("nil-paste-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let paths = std::thread::scope(|scope| {
+            let dir = &dir;
+            let jobs: Vec<_> = (0..12u8)
+                .map(|i| scope.spawn(move || save(dir, "report.txt", &[i]).unwrap()))
+                .collect();
+            jobs.into_iter()
+                .map(|job| job.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        for (i, path) in paths.iter().enumerate() {
+            assert_eq!(std::fs::read(path).unwrap(), [i as u8]);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(path).unwrap().permissions().mode();
+                assert_eq!(mode & 0o077, 0);
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn cache_limits_only_retention_not_active_media() {

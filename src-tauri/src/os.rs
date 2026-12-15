@@ -235,21 +235,65 @@ pub async fn open_url_in_browser(url: &str) -> anyhow::Result<()> {
     }
 }
 
-/// Tightens permissions on sensitive local files (e.g. `settings.json` containing API keys).
-pub fn restrict_secret_file(path: &Path) {
+/// Create Nil-owned directories privately without chmod'ing existing user folders.
+pub(crate) fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = std::fs::metadata(path) {
-            let mut perms = meta.permissions();
-            perms.set_mode(0o600);
-            let _ = std::fs::set_permissions(path, perms);
-        }
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir)
+}
+
+fn private_options() -> OpenOptions {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut options = OpenOptions::new();
+        options.mode(0o600);
+        options
     }
     #[cfg(not(unix))]
-    {
-        let _ = path;
+    OpenOptions::new()
+}
+
+/// Claim the name and set the private mode before writing the first byte.
+pub(crate) fn write_private_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = private_options().write(true).create_new(true).open(path)?;
+    let written = file.write_all(bytes);
+    drop(file);
+    if written.is_err() {
+        let _ = fs::remove_file(path);
     }
+    written
+}
+
+/// Publish in one same-directory rename. Never unlink the last good copy first.
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let pid = std::process::id();
+    for _ in 0..128 {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let tmp = path.with_file_name(format!(".nil-{pid}-{id}.tmp"));
+        match write_private_new(&tmp, bytes) {
+            Ok(()) => {
+                let published = fs::rename(&tmp, path);
+                if published.is_err() {
+                    let _ = fs::remove_file(&tmp);
+                }
+                return published;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "Could not reserve a temporary file for this save",
+    ))
 }
 
 // ---------- Structured File Logging ----------
@@ -294,7 +338,7 @@ fn log_sender() -> &'static mpsc::Sender<LogJob> {
 }
 
 fn write_log_line(dir: &Path, line: &str) {
-    let _ = fs::create_dir_all(dir);
+    let _ = create_private_dir(dir);
     let log_path = dir.join("nil-agent.log");
 
     // Simple 2 MB rotation so logs never grow unbounded
@@ -306,7 +350,7 @@ fn write_log_line(dir: &Path, line: &str) {
         }
     }
 
-    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&log_path) {
+    if let Ok(mut file) = private_options().create(true).append(true).open(&log_path) {
         let _ = writeln!(file, "{line}");
     }
 }
@@ -328,18 +372,32 @@ pub fn log_event(settings: &AppSettings, level: LogLevel, target: &str, message:
 
 const DPAPI_PREFIX: &str = "dpapi:";
 
-/// Returns a copy of `AppSettings` with sensitive API keys and webhook tokens encrypted
-/// using the OS user credential store (Windows DPAPI) before writing to disk.
-pub fn encrypt_settings_secrets(settings: &AppSettings) -> AppSettings {
+/// A failed OS encryption must not persist a plain credential. The stripped
+/// copy can still carry chat history, but cannot replace the settings file.
+pub fn encrypt_settings_secrets(settings: &AppSettings) -> (AppSettings, bool) {
+    protected_settings_with(settings, protect_secret)
+}
+
+fn protected_settings_with(
+    settings: &AppSettings,
+    protect: impl Fn(&str) -> Option<String>,
+) -> (AppSettings, bool) {
+    let mut complete = true;
     let mut out = settings.clone();
+    let mut protect_field = |field: &mut String| {
+        *field = protect(field).unwrap_or_else(|| {
+            complete = false;
+            String::new()
+        });
+    };
     for p in &mut out.providers {
-        p.api_key = protect_secret(&p.api_key);
+        protect_field(&mut p.api_key);
     }
-    out.local_server.api_key = protect_secret(&out.local_server.api_key);
-    out.web_search.api_key = protect_secret(&out.web_search.api_key);
-    out.messaging.webhook_url = protect_secret(&out.messaging.webhook_url);
-    out.messaging.bot_token = protect_secret(&out.messaging.bot_token);
-    out
+    protect_field(&mut out.local_server.api_key);
+    protect_field(&mut out.web_search.api_key);
+    protect_field(&mut out.messaging.webhook_url);
+    protect_field(&mut out.messaging.bot_token);
+    (out, complete)
 }
 
 /// Restores decrypted API keys and webhook tokens after loading `AppSettings` from disk.
@@ -354,17 +412,17 @@ pub fn decrypt_settings_secrets(settings: &mut AppSettings) {
     settings.messaging.bot_token = unprotect_secret(&settings.messaging.bot_token);
 }
 
-pub fn protect_secret(plain: &str) -> String {
+fn protect_secret(plain: &str) -> Option<String> {
     if plain.is_empty() || plain.starts_with(DPAPI_PREFIX) {
-        return plain.to_string();
+        return Some(plain.to_string());
     }
     #[cfg(target_os = "windows")]
     {
-        if let Some(cipher) = dpapi_protect(plain.as_bytes()) {
-            return format!("{DPAPI_PREFIX}{}", base64_encode(&cipher));
-        }
+        let cipher = dpapi_protect(plain.as_bytes())?;
+        Some(format!("{DPAPI_PREFIX}{}", base64_encode(&cipher)))
     }
-    plain.to_string()
+    #[cfg(not(target_os = "windows"))]
+    Some(plain.to_string())
 }
 
 pub fn unprotect_secret(stored: &str) -> String {
@@ -543,6 +601,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn private_writes_replace_only_on_success_and_clean_up() {
+        let root = std::env::temp_dir().join(format!("nil-save-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let dir = root.join("data");
+        create_private_dir(&dir).unwrap();
+        let file = dir.join("state.json");
+        atomic_write(&file, b"first").unwrap();
+        assert_eq!(
+            write_private_new(&file, b"other").unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read(&file).unwrap(), b"first");
+        atomic_write(&file, b"second").unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"second");
+        let folder = dir.join("folder");
+        create_private_dir(&folder).unwrap();
+        assert!(atomic_write(&folder, b"contents").is_err());
+        assert!(folder.is_dir());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        write_log_line(&dir, "Started");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for path in [&dir, &file, &dir.join("nil-agent.log")] {
+                assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o077, 0);
+            }
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn base64_roundtrip() {
         for sample in [b"".as_slice(), b"a", b"ab", b"abc", b"sk-ant-secret-key-12345"] {
             let enc = base64_encode(sample);
@@ -552,9 +641,30 @@ mod tests {
     }
 
     #[test]
+    fn incomplete_protection_omits_failed_fields_and_preserves_live_settings() {
+        let mut settings = AppSettings::default();
+        let sample = "temporary example";
+        settings.providers[0].api_key = sample.into();
+        settings.web_search.api_key = sample.into();
+        settings.local_server.api_key = sample.into();
+        settings.messaging.bot_token = sample.into();
+        settings.messaging.webhook_url = "other example".into();
+        let (for_disk, complete) = protected_settings_with(&settings, |value| match value {
+            "" => Some(String::new()),
+            "other example" => Some("protected value".into()),
+            _ => None,
+        });
+        assert!(!complete);
+        assert!(!serde_json::to_string(&for_disk).unwrap().contains(sample));
+        assert_eq!(for_disk.messaging.webhook_url, "protected value");
+        assert_eq!(settings.providers[0].api_key, sample);
+        assert_eq!(settings.messaging.webhook_url, "other example");
+    }
+
+    #[test]
     fn secret_protection_roundtrip_preserves_plaintext() {
         let secret = "sk-test-nil-agent-987654321";
-        let protected = protect_secret(secret);
+        let protected = protect_secret(secret).expect("credential protection");
         #[cfg(target_os = "windows")]
         {
             assert!(protected.starts_with(DPAPI_PREFIX));
