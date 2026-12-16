@@ -52,6 +52,12 @@ const TABS: [(&str, Glyph, SettingsTab); 8] = [
     ("Data & System", Glyph::Terminal, SettingsTab::System),
 ];
 
+impl SettingsTab {
+    pub(super) fn icon(self) -> Glyph {
+        TABS.iter().find(|(_, _, tab)| *tab == self).map_or(Glyph::Settings, |t| t.1)
+    }
+}
+
 /// Bidirectional helper: creates a field signal kept in sync with `store.settings`.
 pub(super) fn bind_string(
     settings: RwSignal<AppSettings>,
@@ -458,6 +464,8 @@ fn GeneralSection(store: Store, appearance: Appearance) -> impl IntoView {
         <div class="cards cards--wide">
             <Panel
                 title="Appearance"
+                attr:id="settings-appearance"
+                attr:tabindex="-1"
                 footer=move || view! {
                     <span class="panel__foot-note">{move || sidebars_note.get()}</span>
                     <Button
@@ -509,7 +517,7 @@ fn GeneralSection(store: Store, appearance: Appearance) -> impl IntoView {
 
             <Panel title="Voice input" subtitle="Speaking into the composer, written down by a speech service">
                 <div class="form">
-                    <div class="choice-row" role="group" aria-label="Speech service">
+                    <div class="choice-row choice-row--balanced" role="group" aria-label="Speech service">
                         {choices(&VOICE_PROVIDERS, voice_provider)}
                     </div>
                     {move || {
@@ -550,7 +558,12 @@ fn GeneralSection(store: Store, appearance: Appearance) -> impl IntoView {
                 </div>
             </Panel>
 
-            <Panel title="Personalization" subtitle="Who you are, and how you like things done">
+            <Panel
+                title="Personalization"
+                subtitle="Who you are, and how you like things done"
+                attr:id="settings-personalization"
+                attr:tabindex="-1"
+            >
                 <div class="form">
                     <TextField
                         label="Your name"
@@ -1526,7 +1539,7 @@ fn WorkspaceSection(store: Store) -> impl IntoView {
             </Panel>
 
             <Panel title="Terminal shell" subtitle="Used when running commands">
-                <div class="choice-row" role="group" aria-label="Shell">
+                <div class="choice-row choice-row--balanced" role="group" aria-label="Shell">
                     {choices(&SHELL_KINDS, shell)}
                 </div>
                 <p>"System default uses PowerShell on Windows and your login shell on macOS and Linux."</p>
@@ -2015,7 +2028,7 @@ fn ToolsSection(store: Store, frame: Frame) -> impl IntoView {
         <div class="cards cards--wide">
             <Panel title="Web search" subtitle="Search provider used by the Web search capability">
                 <div class="form">
-                    <div class="choice-row" role="group" aria-label="Web search provider">
+                    <div class="choice-row choice-row--balanced" role="group" aria-label="Web search provider">
                         {choices(&WEB_SEARCH_PROVIDERS, search_provider)}
                     </div>
                     {move || match search_provider.get() {
@@ -2086,7 +2099,7 @@ fn ToolsSection(store: Store, frame: Frame) -> impl IntoView {
                 }
             >
                 <div class="form">
-                    <div class="choice-row" role="group" aria-label="Messaging channel">
+                    <div class="choice-row choice-row--balanced" role="group" aria-label="Messaging channel">
                         {choices(&MESSAGING_PROVIDERS, msg_provider)}
                     </div>
                     {move || match msg_provider.get() {
@@ -2639,7 +2652,7 @@ fn SystemSection(store: Store, frame: Frame) -> impl IntoView {
         sure_chats.set(false);
     });
     let clear_memory = Callback::new(move |()| {
-        store.clear_facts(None);
+        store.clear_facts(super::store::MemorySelection::All);
         sure_memory.set(false);
     });
 

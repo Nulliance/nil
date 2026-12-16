@@ -970,7 +970,7 @@ fn SidebarMenu(
                     let clear = Callback::new(move |()| {
                         if sure.get_untracked() {
                             on_close.run(());
-                            store.clear_facts(Some(None));
+                            store.clear_facts(super::store::MemorySelection::Global);
                         } else {
                             sure.set(true);
                         }

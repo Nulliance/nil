@@ -2,7 +2,7 @@
 //! priority message queues, and live run / subagent coordination.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     path::PathBuf,
     sync::{
@@ -254,6 +254,15 @@ struct SaveFlags {
     retry_pending: bool,
     flush_requested: bool,
     first_dirty_at: Option<Instant>,
+}
+
+/// All destructive scopes are explicit: JSON null can mean neither Global nor All.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemorySelection {
+    All,
+    Global,
+    Ids(HashSet<u32>),
 }
 
 pub struct AppState {
@@ -546,6 +555,43 @@ impl AppState {
         let mut guard = self.data.lock().expect("state mutex poisoned");
         guard.next_id = next_even(guard.next_id);
         guard.next_id
+    }
+
+    /// Bulk forget is acknowledged only after the atomic state write succeeds.
+    /// Serialize with the normal writer, but don't block chat updates on disk I/O
+    /// or consume their dirty flags. Merge only the IDs in this snapshot.
+    pub(crate) fn forget_memories(&self, scope: MemorySelection) -> Result<Vec<u32>, String> {
+        let _turn = SAVING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut snapshot = self.data.lock().expect("state mutex poisoned").clone();
+        let mut removed = HashSet::new();
+        snapshot.bootstrap.facts.retain(|fact| {
+            let selected = match &scope {
+                MemorySelection::All => true,
+                MemorySelection::Global => fact.bot.is_none(),
+                MemorySelection::Ids(ids) => ids.contains(&fact.id),
+            };
+            if selected {
+                removed.insert(fact.id);
+            }
+            !selected
+        });
+        if removed.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let (protected, ready) = crate::os::encrypt_settings_secrets(&snapshot.bootstrap.settings);
+        if !ready {
+            return Err("Could not protect settings while saving memory.".into());
+        }
+        save_persisted_state(&snapshot, &protected, false)
+            .map_err(|_| "Could not save memory.".to_string())?;
+        self.data
+            .lock()
+            .expect("state mutex poisoned")
+            .bootstrap
+            .facts
+            .retain(|fact| !removed.contains(&fact.id));
+        Ok(removed.into_iter().collect())
     }
 
     /// Schedules a coalesced background write of `state.json` (non-blocking).
@@ -1440,6 +1486,56 @@ fn same_fact(a: &[String], b: &[String]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn bulk_forget_is_explicit_and_only_reports_saved_ids() {
+        assert!(serde_json::from_str::<MemorySelection>("null").is_err());
+        assert!(serde_json::from_str::<MemorySelection>(r#"{"ids":null}"#).is_err());
+        let parse = |json: &str| serde_json::from_str::<MemorySelection>(json).unwrap();
+        let dir = std::env::temp_dir().join(format!("nil-bulk-memory-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let target = dir.join("data");
+        let mut state = PersistedState::default();
+        state.bootstrap.settings.diagnostics.data_dir = target.to_string_lossy().into_owned();
+        state.bootstrap.facts = [(1, None), (2, Some(42)), (3, Some(42))]
+            .into_iter()
+            .map(|(id, bot)| FactDto {
+                id,
+                bot,
+                text: format!("Example {id}"),
+                source: "test".into(),
+            })
+            .collect();
+        let app = AppState::from_persisted(state);
+        let live = || {
+            app.data.lock().unwrap().bootstrap.facts.iter().map(|f| f.id).collect::<Vec<_>>()
+        };
+        let saved = || {
+            let bytes = fs::read(target.join("state.json")).unwrap();
+            let disk: PersistedState = serde_json::from_slice(&bytes).unwrap();
+            disk.bootstrap.facts.iter().map(|f| f.id).collect::<Vec<_>>()
+        };
+
+        // An ordinary file in place of the directory also forces failure as root.
+        fs::write(&target, b"not a directory").unwrap();
+        assert!(app.forget_memories(parse(r#"{"ids":[2]}"#)).is_err());
+        assert_eq!(live(), [1, 2, 3]);
+        assert_eq!(fs::read(&target).unwrap(), b"not a directory");
+        fs::remove_file(&target).unwrap();
+
+        assert!(app.forget_memories(parse(r#"{"ids":[]}"#)).unwrap().is_empty());
+        assert_eq!(app.forget_memories(parse(r#"{"ids":[2,2,99]}"#)).unwrap(), [2]);
+        assert_eq!(live(), [1, 3]);
+        assert_eq!(saved(), live());
+        assert_eq!(app.forget_memories(parse(r#""global""#)).unwrap(), [1]);
+        assert_eq!(live(), [3]);
+        assert_eq!(saved(), live());
+        assert_eq!(app.forget_memories(parse(r#""all""#)).unwrap(), [3]);
+        assert!(live().is_empty());
+        assert_eq!(saved(), live());
+        assert!(!target.join("settings.json").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn state_only_save_keeps_the_previous_settings_and_current_history() {
         let dir = std::env::temp_dir().join(format!("nil-stateonly-{}", std::process::id()));

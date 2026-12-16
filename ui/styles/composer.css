@@ -58,7 +58,25 @@
   will-change: transform;
 }
 
+.composer__attachments {
+  display: flex;
+  gap: var(--space-1);
+  align-items: flex-start;
+  min-width: 0;
+}
+
+.composer__count {
+  flex: none;
+  padding: var(--space-1);
+  color: var(--ink-2);
+  font-size: var(--size-control-sm);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--control-sm);
+}
+
 .composer__files {
+  flex: 1;
+  min-width: 0;
   max-height: min(18vh, 144px);
   overflow-y: auto;
   display: flex;
@@ -70,7 +88,9 @@
 }
 
 .composer__files li {
+  display: flex;
   min-width: 0;
+  max-width: 100%;
 }
 
 /* An attached image shows itself, with its remove button on its corner */
@@ -86,13 +106,15 @@
 
 .composer__grow {
   display: grid;
+  grid-template-rows: minmax(0, auto);
   max-height: min(24vh, 200px);
-  overflow-y: auto;
+  overflow: clip;
 }
 
 .composer__grow::after {
   content: attr(data-value) " ";
   visibility: hidden;
+  overflow: hidden;
 }
 
 .composer__grow::after,
@@ -110,7 +132,9 @@
 
 .composer__input {
   width: 100%;
-  overflow: hidden;
+  /* The textarea owns scrolling and keeps its caret visible at either end.
+     Its invisible sizing copy must never become the scroll container. */
+  overflow-y: auto;
   resize: none;
   border: 0;
   background: transparent;
@@ -301,7 +325,7 @@
   grid-area: 2 / 1 / auto / -1;
 }
 
-.composer--compact .composer__files {
+.composer--compact .composer__attachments {
   grid-area: 3 / 1 / auto / -1;
   margin-bottom: var(--space-1);
 }

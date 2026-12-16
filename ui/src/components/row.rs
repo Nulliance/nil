@@ -6,6 +6,9 @@ use super::{light::follow_pointer, Glyph, Icon, Lamp, Mark, State};
 #[component]
 pub fn Row(
     #[prop(into)] title: Signal<String>,
+    /// Finder rows can emphasize the matching part, keeping the plain title for the tooltip.
+    #[prop(optional)]
+    result: Option<Callback<String, AnyView>>,
     /// A second, quieter line.
     #[prop(into, optional)]
     meta: Signal<String>,
@@ -43,9 +46,9 @@ pub fn Row(
             class="row rimmed spotted"
             class=("row--place", place || nested)
             class=("row--nested", nested)
-            title=move || (place || nested).then(|| title.get())
+            title=move || (place || nested || result.is_some()).then(|| title.get())
             class:is-selected=move || selected.get()
-            aria-current=move || selected.get().then_some("page")
+            aria-current=move || selected.get().then_some(if result.is_some() { "true" } else { "page" })
             on:pointermove=follow_pointer
             on:click=move |_| on_press.run(())
             on:contextmenu=move |event: ev::MouseEvent| {
@@ -59,7 +62,12 @@ pub fn Row(
             {mark.map(|mark| mark.draw(false, state))}
             {lamp_leads.then(|| view! { <span class="row__gutter"><Lamp state=state /></span> })}
             <span class="row__text">
-                <span class="row__title">{move || title.get()}</span>
+                <span class="row__title">
+                    {match result {
+                        Some(render) => view! { {move || render.run(title.get())} }.into_any(),
+                        None => view! { {move || title.get()} }.into_any(),
+                    }}
+                </span>
                 {move || {
                     meta.with(|m| !m.is_empty())
                         .then(|| view! { <span class="row__meta">{move || meta.get()}</span> })

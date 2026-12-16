@@ -6,7 +6,7 @@ use super::{
     cards::{BotPicker, Group, PageHead},
     memory::FactItem,
     settings::SettingsTab,
-    store::{Routine, Store},
+    store::{MemorySelection, Routine, Store},
     Frame,
 };
 use crate::{
@@ -453,29 +453,46 @@ enum Whose {
 }
 
 #[component]
-pub fn Memory(store: Store) -> impl IntoView {
+pub fn Memory(store: Store, frame: Frame) -> impl IntoView {
     let query = RwSignal::new(String::new());
     let draft = RwSignal::new(String::new());
     let whose = RwSignal::new(Whose::Everything);
     // Explicit target when saving a new memory (None = Global)
     let save_to = RwSignal::new(None::<u32>);
     let copied = crate::clipboard::CopyFeedback::new();
-    let sure_clear = RwSignal::new(false);
+    let pending = RwSignal::new(None::<Vec<u32>>);
+    let focus_action = |id: &'static str| {
+        leptos::leptos_dom::helpers::request_animation_frame(move || {
+            use leptos::wasm_bindgen::JsCast;
+            if let Some(el) = document().get_element_by_id(id).filter(|e| e.client_width() > 0) {
+                if let Some(button) = el.dyn_ref::<web_sys::HtmlElement>() {
+                    let _ = button.focus();
+                }
+            }
+        });
+    };
+    let cancel = Callback::new(move |()| {
+        pending.set(None);
+        focus_action("memory-forget");
+    });
 
     Effect::new(move |_| {
         match whose.get() {
             Whose::Everything | Whose::Global => save_to.set(None),
             Whose::Bot(id) => save_to.set(Some(id)),
         }
-        sure_clear.set(false);
+    });
+    // A confirmation belongs to one review, even if the next filter has
+    // the same number of matches or the page is kept alive in the background.
+    Effect::new(move |_| {
+        query.track();
+        whose.track();
+        store.facts.track();
+        frame.view.track();
+        frame.finding.track();
+        pending.set(None);
         copied.clear();
     });
-
-    let scope = move || match whose.get_untracked() {
-        Whose::Everything => None,
-        Whose::Global => Some(None),
-        Whose::Bot(id) => Some(Some(id)),
-    };
 
     let shown = Memo::new(move |_| {
         let needle = query.get().trim().to_lowercase();
@@ -495,8 +512,14 @@ pub fn Memory(store: Store) -> impl IntoView {
     });
     let count = Signal::derive(move || {
         let total = store.facts.with(Vec::len);
-        let global = store.global_fact_count();
-        format!("{total} things remembered · {global} global")
+        let matches = shown.with(Vec::len);
+        if whose.get() != Whose::Everything || query.with(|q| !q.trim().is_empty()) {
+            format!("{matches} of {total} shown")
+        } else {
+            let global = store.global_fact_count();
+            let noun = if total == 1 { "memory" } else { "memories" };
+            format!("{total} {noun} · {global} global")
+        }
     });
     let blank = Signal::derive(move || draft.with(|d| d.trim().is_empty()));
     let remember = Callback::new(move |()| {
@@ -507,12 +530,16 @@ pub fn Memory(store: Store) -> impl IntoView {
         }
     });
     let copy_json = Callback::new(move |()| {
-        let json = store.export_facts_json(scope());
+        let json = store.export_facts_json(&shown.get_untracked());
         copied.write(&json);
     });
     let clear_scope = Callback::new(move |()| {
-        store.clear_facts(scope());
-        sure_clear.set(false);
+        if let Some(ids) = pending.get_untracked() {
+            if !ids.is_empty() && shown.with_untracked(|now| *now == ids) {
+                store.clear_facts(MemorySelection::Ids(ids.into_iter().collect()));
+            }
+        }
+        pending.set(None);
     });
 
     let filters = move || {
@@ -537,41 +564,55 @@ pub fn Memory(store: Store) -> impl IntoView {
                 }
             });
             let choose = Callback::new(move |()| whose.set(option));
-            view! { <Button label=label tone=tone size=Size::Small on_press=choose /> }
+            let selected = Signal::derive(move || whose.get() == option);
+            view! { <Button label=label tone=tone pressed=selected size=Size::Small on_press=choose /> }
         })
         .collect_view()
     };
 
     view! {
-        <div class="page">
+        <div class="page memory" on:keydown=move |event: leptos::ev::KeyboardEvent| {
+            if event.key() == "Escape" && !event.is_composing() && pending.with_untracked(Option::is_some) {
+                cancel.run(());
+            }
+        }>
             <PageHead title=Signal::stored("Memory".to_string()) subtitle=count>
                 <Button
                     label=Signal::derive(move || {
-                        copied.label("Export JSON", "Copied JSON")
+                        copied.label("Copy JSON", "Copied JSON")
                     })
                     tone=Tone::Quiet
-                    icon=Glyph::Download
+                    icon=Glyph::Copy
                     disabled=Signal::derive(move || shown.with(Vec::is_empty))
                     on_press=copy_json
                 />
                 {move || {
-                    if sure_clear.get() {
+                    if let Some(count) = pending.with(|p| p.as_ref().map(Vec::len)) {
                         view! {
                             <Button
                                 label="Cancel"
                                 tone=Tone::Quiet
-                                            on_press=Callback::new(move |()| sure_clear.set(false))
+                                attr:id="memory-cancel"
+                                on_press=cancel
                             />
-                            <Button label="Forget shown for good" on_press=clear_scope />
+                            <Button label=format!("Forget {count} for good") on_press=clear_scope />
                         }
                         .into_any()
                     } else {
                         view! {
                             <Button
-                                label="Forget shown…"
+                                label=Signal::derive(move || match shown.with(Vec::len) {
+                                    0 => "Forget shown…".to_string(),
+                                    1 => "Forget 1 memory…".to_string(),
+                                    count => format!("Forget {count} memories…"),
+                                })
                                 tone=Tone::Quiet
-                                            disabled=Signal::derive(move || shown.with(Vec::is_empty))
-                                on_press=Callback::new(move |()| sure_clear.set(true))
+                                disabled=Signal::derive(move || shown.with(Vec::is_empty))
+                                attr:id="memory-forget"
+                                on_press=Callback::new(move |()| {
+                                    pending.set(Some(shown.get_untracked()));
+                                    focus_action("memory-cancel");
+                                })
                             />
                         }
                         .into_any()
@@ -586,7 +627,7 @@ pub fn Memory(store: Store) -> impl IntoView {
                 icon=Glyph::Search
                 clearable=true
             />
-            <div class="choice-row" role="group" aria-label="Whose memory">{filters}</div>
+            <div class="choice-row memory__filters" role="group" aria-label="Whose memory">{filters}</div>
             <Panel>
                 <ul class="facts">
                     <For each=move || shown.get() key=|id| *id let:id>
@@ -648,7 +689,8 @@ pub fn Memory(store: Store) -> impl IntoView {
                                             }
                                         });
                                         let choose = Callback::new(move |()| save_to.set(opt));
-                                        view! { <Button label=label tone=tone size=Size::Small on_press=choose /> }
+                                        let selected = Signal::derive(move || save_to.get() == opt);
+                                        view! { <Button label=label tone=tone pressed=selected size=Size::Small on_press=choose /> }
                                     })
                                     .collect_view()
                             }}

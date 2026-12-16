@@ -109,7 +109,11 @@ pub fn GroupView(store: Store, frame: Frame, id: u32) -> impl IntoView {
                 label=Signal::derive(move || state_word(state.get()).to_string())
             />
         </Header>
-        <div class="messenger" class:is-detailing=move || details.get()>
+        <div
+            class="messenger"
+            class:is-detailing=move || details.get()
+            on:nilshowconversation=move |_: web_sys::Event| details.set(false)
+        >
             <Conversation
                 store=store
                 frame=frame

@@ -9,7 +9,10 @@
 mod messaging;
 pub use messaging::GROUP_SIZE;
 
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 use leptos::{
     ev,
@@ -431,6 +434,16 @@ pub struct Routine {
     pub last_run: Option<String>,
     /// Error from the last failed run, if any.
     pub last_error: Option<String>,
+}
+
+/// An explicit scope keeps Global distinct from All across the JSON boundary.
+/// The filtered memory page always sends the exact IDs it showed.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum MemorySelection {
+    All,
+    Global,
+    Ids(HashSet<u32>),
 }
 
 #[derive(Clone)]
@@ -2179,22 +2192,39 @@ impl Store {
         self.dispatch(commands::FORGET_FACT, serde_json::json!({ "id": id }));
     }
 
-    /// Clears facts in a scope (`None` = everything, `Some(None)` = shared, `Some(Some(bot))` = one bot).
-    pub fn clear_facts(&self, scope: Option<Option<u32>>) {
-        self.facts.update(|all| match scope {
-            None => all.clear(),
-            Some(target) => all.retain(|f| f.bot != target),
+    pub(super) fn clear_facts(&self, scope: MemorySelection) {
+        if !backend::is_tauri() {
+            self.facts.update(|all| match scope {
+                MemorySelection::All => all.clear(),
+                MemorySelection::Global => all.retain(|f| f.bot.is_some()),
+                MemorySelection::Ids(ids) => all.retain(|f| !ids.contains(&f.id)),
+            });
+            return;
+        }
+        if !self.backend_ready.get_untracked() {
+            self.toast("Memory isn’t ready yet. Try again in a moment.", true);
+            return;
+        }
+        // Keep the list intact on failure. A bot may add new memories while
+        // the native save is in flight; only remove the IDs it confirms.
+        let store = *self;
+        wasm_bindgen_futures::spawn_local(async move {
+            let payload = serde_json::json!({ "scope": scope });
+            match backend::invoke::<_, Vec<u32>>(commands::CLEAR_FACTS, &payload).await {
+                Ok(removed) => {
+                    let ids: HashSet<_> = removed.into_iter().collect();
+                    store.facts.update(|all| all.retain(|f| !ids.contains(&f.id)));
+                }
+                Err(_) => store.toast("Couldn’t save the change to memory. Please try again.", true),
+            }
         });
-        self.dispatch(
-            commands::CLEAR_FACTS,
-            serde_json::json!({ "scope": scope }),
-        );
     }
 
-    pub fn export_facts_json(&self, scope: Option<Option<u32>>) -> String {
+    pub fn export_facts_json(&self, shown: &[u32]) -> String {
+        let ids: HashSet<_> = shown.iter().copied().collect();
         let items: Vec<serde_json::Value> = self.facts.with_untracked(|all| {
             all.iter()
-                .filter(|f| scope.is_none_or(|target| f.bot == target))
+                .filter(|f| ids.contains(&f.id))
                 .map(|f| {
                     let owner = f
                         .bot
@@ -4350,6 +4380,17 @@ mod tests {
         BusySendMode, Entry, Kind, QueuedMessage,
     };
     use crate::components::State;
+
+    #[test]
+    fn bulk_memory_scopes_are_unambiguous_on_the_wire() {
+        use super::MemorySelection;
+        use serde_json::json;
+
+        assert_eq!(json!(MemorySelection::Global), "global");
+        assert_eq!(json!(MemorySelection::All), "all");
+        assert_eq!(json!(MemorySelection::Ids([9].into())), json!({"ids": [9]}));
+        assert_eq!(json!(MemorySelection::Ids(Default::default())), json!({"ids": []}));
+    }
 
     #[test]
     fn permission_events_keep_web_and_external_actions_separate() {

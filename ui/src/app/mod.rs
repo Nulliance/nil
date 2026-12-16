@@ -346,8 +346,8 @@ fn Shell(store: Store, frame: Frame, appearance: Appearance) -> impl IntoView {
         kept_slot(View::Skills, |s, f, _| {
             view! { <pages::Skills store=s frame=f /> }.into_any()
         }),
-        kept_slot(View::Memory, |s, _, _| {
-            view! { <pages::Memory store=s /> }.into_any()
+        kept_slot(View::Memory, |s, f, _| {
+            view! { <pages::Memory store=s frame=f /> }.into_any()
         }),
         kept_slot(View::Settings, |s, f, a| {
             view! { <settings::Settings store=s frame=f appearance=a /> }.into_any()

@@ -57,11 +57,14 @@
   padding: var(--app-pad);
 }
 
-/* The rail reaches the top edge; only the plate makes room for the title bar */
+/* Keep both sides below native window controls. In a wide rail the toggle
+   sits beside the wordmark, not in its own empty row above it. */
 .app__sidebar {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
+  min-height: 0;
+  margin-top: calc(var(--titlebar) - var(--app-pad));
 }
 
 .app__nav {
@@ -72,9 +75,25 @@
 
 .app__nav-toggle {
   display: flex;
-  justify-content: flex-end;
-  padding: 0 4px 2px;
-  margin-top: calc(var(--titlebar) - var(--app-pad));
+  justify-content: center;
+  padding-bottom: 2px;
+}
+
+@media (min-width: 861px) {
+  .app:not(.app--nav-closed) .app__sidebar {
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  .app__nav,
+  .app__nav-toggle {
+    grid-area: 1 / 1;
+  }
+
+  .app:not(.app--nav-closed) .app__nav-toggle {
+    z-index: 3;
+    place-self: start end;
+    margin: var(--space-4) var(--space-1) 0 0;
+  }
 }
 
 .app.app--nav-closed {
@@ -210,6 +229,38 @@
 /* A bar here would pull these rows out of line with the rest of the sidebar */
 .rail__body::-webkit-scrollbar {
   display: none;
+}
+
+/* Keep the places at the bottom in reach at the minimum window height.
+   The middle still scrolls independently when it contains many chats. */
+@media (max-height: 560px) {
+  .rail {
+    padding-block: var(--space-1);
+  }
+
+  .rail > .logo {
+    margin-block: 0 var(--space-1);
+  }
+
+  .rail__body {
+    min-height: 92px;
+  }
+
+  .rail__group,
+  .rail__end {
+    margin-top: var(--space-1);
+    padding-top: var(--space-1);
+  }
+
+  .app:not(.app--nav-closed) .app__nav-toggle {
+    margin-top: var(--space-3);
+  }
+}
+
+@media (max-width: 860px) and (max-height: 560px) {
+  .app:not(.app--nav-closed) .app__nav-toggle {
+    margin-top: 0;
+  }
 }
 
 /* ---------- Main plate ---------- */
@@ -408,6 +459,110 @@
   vertical-align: middle;
 }
 
+/* A grouped inbox: one scan line for the subject and source, then
+   the question. The whole row still opens its conversation; actions
+   have their own hit area, even when they move below the text. */
+.group[data-sessions] {
+  container: sessions / inline-size;
+  gap: 0;
+}
+
+.group[data-sessions] .group__heading {
+  margin-bottom: var(--space-2);
+  color: var(--ink);
+  font-size: var(--size-md);
+}
+
+.group[data-sessions] .panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  padding: var(--space-3) var(--space-4);
+}
+
+.group[data-sessions] .panel__head {
+  display: contents;
+}
+
+.group[data-sessions] .panel__titles {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px var(--space-2);
+  min-width: 0;
+  padding: 0;
+}
+
+.group[data-sessions] .panel__title {
+  min-width: 0;
+}
+
+.group[data-sessions] .panel__subtitle {
+  margin-top: 0;
+}
+
+.group[data-sessions] .panel__body {
+  grid-column: 1;
+  padding: 0;
+}
+
+.group[data-sessions] .panel__actions {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  justify-content: flex-end;
+}
+
+.group[data-sessions] .group__more {
+  margin-top: var(--space-2);
+}
+
+:root[data-skin="modern"] .group[data-sessions] .panel {
+  border-radius: inherit;
+  box-shadow: none;
+}
+
+:root[data-skin="modern"] .group[data-sessions] .panel:first-of-type {
+  border-top-left-radius: var(--radius-lg);
+  border-top-right-radius: var(--radius-lg);
+}
+
+:root[data-skin="modern"] .group[data-sessions] .panel:last-of-type {
+  border-bottom-left-radius: var(--radius-lg);
+  border-bottom-right-radius: var(--radius-lg);
+}
+
+:root[data-skin="modern"] .group[data-sessions] .panel:not(:focus-within, :hover)::before {
+  content: none;
+}
+
+:root[data-skin="modern"] .group[data-sessions] .panel + .panel {
+  background: var(--fill-seam) top / calc(100% - 2 * var(--space-4)) 2px no-repeat,
+    var(--fill-panel);
+}
+
+:root[data-skin="modern"] .group[data-sessions] .panel__open:focus-visible::after {
+  border-radius: var(--radius-sm);
+  outline-offset: -2px;
+}
+
+:root[data-skin="classic"] .group[data-sessions] .panel + .panel {
+  margin-top: var(--space-2);
+}
+
+@container sessions (max-width: 460px) {
+  .group[data-sessions] .panel {
+    grid-template-columns: minmax(0, 1fr);
+    padding: var(--space-3);
+  }
+
+  .group[data-sessions] .panel__actions {
+    grid-area: 3 / 1;
+    margin: var(--space-1) 0 0 auto;
+    flex-wrap: wrap;
+  }
+}
+
 .group__more {
   margin: 0;
   color: var(--ink-3);
@@ -423,6 +578,7 @@
 
 .panel__body .card__line {
   display: -webkit-box;
+  text-wrap: pretty;
   overflow: hidden;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -514,6 +670,17 @@
   margin-bottom: 0;
 }
 
+@container main (max-width: 620px) {
+  .memory .page-head {
+    gap: var(--space-1);
+  }
+
+  .memory .page-head__titles {
+    flex-basis: 100%;
+  }
+}
+
+.memory__filters .button,
 .form .choice-row .button:not(.button--icon-only),
 .panel__body .choice-row .button:not(.button--icon-only) {
   max-width: 100%;
@@ -522,6 +689,35 @@
   white-space: normal;
   overflow-wrap: anywhere;
   line-height: 1.3;
+}
+
+/* Settings cards can be narrow on a wide screen, too. Keep small
+   fixed option sets balanced, in source and keyboard order. */
+@container card (max-width: 480px) {
+  .choice-row--balanced {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+
+  .choice-row--balanced > .button {
+    grid-column: span 2;
+    min-width: 0;
+    padding-inline: var(--space-1);
+  }
+
+  .choice-row--balanced:has(> :last-child:nth-child(4)) > .button,
+  .choice-row--balanced:has(> :last-child:nth-child(5)) > .button:nth-child(n+4) {
+    grid-column: span 3;
+  }
+}
+
+.cards > .panel > .panel__head:has(.panel__actions) {
+  padding-block-start: var(--space-1);
+  align-items: center;
+}
+
+.cards > .panel > .panel__head:has(.panel__actions) .panel__titles {
+  padding-top: 0;
 }
 
 .setting {
@@ -731,6 +927,44 @@
   box-shadow: none;
 }
 
+.dash__side .panel__head {
+  align-items: center;
+  padding-inline: 0;
+}
+
+.dash__side .panel__titles {
+  padding-top: 0;
+}
+
+.dash__side .panel__body {
+  padding-inline: 0;
+}
+
+.dash__side .list {
+  margin-inline: 0;
+}
+
+.dash__side .row {
+  gap: var(--space-2);
+  padding: var(--space-1);
+}
+
+.dash__side .row__title {
+  font-weight: var(--weight-medium);
+  color: var(--ink);
+}
+
+.dash__side .row__meta {
+  display: -webkit-box;
+  padding-top: 2px;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: var(--size-control-sm);
+  line-height: 16px;
+}
+
 .dash__side > .panel::before,
 .dash__side > .panel::after {
   content: none;
@@ -780,7 +1014,8 @@
 }
 
 .dock__ask {
-  max-height: 40dvh;
+  flex: 0 1 auto;
+  max-height: 50cqh;
   overflow: auto;
   margin-bottom: var(--space-2);
 }
@@ -792,7 +1027,8 @@
 }
 
 .talk {
-  container: talk / inline-size;
+  container: talk / size;
+  --thread-inset: var(--space-4);
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -807,7 +1043,7 @@
   flex: 1;
   flex-direction: column-reverse;
   min-height: 0;
-  padding: var(--space-4);
+  padding: var(--space-4) var(--thread-inset);
   overflow-y: auto;
   scrollbar-gutter: stable both-edges;
 }
@@ -835,13 +1071,79 @@
 /* Inset exactly as the thread's column is (its padding and the room kept for
    a scrollbar), so the composer's edges are the conversation's edges */
 .dock {
+  display: flex;
   flex: none;
-  --dock-inset: calc(var(--space-4) + var(--scrollbar));
+  flex-direction: column;
+  max-height: calc(100% - min(20%, 80px));
+  --dock-inset: calc(var(--thread-inset) + var(--scrollbar));
 
   position: relative;
   width: min(var(--width-read) + 2 * var(--dock-inset), 100%);
   margin: 0 auto;
   padding: 0 var(--dock-inset) var(--space-3);
+}
+
+/* Fit the question, attached files, draft and submit row together. Give
+   long content its own scroll area rather than hiding the final action.
+   Size from the actual conversation, not the full window or screen. */
+.dock > .composer-stack {
+  flex: none;
+}
+
+@container main (max-width: 500px) {
+  .talk {
+    --thread-inset: var(--space-1);
+  }
+
+  .head {
+    gap: var(--space-2);
+    padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
+  }
+}
+
+@container talk (max-height: 540px) {
+  .thread {
+    padding-block: var(--space-2);
+  }
+
+  .thread__column {
+    gap: var(--space-3);
+  }
+
+  .dock {
+    max-height: calc(100% - min(16%, 64px));
+    padding-bottom: var(--space-2);
+  }
+
+  .dock__ask {
+    margin-bottom: var(--space-1);
+  }
+
+  .dock .composer-stack {
+    gap: var(--space-1);
+  }
+
+  .dock :is(.composer__files, .queue-tray) {
+    --thumb: var(--control-sm);
+    max-height: calc(var(--control-sm) + var(--space-2));
+    row-gap: var(--space-1);
+    scroll-snap-type: y proximity;
+  }
+
+  .dock :is(.composer__files, .queue-tray) li {
+    scroll-snap-align: start;
+    scroll-margin-block: var(--space-1);
+  }
+
+  .dock:has(.dock__ask) .composer__grow {
+    max-height: clamp(44px, 100cqh - 340px, 110px);
+  }
+
+  .dock:has(.dock__ask) .composer__input,
+  .dock:has(.dock__ask) .composer__grow::after {
+    min-height: var(--control-md);
+    padding-block: var(--space-1);
+  }
 }
 
 .pointer {
@@ -894,6 +1196,33 @@
   max-height: 66%;
   padding: 2px;
   overflow-y: auto;
+}
+
+.work__ask .panel__titles {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px var(--space-3);
+  padding-top: var(--space-1);
+}
+
+.work__ask .panel__subtitle {
+  margin: 0;
+}
+
+.work__ask .panel__body {
+  padding-block: var(--space-1) var(--space-2);
+  color: var(--ink);
+}
+
+.work__ask .panel__foot {
+  margin-top: 0;
+  gap: var(--space-1);
+}
+
+.work__ask .ask-cmd {
+  margin-top: var(--space-1);
+  padding: var(--space-1) var(--space-2);
 }
 
 .work__review > .choice-row {
@@ -1420,13 +1749,98 @@
 .palette__list {
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
+  gap: 2px;
   min-height: 0;
+  padding: 2px;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .palette__list .row {
   flex: none;
+  min-height: calc(var(--control-md) + var(--space-2));
+  padding-inline: var(--space-3);
+  font-size: var(--size-md);
+}
+
+.palette__list .row:focus-visible {
+  outline-offset: -2px;
+}
+
+.palette__list .row > :is(.icon, .avatar, .faces) {
+  width: var(--icon-lg);
+  height: var(--icon-lg);
+}
+
+.palette__list .row:not([data-message]) .row__text {
+  flex-direction: row;
+  align-items: baseline;
+  gap: var(--space-3);
+}
+
+.palette__list .row__title {
+  min-width: 0;
+  color: var(--ink);
+  line-height: 20px;
+}
+
+.palette__list .row__meta {
+  font-size: var(--size-control-sm);
+}
+
+.palette__list .row:not([data-message]) .row__meta {
+  flex: none;
+  max-width: 40%;
+  margin-left: auto;
+}
+
+/* Name a contiguous run of settings once, not on every single line.
+   The category remains part of each button's accessible name. */
+.palette__list [data-setting] + [data-setting] .row__meta {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.palette__list .row[data-message] .row__title {
+  display: -webkit-box;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  margin-bottom: 2px;
+}
+
+.palette__list mark {
+  border-radius: var(--radius-xs);
+  background: rgb(var(--key) / 0.16);
+  color: var(--ink);
+  font-weight: var(--weight-strong);
+}
+
+@media (max-height: 600px) {
+  .palette {
+    padding-top: max(var(--titlebar), 6vh);
+  }
+}
+
+@media (max-width: 520px) {
+  .palette__list .row:not([data-message]) .row__text {
+    flex-direction: column;
+    gap: 0;
+  }
+
+  .palette__list .row:not([data-message]) .row__meta {
+    max-width: 100%;
+    margin-left: 0;
+  }
+
+  .palette__list .row__title {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
 }
 
 /* ---------- Settings & backend-ready layouts ---------- */
@@ -2047,6 +2461,12 @@
 .providers__find {
   flex: 0 1 280px;
   min-width: 0;
+}
+
+@container main (max-width: 620px) {
+  .providers__find {
+    flex-basis: 100%;
+  }
 }
 
 .provider-list {

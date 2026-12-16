@@ -834,46 +834,53 @@ pub fn Composer(
                 </div>
             </Show>
             <Show when=move || !files.with(Vec::is_empty)>
-                <ul class="composer__files" aria-label="Attached files">
-                    <For each=move || files.get() key=|path| path.clone() let:path>
-                        {
-                            let label = path
-                                .rsplit(['/', '\\'])
-                                .next()
-                                .filter(|s| !s.is_empty())
-                                .unwrap_or(&path)
-                                .to_string();
-                            let remove_path = path.clone();
-                            let remove = Callback::new(move |()| {
-                                files.update(|names| names.retain(|n| *n != remove_path));
-                                focus_input();
-                            });
-                            // An image on disk shows itself; anything else is named
-                            let shown = is_image(&path) && backend::is_tauri();
-                            view! {
-                                <li title=path.clone() class:composer__thumb=shown>
-                                    {if shown {
-                                        view! {
-                                            <Picture src=path.clone() alt=label small=true />
-                                            <Button
-                                                label="Remove"
-                                                tone=Tone::Secondary
-                                                size=Size::Small
-                                                icon=Glyph::Close
-                                                icon_only=true
-                                                on_press=remove
-                                            />
-                                        }
-                                        .into_any()
-                                    } else {
-                                        view! { <Chip label=label icon=Glyph::File on_remove=remove /> }
+                <div class="composer__attachments">
+                    <Show when=move || { files.with(Vec::len) > 1 }>
+                        <span class="composer__count" role="status">
+                            {move || format!("{} files", files.with(Vec::len))}
+                        </span>
+                    </Show>
+                    <ul class="composer__files" aria-label="Attached files">
+                        <For each=move || files.get() key=|path| path.clone() let:path>
+                            {
+                                let label = path
+                                    .rsplit(['/', '\\'])
+                                    .next()
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or(&path)
+                                    .to_string();
+                                let remove_path = path.clone();
+                                let remove = Callback::new(move |()| {
+                                    files.update(|names| names.retain(|n| *n != remove_path));
+                                    focus_input();
+                                });
+                                // An image on disk shows itself; anything else is named
+                                let shown = is_image(&path) && backend::is_tauri();
+                                view! {
+                                    <li title=path.clone() class:composer__thumb=shown>
+                                        {if shown {
+                                            view! {
+                                                <Picture src=path.clone() alt=label small=true />
+                                                <Button
+                                                    label="Remove"
+                                                    tone=Tone::Secondary
+                                                    size=Size::Small
+                                                    icon=Glyph::Close
+                                                    icon_only=true
+                                                    on_press=remove
+                                                />
+                                            }
                                             .into_any()
-                                    }}
-                                </li>
+                                        } else {
+                                            view! { <Chip label=label icon=Glyph::File on_remove=remove /> }
+                                                .into_any()
+                                        }}
+                                    </li>
+                                }
                             }
-                        }
-                    </For>
-                </ul>
+                        </For>
+                    </ul>
+                </div>
             </Show>
 
             // The hidden copy of the text sizes the box, so it grows with it

@@ -554,6 +554,7 @@ pub fn ChatView(store: Store, frame: Frame, id: u32) -> impl IntoView {
             class="chat"
             class:chat--solo=move || !reviewing.get()
             class:is-showing-work=move || reviewing.get()
+            on:nilshowconversation=move |_: web_sys::Event| showing.choose_side(Side::Talk)
         >
             <section class="talk" aria-label="Conversation">
                 <div class="thread" node_ref=scroll on:scroll=on_scroll>

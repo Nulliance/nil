@@ -1344,16 +1344,14 @@ pub fn forget_fact(state: State<'_, Shared>, id: u32) -> Result<(), String> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn clear_facts(state: State<'_, Shared>, scope: Option<Option<u32>>) -> Result<(), String> {
-    {
-        let mut guard = state.data.lock().expect("state mutex poisoned");
-        match scope {
-            None => guard.bootstrap.facts.clear(),
-            Some(target) => guard.bootstrap.facts.retain(|f| f.bot != target),
-        }
-    }
-    state.save();
-    Ok(())
+pub async fn clear_facts(
+    state: State<'_, Shared>,
+    scope: crate::state::MemorySelection,
+) -> Result<Vec<u32>, String> {
+    let app = state.inner().clone();
+    tokio::task::spawn_blocking(move || app.forget_memories(scope))
+        .await
+        .map_err(|_| "Could not finish saving memory.".to_string())?
 }
 
 // ---------- Native OS Helpers (Zero extra crates required) ----------

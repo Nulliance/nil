@@ -23,28 +23,29 @@ enum Hit {
     Chat(u32),
     Bot(u32),
     Group(u32),
-    Place(View, &'static str),
+    Place(View, &'static str, Glyph),
     Setting(SettingsTab, &'static str),
     /// A message: its conversation, the entry, and its precomputed snippet.
     Message(u32, u32, String),
 }
 
-const PLACES: [(View, &str); 10] = [
-    (View::Chats, "New chat"),
-    (View::Dashboard, "Dashboard"),
-    (View::Chats, "Chats"),
-    (View::Bots, "Bots"),
-    (View::NewBot, "New bot"),
-    (View::NewGroup, "New group"),
-    (View::Schedules, "Schedules"),
-    (View::Skills, "Agent capabilities"),
-    (View::Memory, "Memory"),
-    (View::Settings, "Settings"),
+const PLACES: [(View, &str, Glyph); 10] = [
+    (View::Chats, "New chat", Glyph::Plus),
+    (View::Dashboard, "Dashboard", Glyph::Home),
+    (View::Chats, "Chats", Glyph::Chat),
+    (View::Bots, "Bots", Glyph::Bot),
+    (View::NewBot, "New bot", Glyph::Bot),
+    (View::NewGroup, "New group", Glyph::People),
+    (View::Schedules, "Schedules", Glyph::Clock),
+    (View::Skills, "Agent capabilities", Glyph::Skill),
+    (View::Memory, "Memory", Glyph::Memory),
+    (View::Settings, "Settings", Glyph::Settings),
 ];
 
+const PERSONALIZATION: &str = "Settings · Personalization & your instructions";
 const SETTING_SECTIONS: [(SettingsTab, &str); 9] = [
     (SettingsTab::General, "Settings · General & appearance"),
-    (SettingsTab::General, "Settings · Personalization & your instructions"),
+    (SettingsTab::General, PERSONALIZATION),
     (SettingsTab::Providers, "Settings · Providers & API keys"),
     (SettingsTab::Models, "Settings · Models & generation"),
     (SettingsTab::Workspace, "Settings · Workspace & shell"),
@@ -67,28 +68,21 @@ const AFTER: usize = 96;
 /// The words of a message around `at`, on one line, with an ellipsis where
 /// some is left out.
 fn snippet(text: &str, at: usize) -> String {
-    let at_char = text.get(..at).map_or(0, |head| head.chars().count());
-    let start = at_char.saturating_sub(BEFORE);
-    let words: String = text
-        .chars()
-        .skip(start)
-        .take(BEFORE + AFTER)
-        .map(|c| if c.is_whitespace() { ' ' } else { c })
-        .collect();
-    let cut_before = start > 0;
-    // Begin on a whole word, where the cut fell inside one
-    let mid_word = cut_before && text.chars().nth(start - 1).is_some_and(|c| !c.is_whitespace());
-    let words = words
-        .split(' ')
-        .skip(usize::from(mid_word))
-        .filter(|w| !w.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-    let cut_after = text.chars().count() > start + BEFORE + AFTER;
+    let before = text.get(..at).unwrap_or_default();
+    let mut start = before.char_indices().rev().nth(BEFORE - 1).map_or(0, |(i, _)| i);
+    // Don't discard a match embedded in a long path or in text without spaces.
+    if start > 0 && !text[..start].ends_with(char::is_whitespace) {
+        if let Some(space) = before[start..].find(char::is_whitespace) {
+            start += space;
+        }
+    }
+    let end = text[start..].char_indices().nth(BEFORE + AFTER)
+        .map_or(text.len(), |(i, _)| start + i);
+    let words = text[start..end].split_whitespace().collect::<Vec<_>>().join(" ");
     format!(
         "{}{words}{}",
-        if cut_before { "…" } else { "" },
-        if cut_after { "…" } else { "" }
+        if start > 0 { "…" } else { "" },
+        if end < text.len() { "…" } else { "" }
     )
 }
 
@@ -122,17 +116,68 @@ fn find_in(text: &str, needle: &str) -> Option<usize> {
     }
     let lower = text.to_lowercase();
     let at = lower.find(needle)?;
-    // Lowercasing can change a text's length; then show it from the start
-    Some(if lower.len() == text.len() { at } else { 0 })
+    // Lowercasing may change the byte length of a prefix (e.g. İ).
+    let mut offset = 0;
+    text.char_indices().find_map(|(pos, c)| {
+        offset += c.to_lowercase().map(char::len_utf8).sum::<usize>();
+        (offset > at).then_some(pos)
+    })
 }
 
-/// Waits for a message to be drawn, then brings it into view.
+/// Text nodes only: a search term or a message is never treated as markup.
+fn marked_title(text: String, needle: &str) -> AnyView {
+    if needle.is_empty() {
+        return text.into_any();
+    }
+    let Some(at) = find_in(&text, needle) else { return text.into_any() };
+    let mut end = at;
+    let mut matched = 0;
+    for c in text[at..].chars() {
+        end += c.len_utf8();
+        matched += c.to_lowercase().map(char::len_utf8).sum::<usize>();
+        if matched >= needle.len() { break; }
+    }
+    view! {
+        {text[..at].to_owned()}<mark>{text[at..end].to_owned()}</mark>{text[end..].to_owned()}
+    }.into_any()
+}
+
+/// Conversations stay mounted offscreen. Wait for their slot to be visible,
+/// and reveal the conversation only if a compact panel is covering it. The
+/// split view and every other session keep their own panel state.
 fn reveal_once_drawn(session: u32, entry: u32, tries: u32) {
     request_animation_frame(move || {
-        if document().get_element_by_id(&anchor(session, entry)).is_some() {
-            reveal(session, entry);
-        } else if tries > 0 {
+        if let Some(el) = document().get_element_by_id(&anchor(session, entry)) {
+            if let Some(talk) = el.closest(".talk").ok().flatten() {
+                if talk.client_width() > 0 {
+                    if let Some(target) = el.dyn_ref::<web_sys::HtmlElement>() {
+                        let _ = target.focus();
+                    }
+                    reveal(session, entry);
+                    return;
+                }
+                if let Some(panel) = talk.parent_element().filter(|p| p.client_width() > 0) {
+                    if let Ok(event) = web_sys::Event::new("nilshowconversation") {
+                        let _ = panel.dispatch_event(&event);
+                    }
+                }
+            }
+        }
+        if tries > 0 {
             reveal_once_drawn(session, entry, tries - 1);
+        }
+    });
+}
+
+fn reveal_setting(id: &'static str, tries: u32) {
+    request_animation_frame(move || {
+        if let Some(el) = document().get_element_by_id(id).filter(|el| el.client_width() > 0) {
+            if let Some(target) = el.dyn_ref::<web_sys::HtmlElement>() {
+                let _ = target.focus();
+            }
+            el.scroll_into_view();
+        } else if tries > 0 {
+            reveal_setting(id, tries - 1);
         }
     });
 }
@@ -241,8 +286,8 @@ pub fn Palette(store: Store, frame: Frame) -> impl IntoView {
             .map(Hit::Group);
         let places = PLACES
             .iter()
-            .filter(|(_, name)| matches(name))
-            .map(|&(view, name)| Hit::Place(view, name));
+            .filter(|(_, name, _)| matches(name))
+            .map(|&(view, name, icon)| Hit::Place(view, name, icon));
         let settings_hits = SETTING_SECTIONS
             .iter()
             .filter(|(_, name)| !needle.is_empty() && matches(name))
@@ -279,8 +324,14 @@ pub fn Palette(store: Store, frame: Frame) -> impl IntoView {
         Hit::Chat(id) => frame.open_chat(store, id),
         Hit::Bot(id) => frame.open_bot(store, id),
         Hit::Group(id) => frame.open_group(store, id),
-        Hit::Place(view, _) => frame.go(view),
-        Hit::Setting(tab, _) => frame.open_settings(tab),
+        Hit::Place(view, _, _) => frame.go(view),
+        Hit::Setting(tab, name) => {
+            frame.open_settings(tab);
+            if tab == SettingsTab::General {
+                let id = if name == PERSONALIZATION { "settings-personalization" } else { "settings-appearance" };
+                reveal_setting(id, 120);
+            }
+        }
         Hit::Message(session, entry, _) => {
             close();
             frame.open_session(store, session);
@@ -349,6 +400,12 @@ pub fn Palette(store: Store, frame: Frame) -> impl IntoView {
         }
     };
 
+    let searching = Memo::new(move |_| {
+        query.with(|now| now.trim().chars().count() >= LEAST_TO_SEARCH && msg_query.with(|last| last != now))
+    });
+    let result = Callback::new(move |text: String| {
+        query.with(|q| marked_title(text, &q.trim().to_lowercase()))
+    });
     let results = move || {
         found
             .get()
@@ -366,7 +423,7 @@ pub fn Palette(store: Store, frame: Frame) -> impl IntoView {
                         });
                         let state = Signal::derive(move || store.read(id, |s| s.state()));
                         view! {
-                            <Row title=title meta=meta state=state selected=selected on_press=press />
+                            <Row title=title meta=meta icon=Glyph::Chat state=state result=result selected=selected on_press=press />
                         }
                         .into_any()
                     }
@@ -375,7 +432,7 @@ pub fn Palette(store: Store, frame: Frame) -> impl IntoView {
                         let state = Signal::derive(move || store.bot_state(id));
                         let mark = Mark::Bot(Signal::derive(move || store.look(id)));
                         view! {
-                            <Row title=name meta="Bot" mark=Some(mark) state=state selected=selected on_press=press />
+                            <Row title=name meta="Bot" mark=Some(mark) state=state result=result selected=selected on_press=press />
                         }
                         .into_any()
                     }
@@ -384,16 +441,16 @@ pub fn Palette(store: Store, frame: Frame) -> impl IntoView {
                         let state = Signal::derive(move || store.read(id, |s| s.state()));
                         let mark = Mark::Group(Signal::derive(move || store.looks(id)));
                         view! {
-                            <Row title=name meta="Group" mark=Some(mark) state=state selected=selected on_press=press />
+                            <Row title=name meta="Group" mark=Some(mark) state=state result=result selected=selected on_press=press />
                         }
                         .into_any()
                     }
-                    Hit::Place(_, name) => view! {
-                        <Row title=name meta="Page" selected=selected on_press=press />
+                    Hit::Place(_, name, icon) => view! {
+                        <Row title=name icon=icon meta="Page" result=result selected=selected on_press=press />
                     }
                     .into_any(),
-                    Hit::Setting(_, name) => view! {
-                        <Row title=name meta="Settings" selected=selected on_press=press />
+                    Hit::Setting(tab, name) => view! {
+                        <Row title=name.trim_start_matches("Settings · ") icon=tab.icon() meta="Settings" attr:data-setting="" result=result selected=selected on_press=press />
                     }
                     .into_any(),
                     Hit::Message(session, _, words) => {
@@ -408,7 +465,7 @@ pub fn Palette(store: Store, frame: Frame) -> impl IntoView {
                             format!("Message · {place}")
                         });
                         view! {
-                            <Row title=words meta=meta icon=Glyph::Chat selected=selected on_press=press />
+                            <Row attr:data-message="" title=words meta=meta icon=Glyph::Chat result=result selected=selected on_press=press />
                         }
                         .into_any()
                     }
@@ -433,12 +490,18 @@ pub fn Palette(store: Store, frame: Frame) -> impl IntoView {
                 <p class="visually-hidden" role="status">
                     {move || {
                         let count = found.with(Vec::len);
-                        if count == 0 { "No results".to_string() }
+                        if count == 0 && searching.get() { "Searching messages…".to_string() }
+                        else if count == 0 { "No results".to_string() }
                         else { format!("Result {} of {count}", (marked.get() + 1).min(count)) }
                     }}
                 </p>
                 <Show when=move || found.with(Vec::is_empty)>
-                    <p class="group__more">"No matches. Try a chat, bot or setting."</p>
+                    <p class="group__more">
+                        {move || if searching.get() { "Searching messages…" }
+                            else if query.with(|q| q.trim().chars().count()) < LEAST_TO_SEARCH {
+                                "Type another character to search messages."
+                            } else { "No matches. Try a different name or phrase." }}
+                    </p>
                 </Show>
                 <div class="palette__keys" aria-hidden="true">
                     <span><kbd>"↑ ↓"</kbd>" Navigate"</span>
@@ -453,6 +516,17 @@ pub fn Palette(store: Store, frame: Frame) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snippets_keep_long_identifiers_and_non_latin_matches() {
+        let path = format!("{}very_specific_method(args)", "src/".repeat(100));
+        let at = find_in(&path, "specific").unwrap();
+        assert!(snippet(&path, at).contains("very_specific_method"));
+        let sentence = format!("İ{}文件夹。", "配置".repeat(100));
+        let at = find_in(&sentence, "文件夹").unwrap();
+        assert_eq!(&sentence[at..], "文件夹。");
+        assert!(snippet(&sentence, at).contains("文件夹"));
+    }
 
     #[test]
     fn messages_are_found_and_shown_around_the_match() {

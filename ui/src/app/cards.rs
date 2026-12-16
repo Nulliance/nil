@@ -186,7 +186,7 @@ pub fn SessionGroup(
 
     view! {
         <Show when=move || !sessions.with(Vec::is_empty)>
-            <Group name=name>
+            <Group name=name attr:data-sessions="">
                 // Keyed by state as well, so that a card is redrawn when it changes
                 <For
                     each=move || { sessions.get().into_iter().take(limit).collect::<Vec<_>>() }
@@ -226,7 +226,8 @@ pub fn BotPicker(store: Store, chosen: RwSignal<u32>) -> impl IntoView {
                         if chosen.get() == id { Tone::Secondary } else { Tone::Quiet }
                     });
                     let choose = Callback::new(move |()| chosen.set(id));
-                    view! { <Button label=name tone=tone size=Size::Small on_press=choose /> }
+                    let selected = Signal::derive(move || chosen.get() == id);
+                    view! { <Button label=name tone=tone pressed=selected size=Size::Small on_press=choose /> }
                 }}
             </For>
         </div>
