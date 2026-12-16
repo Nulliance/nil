@@ -221,7 +221,7 @@ fn Details(store: Store, frame: Frame, bot: Bot) -> impl IntoView {
     });
 
     view! {
-        <aside class="details" aria-label="Details">
+        <section class="details" aria-label="Details">
             <Panel
                 title="Profile"
                 footer=move || {
@@ -396,7 +396,7 @@ fn Details(store: Store, frame: Frame, bot: Bot) -> impl IntoView {
                 }}
             </Panel>
             <Removal store=store frame=frame id=id />
-        </aside>
+        </section>
     }
 }
 

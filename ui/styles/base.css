@@ -204,3 +204,14 @@ textarea {
     animation: none !important;
   }
 }
+
+/* Scrolling regions and section navigation need a visible keyboard position
+   inside clipped desktop panels. */
+:is(.work__review, .change__lines, .ask-cmd, .settings__tab, .settings__select, .settings > .page__slot):focus-visible {
+  outline: 2px solid rgb(var(--key));
+  outline-offset: -2px;
+}
+
+:is(button, input, textarea, select, [tabindex]):focus-visible {
+  scroll-margin-block: var(--space-2);
+}

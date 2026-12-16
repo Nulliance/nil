@@ -60,6 +60,7 @@ pub enum View {
 #[derive(Clone, Copy)]
 pub struct Frame {
     pub view: RwSignal<View>,
+    pub review_by_chat: RwSignal<std::collections::HashSet<u32>>,
     /// The finder, over whatever is showing.
     pub finding: RwSignal<bool>,
     /// The right-click menu that is open, which the sidebar draws.
@@ -130,6 +131,7 @@ pub fn App() -> impl IntoView {
     let store = Store::new();
     let frame = Frame {
         view: RwSignal::new(View::Dashboard),
+        review_by_chat: RwSignal::new(Default::default()),
         finding: RwSignal::new(false),
         menu: RwSignal::new(None),
         settings_tab: RwSignal::new(SettingsTab::General),
@@ -416,10 +418,24 @@ fn Shell(store: Store, frame: Frame, appearance: Appearance) -> impl IntoView {
     })
     .into_any();
 
+    let nav_closed = RwSignal::new(layout::read_switch("nil.navigation-closed"));
+    let toggle_nav = Callback::new(move |()| {
+        let closed = !nav_closed.get_untracked();
+        nav_closed.set(closed);
+        layout::save_switch("nil.navigation-closed", closed);
+    });
     view! {
-        <div class="app">
-            <Rail store=store frame=frame />
-            <ResizeHandle edge=Edge::Rail />
+        <div class="app" class:app--nav-closed=move || nav_closed.get()>
+            <div class="app__sidebar">
+                <div class="app__nav-toggle">
+                    <Button label=Signal::derive(move || if nav_closed.get() { "Show navigation".to_string() } else { "Hide navigation".to_string() })
+                        size=Size::Small tone=Tone::Quiet icon=Glyph::Sidebar icon_only=true on_press=toggle_nav />
+                </div>
+                <nav class="app__nav" aria-label="Places">
+                    <Rail store=store frame=frame />
+                    <ResizeHandle edge=Edge::Rail />
+                </nav>
+            </div>
             <main
                 class="main rimmed"
                 class:main--backdrop=move || appearance.backdrop.with(Option::is_some)

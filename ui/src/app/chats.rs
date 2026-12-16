@@ -116,6 +116,7 @@ pub fn Chats(store: Store, frame: Frame) -> impl IntoView {
                     })
                     size=Size::Small
                     icon=Glyph::Folder
+                    pressed=picking_ws.into()
                     on_press=Callback::new(move |()| picking_ws.update(|open| *open = !*open))
                 />
             </PageHead>
@@ -165,6 +166,7 @@ pub fn Chats(store: Store, frame: Frame) -> impl IntoView {
                         <Button
                             label="All"
                             size=Size::Small
+                            pressed=Signal::derive(move || category_filter.with(Option::is_none))
                             tone=Signal::derive(move || {
                                 if category_filter.get().is_none() {
                                     Tone::Primary
@@ -177,6 +179,7 @@ pub fn Chats(store: Store, frame: Frame) -> impl IntoView {
                         <Show when=move || any_pinned.get()>
                             <Button
                                 label="Pinned"
+                                pressed=Signal::derive(move || category_filter.with(|c| c.as_deref() == Some("")))
                                 icon=Glyph::Star
                                 size=Size::Small
                                 tone=Signal::derive(move || {
@@ -193,19 +196,21 @@ pub fn Chats(store: Store, frame: Frame) -> impl IntoView {
                         </Show>
                         <For each=move || categories.get() key=|c| c.clone() let:cat>
                             {
-                                let for_tone = cat.clone();
+                                let selected = Signal::derive({
+                                    let name = cat.clone();
+                                    move || category_filter.with(|filter| {
+                                        filter.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(&name))
+                                    })
+                                });
                                 let for_press = cat.clone();
                                 view! {
                                     <Button
                                         label=cat
                                         icon=Glyph::Folder
                                         size=Size::Small
+                                        pressed=selected
                                         tone=Signal::derive(move || {
-                                            if category_filter
-                                                .get()
-                                                .as_deref()
-                                                .is_some_and(|c| c.eq_ignore_ascii_case(&for_tone))
-                                            {
+                                            if selected.get() {
                                                 Tone::Primary
                                             } else {
                                                 Tone::Quiet
@@ -229,7 +234,18 @@ pub fn Chats(store: Store, frame: Frame) -> impl IntoView {
                         && working.with(Vec::is_empty)
                         && earlier.with(Vec::is_empty)
                 }>
-                    <p class="group__more">"No chats match that filter."</p>
+                    <div class="choice-row">
+                        <p class="group__more" role="status">"No chats match that filter."</p>
+                        <Button
+                            label="Clear filters"
+                            tone=Tone::Quiet
+                            size=Size::Small
+                            on_press=Callback::new(move |()| {
+                                query.set(String::new());
+                                category_filter.set(None);
+                            })
+                        />
+                    </div>
                 </Show>
             </div>
         </div>

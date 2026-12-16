@@ -19,7 +19,7 @@ where
                 }
             });
             let choose = Callback::new(move |()| chosen.set(option));
-            view! { <Button label=label tone=tone size=Size::Small on_press=choose /> }
+            view! { <Button label=label tone=tone size=Size::Small pressed=Signal::derive(move || chosen.get() == option) on_press=choose /> }
         })
         .collect_view()
 }
@@ -40,7 +40,7 @@ where
                 }
             });
             let choose = Callback::new(move |()| chosen.set(option));
-            view! { <Button label=label icon=glyph tone=tone size=Size::Small on_press=choose /> }
+            view! { <Button label=label icon=glyph tone=tone size=Size::Small pressed=Signal::derive(move || chosen.get() == option) on_press=choose /> }
         })
         .collect_view()
 }
@@ -61,7 +61,7 @@ where
                 }
             });
             let choose = Callback::new(move |()| chosen.set(option));
-            view! { <Button label=label brand=brand tone=tone size=Size::Small on_press=choose /> }
+            view! { <Button label=label brand=brand tone=tone size=Size::Small pressed=Signal::derive(move || chosen.get() == option) on_press=choose /> }
         })
         .collect_view()
 }
@@ -84,7 +84,7 @@ where
             });
             let choose = Callback::new(move |()| chosen.set(option));
             let swatch = format!("var(--swatch-{})", label.to_lowercase());
-            view! { <Button label=label swatch=swatch tone=tone size=Size::Small on_press=choose /> }
+            view! { <Button label=label swatch=swatch tone=tone size=Size::Small pressed=Signal::derive(move || chosen.get() == option) on_press=choose /> }
         })
         .collect_view()
 }

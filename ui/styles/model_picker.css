@@ -93,7 +93,7 @@
 }
 
 .picker__list--effort {
-  flex: none;
+  flex: 0 1 auto;
 }
 
 /* An effort's name is short, and shown whole */
@@ -292,8 +292,8 @@
   flex: none;
   align-items: center;
   justify-content: center;
-  width: var(--control-xs);
-  height: var(--control-xs);
+  width: max(24px, var(--control-xs));
+  height: max(24px, var(--control-xs));
   padding: 0;
   border: 0;
   border-radius: var(--radius-xs);
@@ -343,4 +343,20 @@
 
 .picker__list--effort .picker__row:hover {
   background: rgb(var(--key) / 0.12);
+}
+
+/* Preserve a readable model name at the minimum supported desktop size. */
+@media (max-width: 550px) {
+  .picker__effort {
+    width: clamp(122px, 31vw, 160px);
+  }
+  .picker__list--effort .picker__pick {
+    padding-inline: var(--space-2);
+    gap: var(--space-1);
+  }
+  .picker__list--effort .picker__name {
+    flex: 1;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
 }

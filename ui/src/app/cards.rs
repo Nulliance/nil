@@ -47,8 +47,8 @@ pub fn Header(
         <header class="head">
             {mark.map(|mark| mark.draw(true, Signal::stored(State::Idle)))}
             <div class="head__titles">
-                <h1>{move || title.get()}</h1>
-                <p>{move || subtitle.get()}</p>
+                <h1 title=move || title.get()>{move || title.get()}</h1>
+                <p title=move || subtitle.get()>{move || subtitle.get()}</p>
             </div>
             {children.map(|children| children())}
         </header>
@@ -94,7 +94,11 @@ pub fn SessionCard(store: Store, frame: Frame, id: u32, state: State) -> impl In
         None => format!("Chat · {}", store.read(id, |s| s.place().to_string())),
     });
     let standing = Memo::new(move |_| store.standing(id));
-    let request = untrack(|| store.read(id, |s| s.request()));
+    // More than one pending request may remain in the same Waiting state.
+    // Bind buttons to the same current entry as the displayed question.
+    let request = Memo::new(move |_| {
+        store.read(id, |s| s.request().map(|(entry, request)| (entry, request.edits)))
+    });
     let open = Callback::new(move |()| frame.open_session(store, id));
     // Right-clicked, a card offers what its row in the sidebar does
     let target = match bot {
@@ -105,15 +109,14 @@ pub fn SessionCard(store: Store, frame: Frame, id: u32, state: State) -> impl In
     let menu = Callback::new(move |at| frame.menu.set(Some(ContextMenu { target, at })));
 
     let action = move || match state {
-        State::Waiting => match request.as_ref() {
+        State::Waiting => match request.get() {
             // A change to files is allowed where the change can be seen
-            Some((_, request)) if request.edits => view! {
+            Some((_, true)) => view! {
                 <Button label="Review" tone=Tone::Primary size=Size::Small on_press=open />
             }
             .into_any(),
             // Anything else is shown whole on the card, so it can be answered here
-            Some((entry, _)) => {
-                let entry = *entry;
+            Some((entry, false)) => {
                 let deny = Callback::new(move |()| store.answer(id, entry, Answer::Declined));
                 let allow = Callback::new(move |()| store.answer(id, entry, Answer::Allowed));
                 view! {
@@ -193,7 +196,14 @@ pub fn SessionGroup(
                     <SessionCard store=store frame=frame id=card.0 state=card.1 />
                 </For>
                 <Show when=move || { hidden() > 0 }>
-                    <p class="group__more">{move || format!("{} older, in Chats.", hidden())}</p>
+                    <div class="group__more">
+                        <Button
+                            label=Signal::derive(move || format!("View all chats ({} more)", hidden()))
+                            tone=Tone::Quiet
+                            size=Size::Small
+                            on_press=Callback::new(move |()| frame.go(super::View::Chats))
+                        />
+                    </div>
                 </Show>
             </Group>
         </Show>

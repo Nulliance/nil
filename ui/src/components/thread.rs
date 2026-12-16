@@ -6,7 +6,11 @@ use super::{light::follow_pointer, Button, Disclose, Chip, Glyph, Icon, Lamp, Ma
 
 /// What the person said.
 #[component]
-pub fn Said(#[prop(into)] text: String, #[prop(optional)] files: Vec<String>) -> impl IntoView {
+pub fn Said(
+    #[prop(into)] text: String,
+    #[prop(optional)] files: Vec<String>,
+    #[prop(optional)] on_show_files: Option<Callback<()>>,
+) -> impl IntoView {
     view! {
         <div class="said">
             {(!files.is_empty()).then(|| view! {
@@ -20,7 +24,12 @@ pub fn Said(#[prop(into)] text: String, #[prop(optional)] files: Vec<String>) ->
                                 .filter(|s| !s.is_empty())
                                 .unwrap_or(&path)
                                 .to_string();
-                            view! { <Chip label=label icon=Glyph::File /> }
+                            match on_show_files {
+                                Some(open) => view! {
+                                    <Button label=label size=Size::Small icon=Glyph::File tone=Tone::Quiet on_press=open />
+                                }.into_any(),
+                                None => view! { <Chip label=label icon=Glyph::File /> }.into_any(),
+                            }
                         })
                         .collect_view()}
                 </div>
@@ -1175,6 +1184,8 @@ pub fn Change(
     #[prop(optional)] on_revert: Option<Callback<()>>,
 ) -> impl IntoView {
     let sure = RwSignal::new(false);
+    let wrap = RwSignal::new(true);
+    let caption = format!("Changes in {file}");
     let lines = |lines: Vec<String>, class: &'static str, sign: &'static str| {
         lines
             .into_iter()
@@ -1193,7 +1204,16 @@ pub fn Change(
         <figure class="change rimmed spotted" class:is-reverted=reverted on:pointermove=follow_pointer>
             <figcaption class="change__file">
                 <Icon glyph=Glyph::File />
-                <span class="change__name">{file}</span>
+                <span class="change__name" title=file>{file.clone()}</span>
+                <Button
+                    label="Wrap lines"
+                    size=Size::Small
+                    icon=Glyph::Wrap
+                    icon_only=true
+                    pressed=wrap.into()
+                    tone=Signal::derive(move || if wrap.get() { Tone::Secondary } else { Tone::Quiet })
+                    on_press=Callback::new(move |()| wrap.update(|on| *on = !*on))
+                />
                 {if reverted {
                     view! { <span class="change__badge">"Reverted"</span> }.into_any()
                 } else if let Some(revert) = on_revert {
@@ -1234,7 +1254,13 @@ pub fn Change(
                     ().into_any()
                 }}
             </figcaption>
-            <div class="change__lines">
+            <div
+                class="change__lines"
+                class:is-wrapped=move || wrap.get()
+                role="region"
+                tabindex="0"
+                aria-label=caption
+            >
                 {lines(removed, "change__line change__line--removed", "−")}
                 {lines(added, "change__line change__line--added", "+")}
             </div>

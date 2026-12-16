@@ -7,6 +7,7 @@ use leptos::{
     ev, html,
     leptos_dom::helpers::{request_animation_frame, set_timeout_with_handle},
     prelude::*,
+    wasm_bindgen::JsCast,
 };
 
 use super::{
@@ -15,7 +16,7 @@ use super::{
     store::{Kind, Store},
     Frame, View,
 };
-use crate::components::{leave_behind, Glyph, Mark, Row, TextField};
+use crate::components::{cycle_tab, leave_behind, return_focus, Glyph, Mark, Row, TextField};
 
 #[derive(Clone, PartialEq, Eq)]
 enum Hit {
@@ -138,6 +139,10 @@ fn reveal_once_drawn(session: u32, entry: u32, tries: u32) {
 
 #[component]
 pub fn Palette(store: Store, frame: Frame) -> impl IntoView {
+    let root = NodeRef::<html::Div>::new();
+    leave_behind(root);
+    return_focus();
+    let list = NodeRef::<html::Div>::new();
     let query = RwSignal::new(String::new());
     let msg_query = RwSignal::new(String::new());
     let marked = RwSignal::new(0usize);
@@ -162,6 +167,12 @@ pub fn Palette(store: Store, frame: Frame) -> impl IntoView {
             Duration::from_millis(75),
         ) {
             let _ = pending_msg_search.try_set_value(Some(handle));
+        }
+    });
+
+    on_cleanup(move || {
+        if let Some(handle) = pending_msg_search.try_update_value(Option::take).flatten() {
+            handle.clear();
         }
     });
 
@@ -240,16 +251,27 @@ pub fn Palette(store: Store, frame: Frame) -> impl IntoView {
             .into_iter()
             .chain(bots)
             .chain(groups)
-            .chain(places)
-            .chain(settings_hits)
             .take(SHOWN)
             .collect();
-        out.extend(message_hits.get());
+        // A busy history must not crowd out a matching page or settings
+        // section. Keep the empty-query shortlist short.
+        if needle.is_empty() {
+            out.extend(places.take(SHOWN.saturating_sub(out.len())));
+        } else {
+            out.extend(places);
+            out.extend(settings_hits);
+        }
+        if msg_query.with(|last| query.with(|now| last == now)) {
+            out.extend(message_hits.get());
+        }
         out
     });
     Effect::new(move |_| {
         query.track();
         marked.set(0);
+        if let Some(el) = list.get_untracked() {
+            el.set_scroll_top(0);
+        }
     });
 
     let close = move || frame.finding.set(false);
@@ -267,18 +289,52 @@ pub fn Palette(store: Store, frame: Frame) -> impl IntoView {
         }
     };
 
+    let focus_row = move |event: ev::FocusEvent| {
+        let Some(target) = event.target().and_then(|node| node.dyn_into::<web_sys::Element>().ok()) else {
+            return;
+        };
+        let Some(el) = list.get_untracked() else { return };
+        if let Ok(rows) = el.query_selector_all(".row") {
+            if let Some(index) = (0..rows.length()).find(|&i| target.is_same_node(rows.item(i).as_ref())) {
+                marked.set(index as usize);
+            }
+        }
+    };
+    let reveal_mark = move |typing: bool| {
+        request_animation_frame(move || {
+            let Some(el) = list.try_get_untracked().flatten() else { return };
+            if let Ok(Some(hit)) = el.query_selector(".is-selected") {
+                if !typing {
+                    if let Some(row) = hit.dyn_ref::<web_sys::HtmlElement>() {
+                        let _ = row.focus();
+                    }
+                }
+                let options = web_sys::ScrollIntoViewOptions::new();
+                options.set_block(web_sys::ScrollLogicalPosition::Nearest);
+                hit.scroll_into_view_with_scroll_into_view_options(&options);
+            }
+        });
+    };
     let on_keydown = move |event: ev::KeyboardEvent| {
+        if event.is_composing() || event.default_prevented() {
+            return;
+        }
+        let typing = event.target().and_then(|node| node.dyn_into::<web_sys::Element>().ok())
+            .is_some_and(|el| el.tag_name() == "INPUT");
         let count = found.with_untracked(Vec::len);
         match event.key().as_str() {
+            "Tab" => cycle_tab(root, &event),
             "ArrowDown" if count > 0 => {
                 event.prevent_default();
                 marked.update(|m| *m = (*m + 1) % count);
+                reveal_mark(typing);
             }
             "ArrowUp" if count > 0 => {
                 event.prevent_default();
                 marked.update(|m| *m = (*m + count - 1) % count);
+                reveal_mark(typing);
             }
-            "Enter" => {
+            "Enter" if typing => {
                 event.prevent_default();
                 if let Some(hit) = found.with_untracked(|f| f.get(marked.get_untracked()).cloned())
                 {
@@ -361,9 +417,6 @@ pub fn Palette(store: Store, frame: Frame) -> impl IntoView {
             .collect_view()
     };
 
-    let root = NodeRef::<html::Div>::new();
-    leave_behind(root);
-
     view! {
         <div class="palette" node_ref=root on:keydown=on_keydown>
             <div class="palette__scrim" aria-hidden="true" on:click=move |_| close()></div>
@@ -376,10 +429,22 @@ pub fn Palette(store: Store, frame: Frame) -> impl IntoView {
                     icon=Glyph::Search
                     autofocus=true
                 />
-                <div class="palette__list">{results}</div>
+                <div class="palette__list" node_ref=list on:focusin=focus_row>{results}</div>
+                <p class="visually-hidden" role="status">
+                    {move || {
+                        let count = found.with(Vec::len);
+                        if count == 0 { "No results".to_string() }
+                        else { format!("Result {} of {count}", (marked.get() + 1).min(count)) }
+                    }}
+                </p>
                 <Show when=move || found.with(Vec::is_empty)>
-                    <p class="group__more">"Nothing has that in its name or its messages."</p>
+                    <p class="group__more">"No matches. Try a chat, bot or setting."</p>
                 </Show>
+                <div class="palette__keys" aria-hidden="true">
+                    <span><kbd>"↑ ↓"</kbd>" Navigate"</span>
+                    <span><kbd>"Enter"</kbd>" Open"</span>
+                    <span><kbd>"Esc"</kbd>" Close"</span>
+                </div>
             </div>
         </div>
     }

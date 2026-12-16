@@ -1,5 +1,6 @@
 mod app;
 mod backend;
+mod clipboard;
 mod bench;
 mod components;
 mod theme;

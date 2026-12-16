@@ -166,7 +166,11 @@ pub fn MessageMenu(
     });
     let copy = Callback::new(move |()| {
         if let Some(text) = copied.get_value() {
-            let _ = window().navigator().clipboard().write_text(&text);
+            crate::clipboard::copy(&text, move |ok| {
+                if !ok {
+                    store.toast("Copy failed", true);
+                }
+            });
         }
         on_close.run(());
     });

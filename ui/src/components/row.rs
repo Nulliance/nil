@@ -17,6 +17,7 @@ pub fn Row(
     /// shows, and the name moves to a tooltip.
     #[prop(optional)]
     place: bool,
+    #[prop(optional)] shortcut: Option<&'static str>,
     /// One of the things kept under a place in the sidebar. What it is doing is
     /// told in the column of icons: on its mark, or by a lamp of its own there.
     #[prop(optional)]
@@ -64,6 +65,7 @@ pub fn Row(
                         .then(|| view! { <span class="row__meta">{move || meta.get()}</span> })
                 }}
             </span>
+            {shortcut.map(|keys| view! { <kbd class="row__shortcut" aria-hidden="true">{keys}</kbd> })}
             {move || {
                 (!lamp_leads && state.get() != State::Idle).then(|| view! { <Lamp state=state /> })
             }}

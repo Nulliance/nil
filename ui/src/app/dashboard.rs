@@ -58,25 +58,26 @@ pub fn Dashboard(store: Store, frame: Frame) -> impl IntoView {
     });
 
     view! {
-        <div class="page">
-            <PageHead
-                title=Signal::stored("What should Nil Agent work on?".to_string())
-                subtitle=Signal::derive(summary)
-            >
-                <Button
-                    label=Signal::derive(move || {
-                        if picking_ws.get() { "Done" } else { "Workspace" }.to_string()
-                    })
-                    tone=Signal::derive(move || {
-                        if picking_ws.get() { Tone::Secondary } else { Tone::Quiet }
-                    })
-                    size=Size::Small
-                    icon=Glyph::Folder
-                    on_press=Callback::new(move |()| picking_ws.update(|open| *open = !*open))
-                />
-            </PageHead>
+        <div class="page dashboard">
             <div class="dash">
                 <div class="dash__main">
+                    <PageHead
+                        title=Signal::stored("What should Nil Agent work on?".to_string())
+                        subtitle=Signal::derive(summary)
+                    >
+                        <Button
+                            label=Signal::derive(move || {
+                                if picking_ws.get() { "Done" } else { "Workspace" }.to_string()
+                            })
+                            tone=Signal::derive(move || {
+                                if picking_ws.get() { Tone::Secondary } else { Tone::Quiet }
+                            })
+                            size=Size::Small
+                            pressed=picking_ws.into()
+                            icon=Glyph::Folder
+                            on_press=Callback::new(move |()| picking_ws.update(|open| *open = !*open))
+                        />
+                    </PageHead>
                     <div class="composer-stack">
                         <Show when=move || picking_ws.get()>
                             <div class="inline-add">
@@ -113,11 +114,11 @@ pub fn Dashboard(store: Store, frame: Frame) -> impl IntoView {
                     <SessionGroup store=store frame=frame name="Working" sessions=working />
                     <SessionGroup store=store frame=frame name="Recent chats" sessions=recent limit=RECENT_SHOWN />
                 </div>
-                <aside class="dash__side" aria-label="At a glance">
+                <section class="dash__side" aria-label="At a glance">
                     <TeamPanel store=store frame=frame />
                     <ComingPanel store=store frame=frame />
                     <MachinePanel store=store frame=frame />
-                </aside>
+                </section>
             </div>
         </div>
     }
@@ -191,7 +192,7 @@ fn ComingPanel(store: Store, frame: Frame) -> impl IntoView {
     view! {
         <Panel title="Coming up">
             <div class="list">
-                <For each=move || on.get() key=|routine| routine.0 let:routine>
+                <For each=move || on.get() key=|routine| routine.clone() let:routine>
                     <Link
                         title=routine.2.clone()
                         meta=Signal::derive(move || {

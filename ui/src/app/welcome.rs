@@ -2,7 +2,7 @@
 //! it answers, what it may do on its own, and where it works. It stands in place
 //! of the app until it is finished or skipped, and is not shown again.
 
-use leptos::prelude::*;
+use leptos::{html, prelude::*};
 
 use super::{
     cards::{AccessModes, Setting},
@@ -113,19 +113,36 @@ pub fn Welcome(store: Store, frame: Frame, appearance: Appearance) -> impl IntoV
     });
     let now = Memo::new(move |_| place(steps.stage.get()));
 
+    let setup = NodeRef::<html::Main>::new();
+    let progress = NodeRef::<html::Div>::new();
+    Effect::new(move |last: Option<Stage>| {
+        let step = steps.stage.get();
+        if last.is_some_and(|before| before != step) {
+            if let Some(el) = progress.get_untracked() {
+                let _ = el.focus();
+            }
+            if let Some(el) = setup.get_untracked() {
+                el.set_scroll_top(0);
+            }
+        }
+        step
+    });
+
     view! {
-        <div class="welcome">
+        <main class="welcome" node_ref=setup>
             <div class="welcome__plate">
                 <header class="welcome__head">
                     <h1 class="welcome__title">
                         <span class="welcome__hello">"Welcome to"</span>
                         <span class="logo__name">"Nil Agent"</span>
                     </h1>
-                    <p class="welcome__lede">"A few choices, and you are ready to start."</p>
+                    <p class="welcome__lede">"Set up your workspace or skip ahead to chat."</p>
                 </header>
                 <div class="welcome__progress">
                     <div
                         class="welcome__bar"
+                        node_ref=progress
+                        tabindex="-1"
                         role="progressbar"
                         aria-label="Setup"
                         aria-valuemin="1"
@@ -161,7 +178,7 @@ pub fn Welcome(store: Store, frame: Frame, appearance: Appearance) -> impl IntoV
                     }
                 }}
             </div>
-        </div>
+        </main>
     }
 }
 
@@ -178,7 +195,7 @@ fn Look(store: Store, appearance: Appearance, steps: Steps, finish: Callback<()>
     view! {
         <Panel
             title="Make it yours"
-            subtitle="Every choice here shows straight away, and can be changed in Settings"
+            subtitle="Preview your changes here. You can adjust them later in Settings."
             footer=move || view! {
                 <Button label="Skip setup" tone=Tone::Quiet size=Size::Small on_press=finish />
                 <Button label="Continue" tone=Tone::Primary size=Size::Small on_press=next />
@@ -199,14 +216,14 @@ fn Look(store: Store, appearance: Appearance, steps: Steps, finish: Callback<()>
                     <div class="choice-row" role="group" aria-label="Theme">
                         {icon_choices(&THEME_CHOICES, appearance.theme)}
                     </div>
-                    <p class="welcome__hint">"System follows your computer, light by day and dark by night if it does."</p>
+                    <p class="welcome__hint">"System follows your computer’s appearance."</p>
                 </section>
                 <section class="welcome__part" aria-label="Color">
                     <h2 class="welcome__label">"Color"</h2>
                     <div class="choice-row" role="group" aria-label="Color">
                         {swatch_choices(&PALETTES, appearance.palette)}
                     </div>
-                    <p class="welcome__hint">"Each color has its own light and dark."</p>
+                    <p class="welcome__hint">"Each color works in both light and dark mode."</p>
                 </section>
                 <section class="welcome__part" aria-label="Skin">
                     <h2 class="welcome__label">"Skin"</h2>
@@ -350,7 +367,6 @@ fn Connect(store: Store, steps: Steps) -> impl IntoView {
                         icon=Glyph::Key
                         secret=true
                         mono=true
-                        autofocus=true
                         on_submit=test
                     />
                     <div class="welcome__row">

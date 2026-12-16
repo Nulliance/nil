@@ -131,11 +131,12 @@ pub fn Rail(store: Store, frame: Frame) -> impl IntoView {
     let groups = Memo::new(move |_| store.groups());
 
     view! {
-        <nav class="rail" aria-label="Places">
+        <div class="rail">
             {on_mac().then(|| view! { <div class="rail__lights" data-tauri-drag-region=""></div> })}
             <Logo on_press=Callback::new(move |()| frame.go(View::Dashboard)) />
             <Row
                 title="Find"
+                shortcut=if on_mac() { "⌘ K" } else { "Ctrl K" }
                 icon=Glyph::Search
                 place=true
                 selected=Signal::derive(move || frame.finding.get())
@@ -280,7 +281,7 @@ pub fn Rail(store: Store, frame: Frame) -> impl IntoView {
                     Some(Target::SettingsHeader),
                 )}
             </div>
-        </nav>
+        </div>
 
         {move || {
             menu.get().map(|ctx| {
@@ -311,8 +312,9 @@ fn SidebarMenu(
     let grown = Signal::derive(move || mode.get() != Mode::Actions);
 
     let copy_text = move |text: String, notice: &'static str| {
-        let _ = window().navigator().clipboard().write_text(&text);
-        store.toast(notice, false);
+        crate::clipboard::copy(&text, move |ok| {
+            store.toast(if ok { notice } else { "Copy failed" }, !ok);
+        });
         on_close.run(());
     };
 

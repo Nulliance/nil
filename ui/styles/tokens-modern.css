@@ -37,7 +37,7 @@
   --ink-bright: #fafafa;
   --ink: #ececef;
   --ink-2: #a1a1aa;
-  --ink-3: #82828e;
+  --ink-3: #93939f;
   --ink-on-key: #ffffff;
 
   /* ---------- Fills: flat, layered surfaces without decorative gradients ---------- */
@@ -163,7 +163,7 @@
   --ink-bright: #09090b;
   --ink: #18181b;
   --ink-2: #52525b;
-  --ink-3: #6b6b76;
+  --ink-3: #646470;
   --ink-on-key: #ffffff;
 
   --fill-plate: var(--surface-1);

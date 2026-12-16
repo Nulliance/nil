@@ -39,6 +39,7 @@ pub fn Button(
     swatch: Option<String>,
     #[prop(optional)] icon_only: bool,
     #[prop(into, optional)] disabled: Signal<bool>,
+    #[prop(optional)] pressed: Option<Signal<bool>>,
     #[prop(optional)] on_press: Option<Callback<()>>,
 ) -> impl IntoView {
     let mut shape = String::new();
@@ -65,6 +66,7 @@ pub fn Button(
             type="button"
             class=class
             aria-label=move || icon_only.then(|| label.get())
+            aria-pressed=move || pressed.map(|state| state.get().to_string())
             title=move || icon_only.then(|| label.get())
             disabled=move || disabled.get()
             on:pointermove=follow_pointer

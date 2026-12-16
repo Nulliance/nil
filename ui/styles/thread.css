@@ -396,6 +396,7 @@
 
 .change__file {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
   padding: var(--space-2) var(--space-3) var(--space-2) var(--space-4);
@@ -405,7 +406,7 @@
 }
 
 .change__name {
-  flex: 1;
+  flex: 1 1 80px;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -447,6 +448,18 @@
   min-width: 100%;
   padding: 1px var(--space-4);
   white-space: pre;
+}
+
+/* Keep indentation and the sign gutter on soft-wrapped continuations.
+   Unwrapped stays available for comparing aligned columns. */
+.change__lines.is-wrapped .change__line {
+  width: auto;
+  white-space: pre-wrap;
+}
+
+.change__lines.is-wrapped code {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .change__line code,
@@ -547,4 +560,12 @@
 /* An image in a reply stands on its own line */
 .md .picture {
   margin: var(--space-2) 0;
+}
+
+.said__files .button {
+  min-width: 0;
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }

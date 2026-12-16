@@ -118,7 +118,7 @@ pub fn GroupView(store: Store, frame: Frame, id: u32) -> impl IntoView {
             />
             <Show when=move || details.get()>
                 <ResizeHandle edge=Edge::Side />
-                <aside class="details" aria-label="Details">
+                <section class="details" aria-label="Details">
                     <Panel title="Group">
                         <TextField
                             label="Name"
@@ -151,7 +151,7 @@ pub fn GroupView(store: Store, frame: Frame, id: u32) -> impl IntoView {
                         </Group>
                     </Show>
                     <Removal store=store frame=frame id=id />
-                </aside>
+                </section>
             </Show>
         </div>
     }

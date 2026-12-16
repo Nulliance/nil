@@ -401,6 +401,9 @@ fn ModelList(choice: ModelChoice, on_done: Callback<()>) -> impl IntoView {
     };
 
     let on_keydown = move |event: ev::KeyboardEvent| {
+        if event.is_composing() {
+            return;
+        }
         let key = event.key();
         let held = event.ctrl_key() || event.meta_key();
         jumping.set(held);

@@ -15,7 +15,8 @@ use super::{
 use crate::{
     backend::BusySendMode,
     components::{
-        choices, Activity, Button, Change, Chip, Composer, Glyph, Menu, Note, Panel, Plan, Quote,
+        Activity, Button, Change, Chip, Composer, Glyph, Icon, Menu, Note, Panel, Plan,
+        PlanStep, Progress, Quote,
         Reply, Said, Size, SlashCommand, State, Status, Steps, StreamingReply, Submission,
         TextField, Thinking, ThinkingSoon, Tone,
     },
@@ -44,6 +45,34 @@ enum Tab {
 struct Showing {
     side: RwSignal<Side>,
     tab: RwSignal<Tab>,
+    review: NodeRef<html::Div>,
+    frame: Frame,
+    session: u32,
+}
+
+impl Showing {
+    fn choose_side(self, side: Side) {
+        self.side.set(side);
+        self.frame.review_by_chat.update(|open| {
+            if side == Side::Work {
+                open.insert(self.session);
+            } else {
+                open.remove(&self.session);
+            }
+        });
+    }
+
+    fn open(self, tab: Option<Tab>) {
+        if let Some(tab) = tab {
+            self.tab.set(tab);
+        }
+        self.choose_side(Side::Work);
+        request_animation_frame(move || {
+            if let Some(review) = self.review.try_get_untracked().flatten() {
+                let _ = review.focus();
+            }
+        });
+    }
 }
 
 #[component]
@@ -115,7 +144,7 @@ pub fn ChatView(store: Store, frame: Frame, id: u32) -> impl IntoView {
     let details_button = NodeRef::<html::Span>::new();
     let title_draft = RwSignal::new(String::new());
     let ws_draft = RwSignal::new(String::new());
-    let copied = RwSignal::new(false);
+    let copied = crate::clipboard::CopyFeedback::new();
     let sure_delete = RwSignal::new(false);
 
     let open_details = Callback::new(move |()| {
@@ -125,7 +154,7 @@ pub fn ChatView(store: Store, frame: Frame, id: u32) -> impl IntoView {
         let place = el.get_bounding_client_rect();
         title_draft.set(store.read(id, |s| s.title.clone()));
         ws_draft.set(store.read(id, |s| s.workspace.clone()));
-        copied.set(false);
+        copied.clear();
         sure_delete.set(false);
         details_at.set(Some((
             place.right() as i32,
@@ -169,8 +198,7 @@ pub fn ChatView(store: Store, frame: Frame, id: u32) -> impl IntoView {
     });
     let copy_md = Callback::new(move |()| {
         let md = store.export_chat_markdown(id);
-        let _ = window().navigator().clipboard().write_text(&md);
-        copied.set(true);
+        copied.write(&md);
     });
     let compact_now = Callback::new(move |()| {
         store.compact_session(id);
@@ -178,20 +206,27 @@ pub fn ChatView(store: Store, frame: Frame, id: u32) -> impl IntoView {
     });
     let delete_chat = Callback::new(move |()| {
         frame.go(View::Chats);
+        frame.review_by_chat.update(|open| { open.remove(&id); });
         store.delete_chat(id);
     });
 
     let showing = untrack(|| {
-        let (asking, changes, output, agents) = store.read(id, |s| {
+        let (changes, output, agents) = store.read(id, |s| {
             (
-                s.request().is_some(),
                 s.changes() > 0,
                 !s.outputs().is_empty(),
                 !s.subagents.is_empty(),
             )
         });
         Showing {
-            side: RwSignal::new(if asking { Side::Work } else { Side::Talk }),
+            side: RwSignal::new(if frame.review_by_chat.with_untracked(|open| open.contains(&id)) {
+                Side::Work
+            } else {
+                Side::Talk
+            }),
+            frame,
+            session: id,
+            review: NodeRef::new(),
             tab: RwSignal::new(match (changes, output, agents) {
                 (true, _, _) => Tab::Changes,
                 (false, true, _) => Tab::Output,
@@ -199,6 +234,22 @@ pub fn ChatView(store: Store, frame: Frame, id: u32) -> impl IntoView {
                 _ => Tab::Files,
             }),
         }
+    });
+
+    let reviewing = Memo::new(move |_| has_work.get() && showing.side.get() == Side::Work);
+    let asking = Memo::new(move |_| store.read(id, |s| s.request().map(|(entry, _)| entry)));
+    let work_switch = NodeRef::<html::Span>::new();
+    let close_review = Callback::new(move |()| {
+        showing.choose_side(Side::Talk);
+        if let Some(button) = work_switch.get_untracked()
+            .and_then(|el| el.query_selector("button").ok().flatten())
+            .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok())
+        {
+            let _ = button.focus();
+        }
+    });
+    let toggle_review = Callback::new(move |()| {
+        if reviewing.get_untracked() { close_review.run(()); } else { showing.open(None); }
     });
 
     // What is being written, answered, edited, and the message a menu is open on
@@ -377,6 +428,15 @@ pub fn ChatView(store: Store, frame: Frame, id: u32) -> impl IntoView {
 
     view! {
         <Header title=title subtitle=subtitle>
+            <Show when=move || has_work.get()>
+                <span class="header__anchor" node_ref=work_switch><Button
+                    label="Work"
+                    size=Size::Small
+                    tone=Signal::derive(move || if reviewing.get() { Tone::Secondary } else { Tone::Quiet })
+                    pressed=Signal::derive(move || reviewing.get())
+                    on_press=toggle_review
+                /></span>
+            </Show>
             <span class="header__anchor" node_ref=details_button>
                 <Button
                     label="Details"
@@ -459,7 +519,7 @@ pub fn ChatView(store: Store, frame: Frame, id: u32) -> impl IntoView {
                             view! {
                                 <Button
                                     label=Signal::derive(move || {
-                                        if copied.get() { "Copied" } else { "Copy Markdown" }.to_string()
+                                        copied.label("Copy Markdown", "Copied")
                                     })
                                     tone=Tone::Quiet
                                     size=Size::Small
@@ -492,14 +552,9 @@ pub fn ChatView(store: Store, frame: Frame, id: u32) -> impl IntoView {
 
         <div
             class="chat"
-            class:chat--solo=move || !has_work.get()
-            class:is-showing-work=move || showing.side.get() == Side::Work
+            class:chat--solo=move || !reviewing.get()
+            class:is-showing-work=move || reviewing.get()
         >
-            <Show when=move || has_work.get()>
-                <div class="chat__sides choice-row" role="group" aria-label="Show">
-                    {choices(&[("Conversation", Side::Talk), ("Work", Side::Work)], showing.side)}
-                </div>
-            </Show>
             <section class="talk" aria-label="Conversation">
                 <div class="thread" node_ref=scroll on:scroll=on_scroll>
                     <div class="thread__column" aria-live="polite">
@@ -539,6 +594,9 @@ pub fn ChatView(store: Store, frame: Frame, id: u32) -> impl IntoView {
                             />
                         </div>
                     </Show>
+                    {move || if !reviewing.get() {
+                        asking.get().map(|entry| view! { <div class="dock__ask"><Asking store=store id=id entry=entry /></div> })
+                    } else { None }}
                     <div class="composer-stack">
                         <Show when=move || !queued.with(Vec::is_empty)>
                             <ul class="queue-tray rimmed" aria-label="Queued messages">
@@ -663,7 +721,7 @@ pub fn ChatView(store: Store, frame: Frame, id: u32) -> impl IntoView {
             </section>
             <Show when=move || has_work.get()>
                 <ResizeHandle edge=Edge::Side />
-                <Work store=store id=id state=state showing=showing />
+                <Work store=store id=id state=state showing=showing reviewing=reviewing asking=asking close_review=close_review />
             </Show>
         </div>
         <SelectionReply session=id on_quote=answer_words />
@@ -718,10 +776,7 @@ fn line(
 ) -> AnyView {
     let show = move |tab: Option<Tab>| {
         Callback::new(move |()| {
-            if let Some(tab) = tab {
-                showing.tab.set(tab);
-            }
-            showing.side.set(Side::Work);
+            showing.open(tab);
         })
     };
 
@@ -749,7 +804,7 @@ fn line(
         Kind::Said { text, files } => view! {
             <Pickable menu=menu session=session entry=id>
                 <div class="entry__quote entry__quote--mine">{quote}</div>
-                <Said text=text files=files />
+                <Said text=text files=files on_show_files=show(Some(Tab::Files)) />
             </Pickable>
         }
         .into_any(),
@@ -766,7 +821,12 @@ fn line(
             </Pickable>
         }
         .into_any(),
-        Kind::Plan(plan) => view! { <Plan steps=plan.steps state=plan.state /> }.into_any(),
+        Kind::Plan(plan) => view! {
+            <Plan steps=plan.steps state=plan.state />
+            <div class="pointer">
+                <Button label="Open plan" tone=Tone::Quiet size=Size::Small on_press=show(None) />
+            </div>
+        }.into_any(),
         Kind::Steps(steps) => view! { <Steps steps=steps entry=Some(id) /> }.into_any(),
         Kind::Change { file, .. } => view! {
             <div class="pointer">
@@ -837,10 +897,70 @@ fn line(
     }
 }
 
+/// Keep the current task in view even when a short window or a long plan
+/// would otherwise fill the entire review area. Explicit choices win on resize.
+fn plan_open(override_open: Option<bool>, short: bool, steps: usize) -> bool {
+    override_open.unwrap_or(!short && steps <= 6)
+}
+
+#[component]
+fn WorkPlan(steps: Signal<Vec<PlanStep>>, state: Memo<State>) -> impl IntoView {
+    let preference = RwSignal::new(None::<bool>);
+    let short = RwSignal::new(false);
+    if let Ok(Some(query)) = window().match_media("(max-height: 640px)") {
+        short.set(query.matches());
+        let update = leptos::wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::MediaQueryListEvent)>::new(
+            move |event: web_sys::MediaQueryListEvent| {
+                short.try_set(event.matches());
+            },
+        );
+        query.set_onchange(Some(update.as_ref().unchecked_ref()));
+        let listener = StoredValue::new_local((query, update));
+        on_cleanup(move || {
+            listener.try_with_value(|(query, _)| query.set_onchange(None));
+        });
+    }
+    let expanded = Memo::new(move |_| plan_open(preference.get(), short.get(), steps.with(Vec::len)));
+    let count = Signal::derive(move || {
+        steps.with(|all| {
+            let done = all.iter().filter(|step| step.progress == Progress::Done).count();
+            format!("{done}/{} done", all.len())
+        })
+    });
+    let active = Signal::derive(move || {
+        steps.with(|all| {
+            all.iter()
+                .find(|step| step.progress == Progress::Now)
+                .map(|step| step.title.clone())
+                .unwrap_or_default()
+        })
+    });
+    view! {
+        <div class="work-plan">
+            <button
+                class="work-plan__toggle"
+                type="button"
+                aria-expanded=move || expanded.get().to_string()
+                on:click=move |_| preference.set(Some(!expanded.get_untracked()))
+            >
+                <Icon glyph=Glyph::Chevron />
+                "Plan"
+                <span class="work-plan__active" title=move || active.get()>
+                    {move || (!expanded.get()).then(|| active.get())}
+                </span>
+                <span class="work-plan__count">{move || count.get()}</span>
+            </button>
+            <Show when=move || expanded.get()>
+                <Plan steps=steps state=state />
+            </Show>
+        </div>
+    }
+}
+
 /// The work itself: the plan, what changed, what was printed, what was read, and
 /// any question about it.
 #[component]
-fn Work(store: Store, id: u32, state: Memo<State>, showing: Showing) -> impl IntoView {
+fn Work(store: Store, id: u32, state: Memo<State>, showing: Showing, reviewing: Memo<bool>, asking: Memo<Option<u32>>, close_review: Callback<()>) -> impl IntoView {
     let plan = Signal::derive(move || store.read(id, |s| s.plan.clone()));
     let counts = Memo::new(move |_| {
         store.read(id, |s| {
@@ -852,8 +972,6 @@ fn Work(store: Store, id: u32, state: Memo<State>, showing: Showing) -> impl Int
             )
         })
     });
-    let asking = Memo::new(move |_| store.read(id, |s| s.request().map(|(entry, _)| entry)));
-
     let tabs = [
         (Tab::Changes, "Changes"),
         (Tab::Output, "Output"),
@@ -883,25 +1001,40 @@ fn Work(store: Store, id: u32, state: Memo<State>, showing: Showing) -> impl Int
             }
         });
         let choose = Callback::new(move |()| showing.tab.set(tab));
-        view! { <Button label=label tone=tone size=Size::Small on_press=choose /> }
+        view! {
+            <Button label=label tone=tone size=Size::Small
+                pressed=Signal::derive(move || showing.tab.get() == tab)
+                on_press=choose
+            />
+        }
     })
     .collect_view();
 
     view! {
-        <section class="work" aria-label="Work">
-            <Show when=move || !plan.with(Vec::is_empty)>
-                <Plan steps=plan state=state />
-            </Show>
-            <div class="choice-row" role="group" aria-label="Kind of work">{tabs}</div>
-            <div class="work__body">
-                {move || match showing.tab.get() {
-                    Tab::Changes => changes(store, id).into_any(),
-                    Tab::Output => outputs(store, id).into_any(),
-                    Tab::Files => files(store, id).into_any(),
-                    Tab::Agents => agents_view(store, id).into_any(),
-                }}
+        <section
+            class="work" aria-label="Work"
+            on:keydown=move |event: leptos::ev::KeyboardEvent| {
+                if event.key() == "Escape" && !event.default_prevented() {
+                    event.stop_propagation();
+                    close_review.run(());
+                }
+            }
+        >
+            <div class="work__review" role="region" aria-label="Plan and work details" tabindex="0" node_ref=showing.review>
+                <Show when=move || !plan.with(Vec::is_empty)>
+                    <WorkPlan steps=plan state=state />
+                </Show>
+                <div class="choice-row" role="group" aria-label="Kind of work">{tabs}</div>
+                <div class="work__body">
+                    {move || match showing.tab.get() {
+                        Tab::Changes => changes(store, id).into_any(),
+                        Tab::Output => outputs(store, id).into_any(),
+                        Tab::Files => files(store, id).into_any(),
+                        Tab::Agents => agents_view(store, id).into_any(),
+                    }}
+                </div>
             </div>
-            {move || asking.get().map(|entry| view! { <Asking store=store id=id entry=entry /> })}
+            {move || if reviewing.get() { asking.get().map(|entry| view! { <Asking store=store id=id entry=entry /> }) } else { None }}
         </section>
     }
 }
@@ -1097,14 +1230,10 @@ fn outputs(store: Store, id: u32) -> impl IntoView {
             all.into_iter()
                 .rev()
                 .map(|(title, output)| {
-                    let copied = RwSignal::new(false);
+                    let copied = crate::clipboard::CopyFeedback::new();
                     let to_copy = StoredValue::new(output.clone());
                     let copy = Callback::new(move |()| {
-                        let _ = window()
-                            .navigator()
-                            .clipboard()
-                            .write_text(&to_copy.get_value());
-                        copied.set(true);
+                        to_copy.with_value(|text| copied.write(text));
                     });
                     view! {
                         <figure class="output rimmed">
@@ -1112,7 +1241,7 @@ fn outputs(store: Store, id: u32) -> impl IntoView {
                                 <span>{title}</span>
                                 <Button
                                     label=Signal::derive(move || {
-                                        if copied.get() { "Copied" } else { "Copy" }.to_string()
+                                        copied.label("Copy", "Copied")
                                     })
                                     tone=Tone::Quiet
                                     size=Size::Small
@@ -1120,7 +1249,7 @@ fn outputs(store: Store, id: u32) -> impl IntoView {
                                     on_press=copy
                                 />
                             </figcaption>
-                            <pre>{output}</pre>
+                            <pre tabindex="0">{output}</pre>
                         </figure>
                     }
                 })
@@ -1159,7 +1288,9 @@ fn files(store: Store, id: u32) -> impl IntoView {
                                         if store.backend_connected.get_untracked() {
                                             store.open_file(ws.clone(), path.clone());
                                         } else {
-                                            let _ = window().navigator().clipboard().write_text(&path);
+                                            crate::clipboard::copy(&path, move |ok| {
+                                                store.toast(if ok { "Copied file path" } else { "Copy failed" }, !ok);
+                                            });
                                         }
                                     }
                                 >
@@ -1188,7 +1319,7 @@ fn Asking(store: Store, id: u32, entry: u32) -> impl IntoView {
     let answer = move |answer| Callback::new(move |()| store.answer(id, entry, answer));
 
     view! {
-        <div class="work__ask">
+        <div class="work__ask" role="region" aria-label="Permission request">
             <Panel
                 title="Permission needed"
                 subtitle="“Always allow” lets chats do this without asking"
@@ -1200,8 +1331,22 @@ fn Asking(store: Store, id: u32, entry: u32) -> impl IntoView {
                 }
             >
                 <p>{question}</p>
-                {command.map(|cmd| view! { <pre class="ask-cmd">{cmd}</pre> })}
+                {command.map(|cmd| view! { <pre class="ask-cmd" tabindex="0">{cmd}</pre> })}
             </Panel>
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plan_open;
+
+    #[test]
+    fn compact_plans_keep_review_visible_and_respect_manual_choices() {
+        assert!(plan_open(None, false, 6));
+        assert!(!plan_open(None, false, 7));
+        assert!(!plan_open(None, true, 2));
+        assert!(plan_open(Some(true), true, 30));
+        assert!(!plan_open(Some(false), false, 1));
     }
 }

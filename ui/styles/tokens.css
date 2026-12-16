@@ -60,7 +60,7 @@
   --ink-bright: #ffffff;
   --ink: #e8edf6;
   --ink-2: #a2acc0;
-  --ink-3: #6a7488;
+  --ink-3: #97a1b3;
   --ink-on-key: #ffffff;
   --ink-on-tint: #ffffff; /* words on a bot's own color */
 
@@ -342,7 +342,7 @@
   --glow-logo-on: drop-shadow(0 0 10px rgb(var(--key) / 0.25));
   --ink: #131a28;
   --ink-2: #4a5468;
-  --ink-3: #838da2;
+  --ink-3: #596579;
 
   --fill-panel: linear-gradient(180deg, var(--surface-3), var(--surface-2));
   --fill-raised: linear-gradient(180deg, var(--surface-3), #fafcfe);

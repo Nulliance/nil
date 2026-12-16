@@ -3,7 +3,6 @@
 //! lists, blockquotes, fenced code blocks (with copy button), inline code,
 //! emphasis, and safe http(s) links.
 
-use std::time::Duration;
 
 use leptos::prelude::*;
 
@@ -724,12 +723,10 @@ fn flatten(input: &str) -> String {
 
 #[component]
 fn CodeBlock(lang: String, code: String) -> impl IntoView {
-    let copied = RwSignal::new(false);
+    let copied = crate::clipboard::CopyFeedback::new();
     let to_copy = StoredValue::new(code.clone());
     let copy = Callback::new(move |()| {
-        let _ = window().navigator().clipboard().write_text(&to_copy.get_value());
-        copied.set(true);
-        set_timeout(move || copied.set(false), Duration::from_millis(1600));
+        to_copy.with_value(|text| copied.write(text));
     });
     let highlighted = super::highlight::highlight_html(&lang, &code);
     let label = if lang.is_empty() {
@@ -743,7 +740,7 @@ fn CodeBlock(lang: String, code: String) -> impl IntoView {
             <figcaption class="md__pre-head">
                 <span>{label}</span>
                 <Button
-                    label=Signal::derive(move || if copied.get() { "Copied" } else { "Copy" }.to_string())
+                    label=Signal::derive(move || copied.label("Copy", "Copied"))
                     tone=Tone::Quiet
                     size=Size::Small
                     icon=Glyph::Copy

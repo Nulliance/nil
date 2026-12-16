@@ -1,8 +1,8 @@
 /*
  * Messages: yours stand up to the right, lit in key or in the color of the bot
  * you are speaking to; a bot's to the left on the plain plate. The last of a run
- * draws one corner in, toward its speaker. Reactions are pinned over the top
- * corner on the far side from the speaker. How all of it moves is at the end.
+ * draws one corner in, toward its speaker. Reactions sit above the bubble
+ * on the far side from the speaker. How all of it moves is at the end.
  */
 
 .msg {
@@ -211,8 +211,7 @@
   align-items: flex-end;
 }
 
-/* Over the corner, dipping a little into the bubble. It keeps its place in the
-   flow, so that however many there are they stay on the screen */
+/* Reactions take up their own space, clear of quotes and multi-line messages. */
 .reactions {
   display: none;
   position: relative;
@@ -221,8 +220,8 @@
   align-self: flex-end;
   justify-content: flex-end;
   gap: 2px;
-  max-width: calc(100% + var(--space-2));
-  margin: 0 calc(-1 * var(--space-2)) calc(var(--space-4) - var(--control-xs)) 0;
+  max-width: 100%;
+  margin-bottom: var(--space-1);
 }
 
 .reactions.is-held {
@@ -232,8 +231,6 @@
 .msg--mine .reactions {
   align-self: flex-start;
   justify-content: flex-start;
-  margin-right: 0;
-  margin-left: calc(-1 * var(--space-2));
 }
 
 .reaction {
@@ -245,7 +242,7 @@
   justify-content: center;
   gap: var(--space-1);
   min-width: var(--control-sm);
-  height: var(--control-xs);
+  height: max(24px, var(--control-xs));
   padding: 0 var(--space-2);
   border: 0;
   border-radius: var(--radius-sm);

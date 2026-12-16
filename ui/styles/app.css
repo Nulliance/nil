@@ -58,7 +58,36 @@
 }
 
 /* The rail reaches the top edge; only the plate makes room for the title bar */
-.app > .rail {
+.app__sidebar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.app__nav {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  min-height: 0;
+}
+
+.app__nav-toggle {
+  display: flex;
+  justify-content: flex-end;
+  padding: 0 4px 2px;
+  margin-top: calc(var(--titlebar) - var(--app-pad));
+}
+
+.app.app--nav-closed {
+  grid-template-columns: 32px minmax(0, 1fr);
+}
+
+.app--nav-closed .app__nav {
+  display: none;
+}
+
+.app__nav .rail__lights { display: none; }
+
+.app__nav > .rail {
   position: relative;
   z-index: 2;
 }
@@ -242,6 +271,7 @@
 }
 
 .head__titles p {
+  margin-top: 2px;
   color: var(--ink-3);
   font-family: var(--font-mono);
   font-size: var(--size-xs);
@@ -252,13 +282,15 @@
 
 /* Flush with the edges of everything under it: loose text gets no inset */
 .page-head {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: var(--space-3);
 }
 
 .page-head__titles {
-  flex: 1;
+  flex: 1 1 min(225px, 100%);
+  overflow-wrap: anywhere;
   min-width: 0;
 }
 
@@ -320,13 +352,14 @@
 /* Every page shares one width, and keeps room for a scrollbar whether or not it
    needs one, so that edges stay put from tab to tab */
 .page {
+  --page-inset: clamp(var(--space-3), 2.5cqi, var(--space-5));
   display: flex;
   flex: 1;
   flex-direction: column;
   align-items: center;
   gap: var(--space-4);
   min-height: 0;
-  padding: var(--space-4);
+  padding: var(--page-inset);
   overflow-y: auto;
   scrollbar-gutter: stable;
 }
@@ -344,7 +377,7 @@
 
 .cards {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));
   gap: var(--space-3);
 }
 
@@ -359,9 +392,9 @@
 }
 
 .group__heading {
-  margin: 0;
-  color: var(--ink-3);
-  font-size: var(--size-xs);
+  margin: 0 0 var(--space-1);
+  color: var(--ink-2);
+  font-size: var(--size-control);
   font-weight: var(--weight-medium);
 }
 
@@ -406,6 +439,25 @@
   font-family: var(--font-mono);
 }
 
+/* At high zoom, the heading should not shrink to a column of letters
+   between a card's edge and the approval controls. */
+@container main (max-width: 320px) {
+  .panel__head,
+  .panel__actions {
+    flex-wrap: wrap;
+    gap: var(--space-1);
+  }
+
+  .panel__titles {
+    flex-basis: 100%;
+  }
+
+  .panel__actions {
+    max-width: 100%;
+    margin-left: auto;
+  }
+}
+
 /* Rows inside a panel reach a little into its padding */
 .list {
   display: flex;
@@ -418,6 +470,30 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-1);
+}
+
+/* Six choices, in a stable order even when just one would otherwise wrap. */
+.choice-row:has(.button__swatch) {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  max-width: 420px;
+}
+
+.choice-row:has(.button__swatch) .button {
+  justify-content: flex-start;
+  min-width: 0;
+  min-height: var(--control-sm);
+  height: auto;
+  padding-inline: var(--space-1);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.3;
+}
+
+@media (max-width: 380px) {
+  .choice-row:has(.button__swatch) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .panel__body .choice-row {
@@ -438,7 +514,18 @@
   margin-bottom: 0;
 }
 
+.form .choice-row .button:not(.button--icon-only),
+.panel__body .choice-row .button:not(.button--icon-only) {
+  max-width: 100%;
+  height: auto;
+  min-height: var(--control-sm);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.3;
+}
+
 .setting {
+  overflow-wrap: anywhere;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -486,6 +573,113 @@
   }
 }
 
+/* The section switcher stays put while each visited pane remembers its own
+   scroll position. Reserve the same end gutter for headings and content. */
+.page.settings {
+  gap: var(--space-3);
+  padding-bottom: 0;
+  overflow: hidden;
+  scrollbar-gutter: auto;
+}
+
+.settings > .page-head,
+.settings > .settings__tabs {
+  padding-inline: var(--space-1) calc(var(--scrollbar) + var(--space-1));
+}
+
+.settings > .page__slot {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  padding: var(--space-1) var(--space-1) var(--space-5);
+}
+
+.settings > .page__slot > * {
+  flex: none;
+}
+
+.settings__tabs,
+.settings__tab {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.settings__tabs {
+  justify-content: space-between;
+  background: var(--fill-seam) bottom / 100% 2px no-repeat;
+  overflow-x: auto;
+}
+
+.settings__tab {
+  flex: none;
+  justify-content: center;
+  min-height: calc(var(--control-md) + var(--space-1));
+  padding: 0 var(--space-2);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: var(--size-control);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+  transition: color var(--quick) var(--ease), border-color var(--quick) var(--ease);
+}
+
+.settings__tab:hover,
+.settings__tab[aria-selected="true"] {
+  color: var(--ink);
+}
+
+.settings__tab[aria-selected="true"] {
+  border-color: rgb(var(--key));
+}
+
+.settings__tab .icon {
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+}
+
+.settings__select {
+  display: none;
+  min-height: var(--control-md);
+  max-width: 100%;
+  padding: var(--space-1) var(--space-2);
+  background: var(--surface-3);
+  color: var(--ink);
+  border: 0;
+  border-radius: var(--radius-sm);
+  box-shadow: var(--edge-cap);
+  font: inherit;
+  font-size: var(--size-control);
+}
+
+@container main (max-width: 935px) {
+  .settings__tab .icon { display: none; }
+}
+
+@container main (max-width: 760px) {
+  .settings__tabs { display: none; }
+  .settings__select { display: block; }
+  .settings .page-head {
+    align-items: flex-start;
+    flex-wrap: nowrap;
+    justify-content: space-between;
+  }
+}
+
+@container main (max-width: 500px) {
+  .settings .page-head p {
+    /* The selected section is already visible beside the page title. */
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+
 /* One column of groups */
 .column {
   display: flex;
@@ -497,9 +691,9 @@
 
 .dash {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 288px;
+  grid-template-columns: minmax(0, 1fr) clamp(240px, 30%, 300px);
   align-items: start;
-  gap: var(--space-4);
+  gap: var(--space-5);
 }
 
 .dash__main {
@@ -516,7 +710,48 @@
   min-width: 0;
 }
 
-@container main (max-width: 820px) {
+/* The active queue owns the surface. Keep passive machine/team summaries
+   quieter, separated by the same seams as the navigation. */
+.dashboard .page-head {
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.dashboard .page-head__titles {
+  flex-basis: min(320px, 100%);
+}
+
+.dashboard .page-head > .button {
+  margin-top: 2px;
+}
+
+.dash__side > .panel {
+  padding-block: 0 var(--space-1);
+  background: none;
+  box-shadow: none;
+}
+
+.dash__side > .panel::before,
+.dash__side > .panel::after {
+  content: none;
+}
+
+.dash__side > .panel + .panel {
+  padding-top: var(--space-2);
+  background: var(--fill-seam) top / 100% 2px no-repeat;
+}
+
+.dash__main .panel.is-waiting:not(:focus-within, :hover) {
+  --rim: var(--rim-face);
+}
+
+.panel.is-waiting .card__line {
+  display: block;
+  overflow: visible;
+  -webkit-line-clamp: unset;
+}
+
+@container main (max-width: 775px) {
   .dash {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -525,7 +760,7 @@
 /* ---------- A chat: conversation and work ---------- */
 
 .chat {
-  --side-actual: clamp(240px, var(--side-width, 320px), calc(100% - 280px));
+  --side-actual: clamp(240px, var(--side-width, 320px), calc(100% - 360px));
 
   position: relative;
   display: grid;
@@ -539,12 +774,25 @@
   grid-template-columns: minmax(0, 1fr);
 }
 
-.chat__sides {
+.chat--solo > .work,
+.chat--solo > .resizer--side {
   display: none;
-  padding: var(--space-2) var(--space-4) 0;
+}
+
+.dock__ask {
+  max-height: 40dvh;
+  overflow: auto;
+  margin-bottom: var(--space-2);
+}
+
+.dock__ask .work__ask {
+  max-height: none;
+  border-top: 0;
+  padding: 0;
 }
 
 .talk {
+  container: talk / inline-size;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -587,6 +835,7 @@
 /* Inset exactly as the thread's column is (its padding and the room kept for
    a scrollbar), so the composer's edges are the conversation's edges */
 .dock {
+  flex: none;
   --dock-inset: calc(var(--space-4) + var(--scrollbar));
 
   position: relative;
@@ -613,22 +862,136 @@
   gap: var(--space-3);
   min-width: 0;
   min-height: 0;
-  padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4);
+  padding: var(--space-3);
   background: var(--fill-seam-upright) left / 2px 100% no-repeat;
+  overflow-y: auto;
+  container: work / inline-size;
 }
 
-.work > * {
+/* A long plan used to squeeze the diff to zero and push approvals out of the
+   window. Scroll the whole review; even a multi-line request stays reachable. */
+.work__review,
+.work__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.work__review {
+  flex: 1 1 auto;
+  min-height: min(100px, 32%);
+  overflow-y: auto;
+  padding: 2px;
+}
+
+.work__review > * {
   flex: none;
 }
 
-.work > .work__body {
-  display: flex;
-  flex: 1 1 0;
-  flex-direction: column;
-  gap: var(--space-3);
-  min-height: 0;
+.work__ask {
+  flex: none;
+  max-height: 66%;
   padding: 2px;
   overflow-y: auto;
+}
+
+.work__review > .choice-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) minmax(0, 0.85fr) minmax(0, 1fr);
+  gap: 2px;
+}
+
+.work__review > .choice-row .button {
+  min-width: 0;
+  min-height: var(--control-sm);
+  height: auto;
+  padding-inline: var(--space-1);
+  line-height: 1.25;
+  word-spacing: 2px;
+  font-variant-numeric: tabular-nums;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+@container work (max-width: 272px) {
+  .work__review > .choice-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .work__ask .panel__foot .button {
+    flex: 1 1 auto;
+  }
+}
+
+/* Keep the current step and review tools together when height is scarce. */
+.work-plan {
+  min-width: 0;
+}
+
+.work-plan__toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: var(--control-sm);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-2);
+  font-size: var(--size-control-sm);
+  cursor: pointer;
+  transition: background-color var(--quick) var(--ease);
+}
+
+.work-plan__toggle:hover {
+  background: var(--surface-3);
+}
+
+.work-plan__toggle .icon {
+  transition: transform var(--quick) var(--ease);
+}
+
+.work-plan__toggle[aria-expanded="true"] .icon {
+  transform: rotate(90deg);
+}
+
+.work-plan__active {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  color: var(--ink);
+}
+
+.work-plan__active:not(:empty) {
+  border-left: 1px solid var(--surface-3);
+  padding-left: var(--space-2);
+}
+
+.work-plan__count {
+  flex: none;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.work-plan .plan {
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+}
+
+@media (max-height: 640px) {
+  .work {
+    gap: var(--space-2);
+    padding: var(--space-2);
+  }
+
+  .work__review {
+    gap: var(--space-2);
+  }
 }
 
 .work__body > * {
@@ -673,7 +1036,13 @@
   padding: var(--space-1) var(--space-2) var(--space-1) var(--space-4);
 }
 
+.output__head > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .file-chip-btn {
+  max-width: 100%;
   padding: 0;
   border: 0;
   background: transparent;
@@ -694,16 +1063,8 @@
 /* Where there is only room for one side at a time */
 @container main (max-width: 700px) {
   .chat {
-    grid-template-rows: auto minmax(0, 1fr);
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .chat--solo {
     grid-template-rows: minmax(0, 1fr);
-  }
-
-  .chat__sides {
-    display: flex;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .pointer__show {
@@ -740,7 +1101,7 @@
 }
 
 .messenger.is-detailing {
-  --side-actual: clamp(240px, var(--side-width, 320px), calc(100% - 280px));
+  --side-actual: clamp(240px, var(--side-width, 320px), calc(100% - 360px));
 
   grid-template-columns: minmax(0, 1fr) var(--side-actual);
 }
@@ -1036,6 +1397,26 @@
   animation: menu-out var(--leave) var(--ease-leave) forwards;
 }
 
+.palette__keys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  padding: var(--space-2) var(--space-2) var(--space-1);
+  background: var(--fill-seam) top / 100% 2px no-repeat;
+  color: var(--ink-3);
+  font-size: var(--size-control-sm);
+}
+
+.palette__keys kbd {
+  color: var(--ink);
+  font-family: var(--font-text);
+  font-weight: var(--weight-medium);
+}
+
+.palette__box .group__more {
+  padding: var(--space-3);
+}
+
 .palette__list {
   display: flex;
   flex-direction: column;
@@ -1204,6 +1585,8 @@
 }
 
 .ask-cmd {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   margin: var(--space-2) 0 0;
   padding: var(--space-2) var(--space-3);
   overflow-x: auto;
@@ -1218,6 +1601,8 @@
 }
 
 .queue-tray {
+  max-height: min(22vh, 160px);
+  overflow-y: auto;
   --rim: var(--rim-face);
 
   position: relative;
@@ -1479,12 +1864,14 @@
 .welcome {
   display: grid;
   place-items: start center;
+  grid-template-columns: minmax(0, 1fr);
   height: 100%;
   padding: max(var(--space-6), 10vh) var(--space-4) var(--space-6);
   overflow-y: auto;
 }
 
 .welcome__plate {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: var(--space-5);
@@ -1617,9 +2004,15 @@
 
 .welcome__row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
+}
+
+.welcome__row .status {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .welcome__hint {
@@ -1769,9 +2162,32 @@
 }
 
 /* Narrow: the reading moves under the name, and the fields use the full width */
-@media (max-width: 560px) {
+@container main (max-width: 540px) {
+  .provider__open {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 2px var(--space-2);
+    padding-block: var(--space-2);
+  }
+
+  .provider__open .brand-mark {
+    grid-area: 1 / 1 / 3 / 2;
+  }
+
+  .provider__open > .icon {
+    grid-area: 1 / 3 / 3 / 4;
+  }
+
   .provider__status {
-    display: none;
+    grid-area: 2 / 2;
+    max-width: 100%;
+    justify-content: flex-start;
+  }
+
+  .provider__status .status,
+  .provider__blurb {
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   .provider__body {

@@ -459,7 +459,7 @@ pub fn Memory(store: Store) -> impl IntoView {
     let whose = RwSignal::new(Whose::Everything);
     // Explicit target when saving a new memory (None = Global)
     let save_to = RwSignal::new(None::<u32>);
-    let copied = RwSignal::new(false);
+    let copied = crate::clipboard::CopyFeedback::new();
     let sure_clear = RwSignal::new(false);
 
     Effect::new(move |_| {
@@ -468,7 +468,7 @@ pub fn Memory(store: Store) -> impl IntoView {
             Whose::Bot(id) => save_to.set(Some(id)),
         }
         sure_clear.set(false);
-        copied.set(false);
+        copied.clear();
     });
 
     let scope = move || match whose.get_untracked() {
@@ -508,8 +508,7 @@ pub fn Memory(store: Store) -> impl IntoView {
     });
     let copy_json = Callback::new(move |()| {
         let json = store.export_facts_json(scope());
-        let _ = window().navigator().clipboard().write_text(&json);
-        copied.set(true);
+        copied.write(&json);
     });
     let clear_scope = Callback::new(move |()| {
         store.clear_facts(scope());
@@ -548,7 +547,7 @@ pub fn Memory(store: Store) -> impl IntoView {
             <PageHead title=Signal::stored("Memory".to_string()) subtitle=count>
                 <Button
                     label=Signal::derive(move || {
-                        if copied.get() { "Copied JSON" } else { "Export JSON" }.to_string()
+                        copied.label("Export JSON", "Copied JSON")
                     })
                     tone=Tone::Quiet
                     icon=Glyph::Download

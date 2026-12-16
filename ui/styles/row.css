@@ -251,3 +251,15 @@
     left: calc(50% + var(--space-2) + 2px);
   }
 }
+
+.row__shortcut {
+  flex: none;
+  color: var(--ink-3);
+  font-family: var(--font-text);
+  font-size: var(--size-xs);
+  font-weight: var(--weight-medium);
+}
+
+@media (max-width: 860px) {
+  .row__shortcut { display: none; }
+}

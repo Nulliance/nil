@@ -128,6 +128,7 @@ pub fn Composer(
     let files = RwSignal::new(Vec::<String>::new());
     let dropping = RwSignal::new(false);
 
+    let root = NodeRef::<html::Div>::new();
     let input = NodeRef::<html::Textarea>::new();
     let picker = NodeRef::<html::Input>::new();
     let smile = NodeRef::<html::Span>::new();
@@ -440,7 +441,20 @@ pub fn Composer(
         focus_input();
     });
 
+    let reveal_option = move || request_animation_frame(move || {
+        let Some(el) = root.try_get_untracked().flatten() else { return };
+        if let Ok(Some(option)) = el.query_selector(".composer__mentions .is-marked") {
+            let options = web_sys::ScrollIntoViewOptions::new();
+            options.set_block(web_sys::ScrollLogicalPosition::Nearest);
+            option.scroll_into_view_with_scroll_into_view_options(&options);
+        }
+    });
     let on_keydown = move |event: ev::KeyboardEvent| {
+        // Enter and the arrows may belong to an IME candidate menu, including
+        // while composing a slash command or a name after @.
+        if event.is_composing() {
+            return;
+        }
         let cmds = suggested_cmds.get_untracked();
         if !cmds.is_empty() {
             let count = cmds.len();
@@ -448,11 +462,13 @@ pub fn Composer(
                 "ArrowDown" => {
                     event.prevent_default();
                     marked.update(|m| *m = (*m + 1) % count);
+                    reveal_option();
                     return;
                 }
                 "ArrowUp" => {
                     event.prevent_default();
                     marked.update(|m| *m = (*m + count - 1) % count);
+                    reveal_option();
                     return;
                 }
                 "Enter" if !event.shift_key() => {
@@ -483,11 +499,13 @@ pub fn Composer(
                 "ArrowDown" => {
                     event.prevent_default();
                     marked.update(|m| *m = (*m + 1) % count);
+                    reveal_option();
                     return;
                 }
                 "ArrowUp" => {
                     event.prevent_default();
                     marked.update(|m| *m = (*m + count - 1) % count);
+                    reveal_option();
                     return;
                 }
                 "Enter" | "Tab" if !event.shift_key() => {
@@ -505,8 +523,7 @@ pub fn Composer(
             }
         }
         match event.key().as_str() {
-            // `is_composing` keeps Enter free for confirming IME input
-            "Enter" if !event.is_composing() => {
+            "Enter" => {
                 let enter_sends = send_on_enter.get_untracked();
                 let wants_send = if enter_sends {
                     !event.shift_key()
@@ -625,7 +642,6 @@ pub fn Composer(
 
     // The desktop window takes dropped files itself, with their real paths. A
     // drop goes to the composer it lands on, or to the only one there is.
-    let root = NodeRef::<html::Div>::new();
     let lands_here = move |detail: &JsValue| -> bool {
         let only = document()
             .query_selector_all(".composer")

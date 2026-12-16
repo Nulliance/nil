@@ -32,7 +32,7 @@
   --ink-bright: #fffaf0;
   --ink: #ede7da;
   --ink-2: #b7b2c4;
-  --ink-3: #8a86a3;
+  --ink-3: #9c98b5;
   --shade: 10 10 24;
 }
 
@@ -46,7 +46,7 @@
   --ink-bright: #0f0c2b;
   --ink: #1d1a3d;
   --ink-2: #4b4772;
-  --ink-3: #716d98;
+  --ink-3: #68648f;
   --shade: 38 32 96;
 }
 
@@ -61,7 +61,7 @@
   --ink-bright: #f4feff;
   --ink: #e0f0f2;
   --ink-2: #9fbdc4;
-  --ink-3: #72959e;
+  --ink-3: #81a4ad;
   --shade: 2 20 26;
 }
 
@@ -75,7 +75,7 @@
   --ink-bright: #031b20;
   --ink: #0c282f;
   --ink-2: #3a5d66;
-  --ink-3: #5c7d86;
+  --ink-3: #4e6f78;
   --shade: 8 52 62;
 }
 
@@ -90,7 +90,7 @@
   --ink-bright: #f8fdf4;
   --ink: #e7eee2;
   --ink-2: #aabda9;
-  --ink-3: #7d917e;
+  --ink-3: #8b9f8c;
   --shade: 4 16 8;
 }
 
@@ -104,7 +104,7 @@
   --ink-bright: #081a0e;
   --ink: #15271b;
   --ink-2: #455c4b;
-  --ink-3: #66796a;
+  --ink-3: #5c6f60;
   --shade: 22 54 32;
 }
 
@@ -119,7 +119,7 @@
   --ink-bright: #fff8fe;
   --ink: #f1e7f1;
   --ink-2: #c0aac3;
-  --ink-3: #937c98;
+  --ink-3: #a68fab;
   --shade: 18 6 22;
 }
 
@@ -133,7 +133,7 @@
   --ink-bright: #210a25;
   --ink: #301535;
   --ink-2: #664a6b;
-  --ink-3: #836a88;
+  --ink-3: #7a617f;
   --shade: 66 22 72;
 }
 
@@ -150,7 +150,7 @@
   --ink-bright: #fffaf0;
   --ink: #f0e8da;
   --ink-2: #bfb19c;
-  --ink-3: #928571;
+  --ink-3: #a39682;
   --shade: 18 12 4;
 }
 
@@ -165,7 +165,7 @@
   --ink-bright: #1f160a;
   --ink: #2e2415;
   --ink-2: #63553f;
-  --ink-3: #81725a;
+  --ink-3: #76674f;
   --shade: 70 50 20;
 }
 
@@ -173,7 +173,7 @@
  * Worked out from a palette's colors
  * ===================================================================== */
 :root[data-palette]:not([data-palette="standard"]) {
-  --fill-key: linear-gradient(180deg, color-mix(in oklab, var(--accent) 90%, rgb(var(--white))), var(--accent));
+  --fill-key: linear-gradient(180deg, color-mix(in oklab, var(--accent) 94%, rgb(var(--white))), var(--accent));
   --fill-key-pressed: color-mix(in oklab, var(--accent) 82%, rgb(var(--black)));
   --fill-well: color-mix(in oklab, var(--void) 60%, var(--surface-1));
 }

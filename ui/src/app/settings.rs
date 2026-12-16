@@ -22,7 +22,7 @@ use crate::{
         WEB_SEARCH_PROVIDERS,
     },
     components::{
-        choices, icon_choices, swatch_choices, transition, Brand, Disclose, BrandMark, Button, Chip, Glyph, Icon, Panel, Size, State,
+        choices, icon_choices, swatch_choices, Brand, Disclose, BrandMark, Button, Chip, Glyph, Icon, Panel, Size, State,
         Status, Switch, TextField, Tone,
     },
     theme::{read_backdrop, Appearance, PALETTES, SKIN_CHOICES, THEME_CHOICES, VEILS},
@@ -151,6 +151,17 @@ fn bind_u32_text(
     (sig, error)
 }
 
+fn next_tab(current: usize, key: &str) -> Option<usize> {
+    let count = TABS.len();
+    match key {
+        "ArrowLeft" => Some((current + count - 1) % count),
+        "ArrowRight" => Some((current + 1) % count),
+        "Home" => Some(0),
+        "End" => Some(count - 1),
+        _ => None,
+    }
+}
+
 #[component]
 pub fn Settings(store: Store, frame: Frame, appearance: Appearance) -> impl IntoView {
     let tab = frame.settings_tab;
@@ -166,20 +177,45 @@ pub fn Settings(store: Store, frame: Frame, appearance: Appearance) -> impl Into
     }
     .to_string());
 
-    // A tab picked here changes the page the way other pages change
-    let picked = RwSignal::new(tab.get_untracked());
-    Effect::new(move |_| {
-        let want = picked.get();
-        if tab.get_untracked() != want {
-            transition(move || tab.set(want));
+    // Direct activation avoids queuing page transitions when walking through
+    // settings with the keyboard. Tabs remain mounted while the page is open.
+    let tabs = TABS.iter().enumerate().map(|(index, &(name, icon, target))| {
+        let keydown = move |event: leptos::ev::KeyboardEvent| {
+            if event.is_composing() || event.alt_key() || event.ctrl_key() || event.meta_key() {
+                return;
+            }
+            let Some(next) = next_tab(index, &event.key()) else { return };
+            event.prevent_default();
+            tab.set(TABS[next].2);
+            if let Some(node) = document().get_element_by_id(&format!("settings-tab-{next}")) {
+                use leptos::wasm_bindgen::JsCast;
+                let _ = node.unchecked_into::<web_sys::HtmlElement>().focus();
+            }
+        };
+        view! {
+            <button
+                type="button"
+                class="settings__tab"
+                role="tab"
+                id=format!("settings-tab-{index}")
+                aria-controls=format!("settings-section-{index}")
+                aria-selected=move || (tab.get() == target).to_string()
+                tabindex=move || if tab.get() == target { "0" } else { "-1" }
+                on:keydown=keydown
+                on:click=move |_| tab.set(target)
+            >
+                <Icon glyph=icon />
+                {name}
+            </button>
         }
-    });
-    Effect::new(move |_| {
-        let now = tab.get();
-        if picked.get_untracked() != now {
-            picked.set(now);
+    }).collect_view();
+    let select_section = move |event| {
+        if let Ok(index) = event_target_value(&event).parse::<usize>() {
+            if let Some((_, _, section)) = TABS.get(index) {
+                tab.set(*section);
+            }
         }
-    });
+    };
 
     // Lazily mount visited Settings sections and keep them alive so tab switches are <1ms instant
     let visited = RwSignal::new(0u8);
@@ -205,15 +241,20 @@ pub fn Settings(store: Store, frame: Frame, appearance: Appearance) -> impl Into
 
     let section_slot = move |which: SettingsTab, render: fn(Store, Frame, Appearance) -> AnyView| -> AnyView {
         let mask_bit = bit(which);
+        let index = TABS.iter().position(|&(_, _, section)| section == which).unwrap();
         view! {
-            <Show when=move || (visited.get() & mask_bit) != 0>
-                <div
-                    class="page__slot"
-                    style:display=move || if tab.get() == which { "" } else { "none" }
-                >
+            <div
+                class="page__slot"
+                role="tabpanel"
+                id=format!("settings-section-{index}")
+                aria-labelledby=format!("settings-tab-{index}")
+                tabindex="0"
+                style:display=move || if tab.get() == which { "" } else { "none" }
+            >
+                <Show when=move || (visited.get() & mask_bit) != 0>
                     {render(store, frame, appearance)}
-                </div>
-            </Show>
+                </Show>
+            </div>
         }
         .into_any()
     };
@@ -246,13 +287,18 @@ pub fn Settings(store: Store, frame: Frame, appearance: Appearance) -> impl Into
     ];
 
     view! {
-        <div class="page">
-            <PageHead
-                title=Signal::stored("Settings".to_string())
-                subtitle=subtitle
-            />
-            <div class="choice-row" role="tablist" aria-label="Settings sections">
-                {icon_choices(&TABS, picked)}
+        <div class="page settings">
+            <PageHead title=Signal::stored("Settings".to_string()) subtitle=subtitle>
+                <select class="settings__select" aria-label="Settings section" on:change=select_section>
+                    {TABS.iter().enumerate().map(|(index, &(name, _, section))| view! {
+                        <option value=index.to_string() prop:selected=move || tab.get() == section>
+                            {name}
+                        </option>
+                    }).collect_view()}
+                </select>
+            </PageHead>
+            <div class="settings__tabs" role="tablist" aria-label="Settings sections">
+                {tabs}
             </div>
             {sections}
         </div>
@@ -429,11 +475,11 @@ fn GeneralSection(store: Store, appearance: Appearance) -> impl IntoView {
                 <div class="choice-row choice-row--next" role="group" aria-label="Skin">
                     {icon_choices(&SKIN_CHOICES, appearance.skin)}
                 </div>
-                <p>"The skin sets shape and type. Modern uses neutral surfaces, hairline borders and no light strips."</p>
+                <p>"Modern uses fine borders. Classic adds depth and highlights."</p>
                 <div class="choice-row choice-row--next" role="group" aria-label="Color">
                     {swatch_choices(&PALETTES, appearance.palette)}
                 </div>
-                <p>"Each color has its own light and dark."</p>
+                <p>"Each color works in both light and dark mode."</p>
                 <Backdrop appearance=appearance />
             </Panel>
 
@@ -2543,7 +2589,7 @@ fn SystemSection(store: Store, frame: Frame) -> impl IntoView {
     );
 
     let include_secrets = RwSignal::new(false);
-    let copied_note = RwSignal::new(String::new());
+    let copied_note = crate::clipboard::CopyFeedback::new();
     let import_draft = RwSignal::new(String::new());
     let import_status = RwSignal::new(None::<Result<String, String>>);
 
@@ -2551,8 +2597,7 @@ fn SystemSection(store: Store, frame: Frame) -> impl IntoView {
         let json = store
             .settings
             .with_untracked(|s| backend::export_settings_json(s, include_secrets.get_untracked()));
-        let _ = window().navigator().clipboard().write_text(&json);
-        copied_note.set("Copied settings JSON to clipboard.".into());
+        copied_note.write(&json);
     });
 
     let apply_import = Callback::new(move |()| {
@@ -2702,7 +2747,9 @@ fn SystemSection(store: Store, frame: Frame) -> impl IntoView {
                 title="Backup & portability"
                 subtitle="Export or import settings as JSON"
                 footer=move || view! {
-                    <span class="panel__foot-note">{move || copied_note.get()}</span>
+                    <span class="panel__foot-note" role="status">
+                        {move || copied_note.label("", "Copied settings JSON to clipboard.")}
+                    </span>
                     <Button
                         label="Copy export"
                         size=Size::Small
@@ -2853,5 +2900,20 @@ fn SystemSection(store: Store, frame: Frame) -> impl IntoView {
                 <p>"Every part of the interface, each in all of its states, in both skins and modes."</p>
             </Panel>
         </div>
+    }
+}
+
+#[cfg(test)]
+mod navigation_tests {
+    use super::*;
+
+    #[test]
+    fn settings_keys_wrap_while_unrelated_keys_pass_through() {
+        let last = TABS.len() - 1;
+        assert_eq!(next_tab(0, "ArrowLeft"), Some(last));
+        assert_eq!(next_tab(last, "ArrowRight"), Some(0));
+        assert_eq!(next_tab(3, "Home"), Some(0));
+        assert_eq!(next_tab(4, "End"), Some(last));
+        assert_eq!(next_tab(1, "Tab"), None);
     }
 }

@@ -100,6 +100,7 @@
 }
 
 .panel__titles {
+  overflow-wrap: anywhere;
   flex: 1;
   min-width: 0;
   padding-top: var(--space-2);
@@ -128,6 +129,8 @@
 }
 
 .panel__body {
+  min-width: 0;
+  overflow-wrap: anywhere;
   flex: 1;
   padding: var(--space-2);
   color: var(--ink-2);

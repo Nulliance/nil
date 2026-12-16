@@ -1,6 +1,6 @@
 //! Persisted sidebar widths and drag-to-resize handles.
 
-use leptos::{ev, prelude::*, wasm_bindgen::JsCast};
+use leptos::{ev, html, prelude::*, wasm_bindgen::{closure::Closure, JsCast}};
 
 pub const DEFAULT_RAIL: f64 = 240.0;
 pub const MIN_RAIL: f64 = 180.0;
@@ -87,11 +87,20 @@ impl Edge {
         }
     }
 
+    /// The handle lives inside the navigation landmark, but its range is
+    /// determined by the window grid rather than the rail being resized.
+    fn container(self, el: &web_sys::Element) -> Option<web_sys::Element> {
+        match self {
+            Edge::Rail => el.closest(".app").ok().flatten(),
+            Edge::Side => el.parent_element(),
+        }
+    }
+
     fn max_for_container(self, container_width: f64) -> f64 {
         let (_, min, max) = self.bounds();
         let reserve = match self {
             Edge::Rail => 420.0,
-            Edge::Side => 280.0,
+            Edge::Side => 360.0,
         };
         if container_width > 0.0 {
             (container_width - reserve).clamp(min, max)
@@ -106,6 +115,33 @@ impl Edge {
 pub fn ResizeHandle(edge: Edge) -> impl IntoView {
     let layout = expect_context::<Layout>();
     let dragging = RwSignal::new(false);
+    let handle = NodeRef::<html::Div>::new();
+    let (_, min, max) = edge.bounds();
+    let limit = RwSignal::new(max);
+    // A saved preference can be wider than a restored window. Report and
+    // resize from the actual split without rewriting that preference on resize.
+    let observer = StoredValue::new_local(None);
+    Effect::new(move |_| {
+        let Some(parent) = handle.get().and_then(|el| edge.container(&el)) else {
+            return;
+        };
+        let measured = parent.clone();
+        let update = Closure::<dyn FnMut()>::new(move || {
+            let width = measured.client_width();
+            if width > 0 {
+                limit.try_set(edge.max_for_container(f64::from(width)));
+            }
+        });
+        if let Ok(ro) = web_sys::ResizeObserver::new(update.as_ref().unchecked_ref()) {
+            ro.observe(&parent);
+            observer.set_value(Some((ro, update)));
+        }
+    });
+    on_cleanup(move || {
+        if let Some((ro, _)) = observer.try_update_value(Option::take).flatten() {
+            ro.disconnect();
+        }
+    });
     // (pointer_id, start_x, start_width, max_width)
     let drag = StoredValue::new(None::<(i32, f64, f64, f64)>);
 
@@ -139,7 +175,7 @@ pub fn ResizeHandle(edge: Edge) -> impl IntoView {
             .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
             .and_then(|el| {
                 let _ = el.set_pointer_capture(event.pointer_id());
-                el.parent_element()
+                edge.container(&el)
             })
             .map(|parent| parent.get_bounding_client_rect().width())
             .unwrap_or(0.0);
@@ -197,7 +233,8 @@ pub fn ResizeHandle(edge: Edge) -> impl IntoView {
     };
 
     let on_keydown = move |event: ev::KeyboardEvent| {
-        let (default, min, max) = edge.bounds();
+        let (default, min, _) = edge.bounds();
+        let max = limit.get_untracked();
         let signal = edge.signal(layout);
         match event.key().as_str() {
             "ArrowLeft" => {
@@ -206,7 +243,7 @@ pub fn ResizeHandle(edge: Edge) -> impl IntoView {
                     Edge::Rail => -KEY_STEP,
                     Edge::Side => KEY_STEP,
                 };
-                signal.update(|w| *w = (*w + delta).clamp(min, max).round());
+                signal.update(|w| *w = (w.min(max) + delta).clamp(min, max).round());
                 layout.persist();
             }
             "ArrowRight" => {
@@ -215,7 +252,7 @@ pub fn ResizeHandle(edge: Edge) -> impl IntoView {
                     Edge::Rail => KEY_STEP,
                     Edge::Side => -KEY_STEP,
                 };
-                signal.update(|w| *w = (*w + delta).clamp(min, max).round());
+                signal.update(|w| *w = (w.min(max) + delta).clamp(min, max).round());
                 layout.persist();
             }
             "Home" => {
@@ -236,11 +273,16 @@ pub fn ResizeHandle(edge: Edge) -> impl IntoView {
         <div
             class=class
             class:is-dragging=move || dragging.get()
+            node_ref=handle
             role="separator"
+            aria-valuemin=min
+            aria-valuemax=move || limit.get()
+            aria-valuenow=move || edge.signal(layout).get().min(limit.get())
+            aria-valuetext=move || format!("{:.0} pixels", edge.signal(layout).get().min(limit.get()))
             aria-orientation="vertical"
             aria-label=label
             tabindex="0"
-            title="Drag to resize, double-click to reset"
+            title="Drag or use arrow keys to resize. Double-click or press Home to reset."
             on:pointerdown=on_down
             on:pointermove=on_move
             on:pointerup=on_up
@@ -286,5 +328,31 @@ fn set_resizing(active: bool) {
         } else {
             let _ = root.remove_attribute("data-resizing");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn side_limits_reserve_a_readable_conversation_without_losing_saved_width() {
+        assert_eq!(Edge::Side.max_for_container(701.0), 341.0);
+        assert_eq!(Edge::Side.max_for_container(836.0), 476.0);
+        assert_eq!(Edge::Side.max_for_container(1200.0), MAX_SIDE);
+        assert_eq!(Edge::Rail.max_for_container(861.0), MAX_RAIL);
+        assert_eq!(Edge::Side.max_for_container(0.0), MAX_SIDE);
+    }
+}
+
+pub fn read_switch(key: &str) -> bool {
+    window().local_storage().ok().flatten()
+        .and_then(|storage| storage.get_item(key).ok().flatten())
+        .is_some_and(|value| value == "true")
+}
+
+pub fn save_switch(key: &str, value: bool) {
+    if let Some(storage) = window().local_storage().ok().flatten() {
+        let _ = storage.set_item(key, if value { "true" } else { "false" });
     }
 }

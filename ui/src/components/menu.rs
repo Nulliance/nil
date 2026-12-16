@@ -6,6 +6,54 @@ use leptos::{ev, html, portal::Portal, prelude::*};
 
 use super::{leave_behind, Glyph, Icon};
 
+/// Keep Tab within a blocking surface. Leave ordinary forward/backward
+/// navigation to the browser, only handling the wrap at each end.
+pub(crate) fn cycle_tab(root: NodeRef<html::Div>, event: &ev::KeyboardEvent) {
+    let Some(el) = root.get_untracked() else { return };
+    let Ok(candidates) = el.query_selector_all(
+        "button, input, textarea, select, a[href], [tabindex]",
+    ) else {
+        return;
+    };
+    let mut stops = (0..candidates.length()).filter_map(|index| {
+        let node = candidates.item(index)?.dyn_into::<web_sys::HtmlElement>().ok()?;
+        (node.tab_index() >= 0
+            && !node.has_attribute("disabled")
+            && node.offset_width() > 0
+            && node.offset_height() > 0)
+            .then_some(node)
+    });
+    let Some(first) = stops.next() else {
+        event.prevent_default();
+        return;
+    };
+    let last = stops.next_back().unwrap_or_else(|| first.clone());
+    let (edge, to) = if event.shift_key() { (first, last) } else { (last, first) };
+    if let Some(active) = document().active_element() {
+        if edge.is_same_node(Some(&active)) || el.is_same_node(Some(&active)) {
+            event.prevent_default();
+            let _ = to.focus();
+        }
+    }
+}
+
+/// Only return to the original control when the overlay really leaves focus
+/// stranded. A command that opened another view owns its new focus.
+pub(crate) fn return_focus() {
+    let trigger = StoredValue::new_local(document().active_element());
+    on_cleanup(move || {
+        let Some(previous) = trigger.try_get_value().flatten() else { return };
+        request_animation_frame(move || {
+            let stranded = document().active_element().is_none_or(|el| el.tag_name() == "BODY");
+            if stranded && previous.is_connected() {
+                if let Ok(el) = previous.dyn_into::<web_sys::HtmlElement>() {
+                    let _ = el.focus();
+                }
+            }
+        });
+    });
+}
+
 /// How close to the edge of the window a menu may come.
 const MARGIN: f64 = 8.0;
 
@@ -32,6 +80,7 @@ pub fn Menu(
 ) -> impl IntoView {
     let menu = NodeRef::<html::Div>::new();
     leave_behind(menu);
+    return_focus();
     let place = RwSignal::new((f64::from(at.0), f64::from(at.1)));
     // Unseen until it has found its place, so it arrives there rather than
     // jumping to it
@@ -67,12 +116,16 @@ pub fn Menu(
         settle(before.is_none());
     });
 
+    // A menu opened at a large window's edge must stay usable on restore.
+    let resized = window_event_listener(ev::resize, move |_| settle(false));
+    on_cleanup(move || resized.remove());
+
     // Up and down walk through whatever can be pressed
     let walk = move |step: i32| {
         let Some(el) = menu.get_untracked() else {
             return;
         };
-        let Ok(buttons) = el.query_selector_all("button") else {
+        let Ok(buttons) = el.query_selector_all("button:not(:disabled)") else {
             return;
         };
         let count = buttons.length() as i32;
@@ -100,14 +153,18 @@ pub fn Menu(
     };
 
     let on_keydown = move |event: ev::KeyboardEvent| {
+        if event.is_composing() || event.default_prevented() {
+            return;
+        }
         let in_input = event
             .target()
             .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
             .is_some_and(|el| {
                 let tag = el.tag_name();
-                tag.eq_ignore_ascii_case("INPUT") || tag.eq_ignore_ascii_case("TEXTAREA")
+                matches!(tag.as_str(), "INPUT" | "TEXTAREA" | "SELECT")
             });
         match event.key().as_str() {
+            "Tab" => cycle_tab(menu, &event),
             "Escape" => {
                 event.prevent_default();
                 event.stop_propagation();
