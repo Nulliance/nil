@@ -1,43 +1,25 @@
 //! Chats: ordinary sessions of work with the agent, as many as you like.
 
-use leptos::prelude::*;
+use leptos::{prelude::*, wasm_bindgen::JsCast};
 
 use super::{
     cards::{PageHead, ProviderNotice, SessionGroup},
     store::Store,
-    Frame,
+    Frame, View,
 };
-use crate::components::{
-    Button, Composer, Glyph, Size, State, Submission, TextField, Tone,
-};
+use crate::components::{Button, Composer, Glyph, Size, State, Submission, TextField, Tone};
 
 #[component]
 pub fn Chats(store: Store, frame: Frame) -> impl IntoView {
     let query = RwSignal::new(String::new());
     // None = All, Some("") = Pinned, Some(cat) = matching category
     let category_filter = RwSignal::new(None::<String>);
-    let custom_workspace = RwSignal::new(String::new());
     let picking_ws = RwSignal::new(false);
-    let active_workspace = Signal::derive(move || {
-        let custom = custom_workspace.get();
-        if custom.trim().is_empty() {
-            store.default_workspace()
-        } else {
-            custom
-        }
-    });
-
     let categories = Memo::new(move |_| store.chat_categories());
     let any_pinned = Memo::new(move |_| {
         store
             .sessions
             .with(|all| all.iter().any(|s| s.is_chat() && s.pinned))
-    });
-
-    let start = Callback::new(move |submission: Submission| {
-        let ws = custom_workspace.get_untracked();
-        let chat = store.start_in(submission, (!ws.trim().is_empty()).then_some(ws));
-        frame.open_chat(store, chat);
     });
 
     // Single-pass filter partitioning all 3 state buckets once per query/session update
@@ -97,70 +79,30 @@ pub fn Chats(store: Store, frame: Frame) -> impl IntoView {
         let chats = store
             .sessions
             .with(|all| all.iter().filter(|s| s.is_chat()).count());
-        format!("{chats} chats on this machine")
-    });
-
-    let browse_ws = Callback::new(move |()| {
-        store.pick_folder_into(Callback::new(move |path| custom_workspace.set(path)));
+        match chats {
+            0 => "Send a message to start your first chat.".into(),
+            1 => "1 chat on this machine".into(),
+            _ => format!("{chats} chats on this machine"),
+        }
     });
 
     view! {
-        <div class="page">
+        <div class="page chats">
             <PageHead title=Signal::stored("Chats".to_string()) subtitle=count>
-                <Button
-                    label=Signal::derive(move || {
-                        if picking_ws.get() { "Done" } else { "Workspace" }.to_string()
-                    })
-                    tone=Signal::derive(move || {
-                        if picking_ws.get() { Tone::Secondary } else { Tone::Quiet }
-                    })
-                    size=Size::Small
-                    icon=Glyph::Folder
-                    pressed=picking_ws.into()
-                    on_press=Callback::new(move |()| picking_ws.update(|open| *open = !*open))
-                />
+                <WorkspaceToggle open=picking_ws />
             </PageHead>
             <div class="column">
-                <div class="composer-stack">
-                    <Show when=move || picking_ws.get()>
-                        <div class="inline-add">
-                            <TextField
-                                label="Workspace for new chat"
-                                hide_label=true
-                                value=custom_workspace
-                                placeholder=store.default_workspace()
-                                icon=Glyph::Folder
-                                mono=true
-                                clearable=true
-                                size=Size::Small
-                            />
-                            <Show when=move || store.backend_connected.get()>
-                                <Button label="Browse…" size=Size::Small on_press=browse_ws />
-                            </Show>
-                        </div>
-                    </Show>
-                    <Composer
-                        working=false
-                        model=store.model_choice(None)
-                        detail=active_workspace
-                        send_on_enter=store.send_on_enter()
-                        on_send=start
-                        on_stop=Callback::new(|()| {})
+                <NewChat store=store frame=frame page=View::Chats open=picking_ws />
+                <Show when=move || store.sessions.with(|all| all.iter().any(|s| s.is_chat()))>
+                    <TextField
+                        label="Search chats"
+                        hide_label=true
+                        value=query
+                        placeholder="Filter chats by title, category, or workspace"
+                        icon=Glyph::Search
+                        clearable=true
                     />
-                    <ProviderNotice
-                        store=store
-                        frame=frame
-                        model=Signal::derive(move || store.chat_access.model.get())
-                    />
-                </div>
-                <TextField
-                    label="Search chats"
-                    hide_label=true
-                    value=query
-                    placeholder="Filter chats by title, category, or workspace"
-                    icon=Glyph::Search
-                    clearable=true
-                />
+                </Show>
                 <Show when=move || any_pinned.get() || !categories.with(Vec::is_empty)>
                     <div class="choice-row" role="group" aria-label="Filter by category">
                         <Button
@@ -248,6 +190,100 @@ pub fn Chats(store: Store, frame: Frame) -> impl IntoView {
                     </div>
                 </Show>
             </div>
+        </div>
+    }
+}
+
+/// A keyboard shortcut should land in the actual input, even after a previous
+/// visit left the list scrolled or a hidden dashboard composer mounted.
+pub(super) fn focus_new_chat() {
+    if let Ok(Some(el)) = document().query_selector(".chats .composer__input") {
+        if let Some(input) = el.dyn_ref::<web_sys::HtmlElement>() {
+            let _ = input.focus();
+        }
+    }
+}
+
+#[component]
+pub(super) fn WorkspaceToggle(open: RwSignal<bool>) -> impl IntoView {
+    view! {
+        <Button
+            label=Signal::derive(move || if open.get() { "Done" } else { "Workspace" }.to_string())
+            tone=Signal::derive(move || if open.get() { Tone::Secondary } else { Tone::Quiet })
+            size=Size::Small
+            icon=Glyph::Folder
+            pressed=open.into()
+            on_press=Callback::new(move |()| open.update(|value| *value = !*value))
+        />
+    }
+}
+
+/// Both entry points describe one unsent conversation. Only disclosure and
+/// focus are local to this page; the message, files, model and folder travel together.
+#[component]
+pub(super) fn NewChat(
+    store: Store,
+    frame: Frame,
+    page: View,
+    open: RwSignal<bool>,
+) -> impl IntoView {
+    let draft = frame.drafts.new_chat;
+    let workspace = frame.drafts.workspace;
+    let active_workspace = Signal::derive(move || {
+        let custom = workspace.get();
+        if custom.trim().is_empty() {
+            store.default_workspace()
+        } else {
+            custom.trim().to_string()
+        }
+    });
+    let start = Callback::new(move |submission: Submission| {
+        let ws = workspace.get_untracked().trim().to_string();
+        let chat = store.start_in(submission, (!ws.is_empty()).then_some(ws));
+        open.set(false);
+        frame.open_chat(store, chat);
+    });
+    let browse = Callback::new(move |()| {
+        store.pick_folder_into(Callback::new(move |path| workspace.set(path)));
+    });
+    let close = Callback::new(move |()| open.set(false));
+    view! {
+        <div class="composer-stack new-chat">
+            <Show when=move || open.get()>
+                <div class="inline-add">
+                    <TextField
+                        label="Workspace for new chat"
+                        hide_label=true
+                        value=workspace
+                        placeholder=store.default_workspace()
+                        icon=Glyph::Folder
+                        mono=true
+                        clearable=true
+                        autofocus=true
+                        on_submit=close
+                        size=Size::Small
+                    />
+                    <Show when=move || store.backend_connected.get()>
+                        <Button label="Browse…" size=Size::Small on_press=browse />
+                    </Show>
+                </div>
+            </Show>
+            <Composer
+                working=false
+                draft=draft.text
+                active=Signal::derive(move || frame.view.get() == page)
+                attachments=draft.attachments
+                model=store.model_choice(None)
+                detail=active_workspace
+                send_on_enter=store.send_on_enter()
+                on_send=start
+                on_stop=Callback::new(|()| {})
+            />
+            <ProviderNotice
+                store=store
+                frame=frame
+                model=Signal::derive(move || store.chat_access.model.get())
+            />
         </div>
     }
 }

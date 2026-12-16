@@ -504,6 +504,8 @@ pub struct Store {
     pub settings: RwSignal<AppSettings>,
     /// Live connection test states keyed by provider ID, "local", or "mcp:<id>".
     pub checks: RwSignal<Vec<CheckStatus>>,
+    /// One generation per connection. Only the latest check can publish results.
+    check_versions: StoredValue<HashMap<String, u64>>,
     /// Models discovered at runtime from the local model server.
     pub discovered_local_models: RwSignal<Vec<String>>,
     /// Chat models listed by OpenCode Go, loaded by its connection test.
@@ -514,6 +516,9 @@ pub struct Store {
     pub backend_connected: RwSignal<bool>,
     /// Whether the real Rust agent backend answered `bootstrap` and owns live runs.
     pub backend_ready: RwSignal<bool>,
+    /// Keep the shell behind a non-interactive first frame until the desktop
+    /// has returned the user's real sessions and onboarding preference.
+    pub starting: RwSignal<bool>,
     /// Whether the welcome shows in place of the app, until a first model is
     /// connected or it is skipped.
     pub welcoming: RwSignal<bool>,
@@ -662,11 +667,13 @@ impl Store {
             skills: RwSignal::new(initial_skills),
             settings,
             checks: RwSignal::new(Vec::new()),
+            check_versions: StoredValue::new(HashMap::new()),
             discovered_local_models,
             go_models,
             codex_models,
             backend_connected: RwSignal::new(in_tauri),
             backend_ready: RwSignal::new(false),
+            starting: RwSignal::new(in_tauri),
             welcoming: RwSignal::new(welcome_now),
             toasts: RwSignal::new(Vec::new()),
             chat_access,
@@ -793,6 +800,7 @@ impl Store {
                         }
                     }
                 }
+                store_for_boot.starting.set(false);
             });
             return store;
         }
@@ -1443,6 +1451,7 @@ impl Store {
         });
         for provider in listed {
             let store = *self;
+            let version = self.next_check(&provider.id);
             wasm_bindgen_futures::spawn_local(async move {
                 if let Ok(res) = backend::invoke::<_, ConnectionCheck>(
                     commands::TEST_PROVIDER,
@@ -1450,7 +1459,7 @@ impl Store {
                 )
                 .await
                 {
-                    if res.ok {
+                    if res.ok && store.current_check(&provider.id, version) {
                         if provider.id == CODEX_ID {
                             store.codex_models.set(res.named_models);
                         } else {
@@ -1479,7 +1488,11 @@ impl Store {
         if local_cfg.base_url.trim().is_empty() {
             return;
         }
+        if self.checks.with_untracked(|all| all.iter().any(|c| c.key == "local" && c.state == State::Working)) {
+            return;
+        }
         let store = *self;
+        let version = self.next_check("local");
         wasm_bindgen_futures::spawn_local(async move {
             if let Ok(res) = backend::invoke::<_, ConnectionCheck>(
                 commands::DISCOVER_LOCAL_MODELS,
@@ -1487,12 +1500,12 @@ impl Store {
             )
             .await
             {
-                if res.ok {
+                if res.ok && store.current_check("local", version) {
                     let count = res.models.len();
                     store.discovered_local_models.set(res.models);
                     store.learn_windows(res.windows);
                     let msg = if count > 0 {
-                        format!("Connected · {count} models available")
+                        format!("Connected · {count} {} available", if count == 1 { "model" } else { "models" })
                     } else {
                         res.message
                     };
@@ -1566,8 +1579,41 @@ impl Store {
     }
 
     pub fn reset_settings(&self) {
+        self.check_versions.update_value(|versions| {
+            for version in versions.values_mut() {
+                *version = version.wrapping_add(1);
+            }
+        });
+        self.go_models.set(Vec::new());
+        self.codex_models.set(Vec::new());
+        self.discovered_local_models.set(Vec::new());
         self.apply_settings(AppSettings::default());
         self.checks.set(Vec::new());
+    }
+
+    fn next_check(&self, key: &str) -> u64 {
+        self.check_versions.try_update_value(|versions| {
+            let version = versions.entry(key.to_string()).or_default();
+            *version = version.wrapping_add(1);
+            *version
+        }).unwrap_or_default()
+    }
+
+    fn current_check(&self, key: &str, version: u64) -> bool {
+        self.check_versions.with_value(|versions| versions.get(key) == Some(&version))
+    }
+
+    /// A saved check and its model list describe a specific key or server.
+    /// Retire in-flight requests too, even if the old value is pasted back.
+    pub fn invalidate_check(&self, key: &str) {
+        self.next_check(key);
+        self.checks.update(|all| all.retain(|check| check.key != key));
+        match key {
+            OPENCODE_GO_ID => self.go_models.set(Vec::new()),
+            CODEX_ID => self.codex_models.set(Vec::new()),
+            "local" => self.discovered_local_models.set(Vec::new()),
+            _ => {}
+        }
     }
 
     pub fn check_status(&self, key: &str) -> Option<CheckStatus> {
@@ -1606,15 +1652,19 @@ impl Store {
             return;
         }
         let store = *self;
+        let version = self.next_check(&provider_id);
         self.set_check(&provider_id, State::Working, "Testing connection…");
         if backend::is_tauri() {
             wasm_bindgen_futures::spawn_local(async move {
-                match backend::invoke::<_, ConnectionCheck>(
+                let result = backend::invoke::<_, ConnectionCheck>(
                     commands::TEST_PROVIDER,
                     &serde_json::json!({ "provider": provider }),
                 )
-                .await
-                {
+                .await;
+                if !store.current_check(&provider_id, version) {
+                    return;
+                }
+                match result {
                     Ok(res) if res.ok => {
                         if provider_id == OPENCODE_GO_ID {
                             store.go_models.set(res.named_models);
@@ -1635,6 +1685,9 @@ impl Store {
         } else {
             set_timeout(
                 move || {
+                    if !store.current_check(&provider_id, version) {
+                        return;
+                    }
                     let note = if provider.kind.is_program() {
                         "Checked by the desktop app"
                     } else {
@@ -1655,21 +1708,25 @@ impl Store {
             return;
         }
         let store = *self;
+        let version = self.next_check("local");
         self.set_check("local", State::Working, "Checking server…");
         if backend::is_tauri() {
             wasm_bindgen_futures::spawn_local(async move {
-                match backend::invoke::<_, ConnectionCheck>(
+                let result = backend::invoke::<_, ConnectionCheck>(
                     commands::DISCOVER_LOCAL_MODELS,
                     &serde_json::json!({ "config": local_cfg }),
                 )
-                .await
-                {
+                .await;
+                if !store.current_check("local", version) {
+                    return;
+                }
+                match result {
                     Ok(res) if res.ok => {
                         let count = res.models.len();
                         store.discovered_local_models.set(res.models);
                         store.learn_windows(res.windows);
                         let msg = if count > 0 {
-                            format!("Connected · {count} models available")
+                            format!("Connected · {count} {} available", if count == 1 { "model" } else { "models" })
                         } else {
                             res.message
                         };
@@ -1683,6 +1740,9 @@ impl Store {
         } else {
             set_timeout(
                 move || {
+                    if !store.current_check("local", version) {
+                        return;
+                    }
                     store.set_check(
                         "local",
                         State::Idle,

@@ -301,19 +301,19 @@ const ACCESS_MODES: [(&str, Glyph, &str, AccessMode); 3] = [
     (
         "Ask first",
         Glyph::Shield,
-        "Reads and searches on its own. Asks before it changes a file or runs a command.",
+        "Reads files and searches the web. Asks before edits and commands not already allowed.",
         AccessMode::Ask,
     ),
     (
         "Edit freely",
         Glyph::Edit,
-        "Changes files in its folder on its own. Still asks before it runs a command.",
+        "Edits files in its folder. Asks before commands not already allowed.",
         AccessMode::Edits,
     ),
     (
         "Full auto",
         Glyph::Terminal,
-        "Changes files and runs commands on its own. Blocked commands are still refused.",
+        "Edits files and runs commands. Blocked commands stay blocked.",
         AccessMode::Auto,
     ),
 ];
@@ -391,14 +391,27 @@ pub fn PermissionsPanel(
     }
 }
 
-/// A quiet inline nudge when the chosen cloud model does not have a provider API key yet.
+/// Offer a way back to setup without assuming that an undiscovered local
+/// model is offline. Manual endpoints are valid even without discovery.
 #[component]
 pub fn ProviderNotice(
     store: Store,
     frame: Frame,
     #[prop(into)] model: Signal<String>,
 ) -> impl IntoView {
-    let missing = Memo::new(move |_| store.missing_provider_for(&model.get()));
+    let missing = Memo::new(move |_| {
+        let id = model.get();
+        if id == models::QWEN
+            && store.backend_ready.get()
+            && store.discovered_local_models.with(Vec::is_empty)
+            && store.settings.with(|s| {
+                s.local_server.auto_discover && !s.providers.iter().any(|p| p.is_configured())
+            })
+        {
+            return Some("Run Qwen4 35B locally or connect a provider.".to_string());
+        }
+        store.missing_provider_for(&id)
+    });
     let open = Callback::new(move |()| frame.open_settings(SettingsTab::Providers));
 
     view! {

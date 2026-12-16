@@ -117,11 +117,11 @@ struct Drafting {
 }
 
 impl Drafting {
-    fn new() -> Self {
+    fn new(buffer: super::drafts::Draft) -> Self {
         Self {
-            draft: RwSignal::new(String::new()),
-            replying: RwSignal::new(None),
-            editing: RwSignal::new(None),
+            draft: buffer.text,
+            replying: buffer.replying,
+            editing: buffer.editing,
             menu: RwSignal::new(None),
         }
     }
@@ -171,12 +171,20 @@ pub fn Conversation(
         }
     });
 
-    let writing = Drafting::new();
+    let buffer = frame.drafts.for_session(session);
+    let writing = Drafting::new(buffer);
     let reply = Callback::new(move |entry: u32| {
-        writing.clear();
+        if writing.editing.get_untracked().is_some() {
+            store.toast("Save or cancel your edit before replying.", false);
+            return;
+        }
         writing.replying.set(Some(entry));
     });
     let edit = Callback::new(move |entry: u32| {
+        if buffer.occupied() {
+            store.toast("Finish your draft before editing another message.", false);
+            return;
+        }
         let said = untrack(|| {
             store.read(session, |s| match s.entry(entry).map(|e| &e.kind) {
                 Some(Kind::Said { text, .. }) => Some(text.clone()),
@@ -204,11 +212,13 @@ pub fn Conversation(
     let dismiss = Callback::new(move |()| writing.clear());
 
     let send = Callback::new(move |submission: Submission| {
-        let editing = writing
-            .editing
-            .get_untracked()
-            .filter(|&entry| untrack(|| store.words(session, entry)).is_some());
+        let editing = writing.editing.get_untracked();
         writing.editing.set(None);
+        if editing.is_some_and(|entry| untrack(|| store.words(session, entry)).is_none()) {
+            writing.draft.set(submission.text);
+            store.toast("The original message is gone. Your edit is now a draft.", true);
+            return;
+        }
         match editing {
             Some(entry) => store.rewrite(session, entry, submission.text),
             None => {
@@ -437,6 +447,12 @@ pub fn Conversation(
                             }
                         })
                         draft=writing.draft
+                        attachments=buffer.attachments
+                        editing=Signal::derive(move || writing.editing.get().is_some())
+                        active=Signal::derive(move || match bot {
+                            Some(id) => frame.view.get() == super::View::Bot && store.current_bot.get() == id,
+                            None => frame.view.get() == super::View::Group && store.current_group.get() == session,
+                        })
                         context=context
                         commands=bot_commands
                         on_command=on_command

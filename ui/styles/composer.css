@@ -65,6 +65,21 @@
   min-width: 0;
 }
 
+.composer__attachments:has(.composer__transfer) {
+  flex-wrap: wrap;
+}
+
+.composer__transfer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  width: 100%;
+  color: var(--ink-2);
+  font-size: var(--size-sm);
+  line-height: 1.4;
+}
+
 .composer__count {
   flex: none;
   padding: var(--space-1);
@@ -304,6 +319,26 @@
 @container composer (max-width: 340px) {
   .composer__detail {
     display: none;
+  }
+}
+
+/* The destination of a new chat matters even at minimum window width. */
+@container composer (max-width: 430px) {
+  .new-chat .composer__bar {
+    flex-wrap: wrap;
+  }
+
+  .new-chat .composer__bar .model-trigger {
+    max-width: calc(100% - 3 * var(--control-md) - 2 * var(--space-1));
+  }
+
+  .new-chat .composer__detail:not(:empty) {
+    display: block;
+    order: 1;
+    flex: 0 0 100%;
+    padding-inline: var(--space-2);
+    padding-bottom: var(--space-1);
+    text-align: left;
   }
 }
 

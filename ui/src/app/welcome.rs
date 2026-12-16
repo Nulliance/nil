@@ -1,6 +1,5 @@
-//! The first thing someone new sees: how the app looks, a model to talk to, how
-//! it answers, what it may do on its own, and where it works. It stands in place
-//! of the app until it is finished or skipped, and is not shown again.
+//! First run: choose a connection, a default model and a workspace. Appearance
+//! and naming are optional; skipping still opens the ordinary chat screen.
 
 use leptos::{html, prelude::*};
 
@@ -17,8 +16,8 @@ use crate::{
         RESPONSE_STYLES,
     },
     components::{
-        brand_choices, choices, icon_choices, swatch_choices, transition, Brand, Button, Glyph, Model,
-        ModelPicker, Panel, Size, State, Status, TextField, Tone,
+        brand_choices, choices, icon_choices, swatch_choices, transition, Brand, BrandMark, Button,
+        Glyph, Model, ModelPicker, Panel, Size, State, Status, TextField, Tone,
     },
     theme::{Appearance, PALETTES, SKIN_CHOICES, THEME_CHOICES},
 };
@@ -26,19 +25,25 @@ use crate::{
 /// Where in the welcome someone is, in order.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {
-    Look,
     Connect,
     Model,
-    Freedom,
-    Folder,
+    Workspace,
 }
 
-const STAGES: [Stage; 5] = [
-    Stage::Look,
-    Stage::Connect,
-    Stage::Model,
-    Stage::Freedom,
-    Stage::Folder,
+const STAGES: [Stage; 3] = [Stage::Connect, Stage::Model, Stage::Workspace];
+const STEP_NAMES: [&str; 3] = ["Connection", "Model", "Workspace"];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Apps,
+    Local,
+    Cloud,
+}
+
+const SOURCES: [(&str, Glyph, Source); 3] = [
+    ("Apps", Glyph::Terminal, Source::Apps),
+    ("Local", Glyph::Machine, Source::Local),
+    ("API key", Glyph::Key, Source::Cloud),
 ];
 
 fn place(stage: Stage) -> usize {
@@ -54,34 +59,47 @@ const CLOUD: [(&str, Brand, &str); 4] = [
     ("OpenCode Go", models::OPENCODE, OPENCODE_GO_ID),
 ];
 
-/// The models that can answer now: local ones the server has, and those of
-/// cloud providers with a key.
-fn usable(store: Store) -> Vec<Model> {
+/// Limit the next step to the chosen connection, even when another server
+/// is discovered in the background. A failed or pending test is not a pass.
+fn usable(store: Store, steps: Steps) -> Vec<Model> {
+    let source = steps.source.get();
+    let provider = steps.provider.get();
+    let ready = |id: &str| {
+        store
+            .settings
+            .with(|s| s.providers.iter().any(|p| p.id == id && p.is_configured()))
+            && match store.check_status(id) {
+                Some(check) => check.state == State::Idle,
+                None => source == Source::Cloud && id != OPENCODE_GO_ID,
+            }
+    };
     let catalog = store.all_models().get();
     let local = store.discovered_local_models.get();
-    let providers = store.settings.with(|s| s.providers.clone());
     catalog
         .iter()
-        .filter(|model| match models::provider_id_for(&catalog, &model.id) {
-            None => local.contains(&model.id),
-            Some(id) => providers.iter().any(|p| p.id == id && p.is_configured()),
-        })
+        .filter(
+            |model| match (source, models::provider_id_for(&catalog, &model.id)) {
+                (Source::Local, None) => {
+                    local.contains(&model.id)
+                        && store
+                            .check_status("local")
+                            .is_none_or(|c| c.state == State::Idle)
+                }
+                (Source::Apps, Some(id)) if matches!(id, CODEX_ID | CLAUDE_CODE_ID) => ready(id),
+                (Source::Cloud, Some(id)) if id == provider => ready(id),
+                _ => false,
+            },
+        )
         .cloned()
         .collect()
-}
-
-/// Whether anything can answer yet.
-fn connected(store: Store) -> bool {
-    !store.discovered_local_models.with(Vec::is_empty)
-        || store
-            .settings
-            .with(|s| s.providers.iter().any(|p| p.is_configured()))
 }
 
 /// Moving between steps, and which way, so that each arrives from that side.
 #[derive(Clone, Copy)]
 struct Steps {
     stage: RwSignal<Stage>,
+    source: RwSignal<Source>,
+    provider: RwSignal<&'static str>,
     forward: RwSignal<bool>,
 }
 
@@ -100,7 +118,9 @@ impl Steps {
 #[component]
 pub fn Welcome(store: Store, frame: Frame, appearance: Appearance) -> impl IntoView {
     let steps = Steps {
-        stage: RwSignal::new(Stage::Look),
+        stage: RwSignal::new(Stage::Connect),
+        source: RwSignal::new(Source::Apps),
+        provider: RwSignal::new(CLOUD[0].2),
         forward: RwSignal::new(true),
     };
     // The welcome gives way to the app the way one page gives way to another
@@ -112,6 +132,7 @@ pub fn Welcome(store: Store, frame: Frame, appearance: Appearance) -> impl IntoV
         });
     });
     let now = Memo::new(move |_| place(steps.stage.get()));
+    let available = Memo::new(move |_| usable(store, steps));
 
     let setup = NodeRef::<html::Main>::new();
     let progress = NodeRef::<html::Div>::new();
@@ -136,11 +157,8 @@ pub fn Welcome(store: Store, frame: Frame, appearance: Appearance) -> impl IntoV
                         <span class="welcome__hello">"Welcome to"</span>
                         <span class="logo__name">"Nil Agent"</span>
                     </h1>
-                    <p class="welcome__lede">"Set up your workspace or skip ahead to chat."</p>
-                </header>
-                <div class="welcome__progress">
                     <div
-                        class="welcome__bar"
+                        class="welcome__progress"
                         node_ref=progress
                         tabindex="-1"
                         role="progressbar"
@@ -148,28 +166,24 @@ pub fn Welcome(store: Store, frame: Frame, appearance: Appearance) -> impl IntoV
                         aria-valuemin="1"
                         aria-valuemax=STAGES.len().to_string()
                         aria-valuenow=move || (now.get() + 1).to_string()
+                        aria-valuetext=move || format!("Step {} of {}: {}", now.get() + 1, STAGES.len(), STEP_NAMES[now.get()])
                     >
-                        {(0..STAGES.len())
-                            .map(|index| view! {
+                        {STEP_NAMES.into_iter().enumerate()
+                            .map(|(index, name)| view! {
                                 <span
                                     class="welcome__seg"
                                     class:is-done=move || index < now.get()
                                     class:is-current=move || index == now.get()
-                                ></span>
+                                >{name}</span>
                             })
                             .collect_view()}
                     </div>
-                    <span class="welcome__where">
-                        {move || format!("Step {} of {}", now.get() + 1, STAGES.len())}
-                    </span>
-                </div>
+                </header>
                 {move || {
                     let body = match steps.stage.get() {
-                        Stage::Look => view! { <Look store=store appearance=appearance steps=steps finish=finish /> }.into_any(),
-                        Stage::Connect => view! { <Connect store=store steps=steps /> }.into_any(),
-                        Stage::Model => view! { <ChooseModel store=store steps=steps /> }.into_any(),
-                        Stage::Freedom => view! { <Freedom store=store steps=steps /> }.into_any(),
-                        Stage::Folder => view! { <ChooseFolder store=store steps=steps finish=finish /> }.into_any(),
+                        Stage::Connect => view! { <Connect store=store steps=steps available=available finish=finish /> }.into_any(),
+                        Stage::Model => view! { <ChooseModel store=store steps=steps available=available appearance=appearance /> }.into_any(),
+                        Stage::Workspace => view! { <ChooseFolder store=store steps=steps finish=finish /> }.into_any(),
                     };
                     view! {
                         <div class="welcome__stage" class:is-back=move || !steps.forward.get_untracked()>
@@ -184,31 +198,22 @@ pub fn Welcome(store: Store, frame: Frame, appearance: Appearance) -> impl IntoV
 
 /// What to be called, and how the app looks. Every choice shows at once.
 #[component]
-fn Look(store: Store, appearance: Appearance, steps: Steps, finish: Callback<()>) -> impl IntoView {
+fn Look(store: Store, appearance: Appearance) -> impl IntoView {
     let name = bind_string(
         store.settings,
         |s| s.user_name.clone(),
         |s, v| s.user_name = v,
     );
-    let next = steps.go(Stage::Connect);
 
     view! {
-        <Panel
-            title="Make it yours"
-            subtitle="Preview your changes here. You can adjust them later in Settings."
-            footer=move || view! {
-                <Button label="Skip setup" tone=Tone::Quiet size=Size::Small on_press=finish />
-                <Button label="Continue" tone=Tone::Primary size=Size::Small on_press=next />
-            }
-        >
+        <details class="welcome__more">
+            <summary>"Name and appearance"</summary>
             <div class="welcome__body">
                 <section class="welcome__part" aria-label="Name">
                     <TextField
-                        label="What should it call you?"
+                        label="What should Nil call you?"
                         value=name
                         placeholder="Your name"
-                        autofocus=true
-                        on_submit=next
                     />
                 </section>
                 <section class="welcome__part" aria-label="Theme">
@@ -223,7 +228,6 @@ fn Look(store: Store, appearance: Appearance, steps: Steps, finish: Callback<()>
                     <div class="choice-row" role="group" aria-label="Color">
                         {swatch_choices(&PALETTES, appearance.palette)}
                     </div>
-                    <p class="welcome__hint">"Each color works in both light and dark mode."</p>
                 </section>
                 <section class="welcome__part" aria-label="Skin">
                     <h2 class="welcome__label">"Skin"</h2>
@@ -238,58 +242,109 @@ fn Look(store: Store, appearance: Appearance, steps: Steps, finish: Callback<()>
                     </p>
                 </section>
             </div>
+        </details>
+    }
+}
+
+#[component]
+fn Connect(
+    store: Store,
+    steps: Steps,
+    available: Memo<Vec<Model>>,
+    finish: Callback<()>,
+) -> impl IntoView {
+    let next = steps.go(Stage::Model);
+    view! {
+        <Panel
+            title="Connect a model"
+            subtitle="Choose how you want to run your chats."
+            footer=move || view! {
+                <Button label="Skip setup" tone=Tone::Quiet on_press=finish />
+                <Button
+                    label="Continue"
+                    tone=Tone::Primary
+                    disabled=Signal::derive(move || available.with(Vec::is_empty))
+                    on_press=next
+                />
+            }
+        >
+            <div class="welcome__body">
+                <div class="choice-row welcome__sources" role="group" aria-label="Connection type">
+                    {icon_choices(&SOURCES, steps.source)}
+                </div>
+                {move || match steps.source.get() {
+                    Source::Apps => view! {
+                        <section class="welcome__part" aria-label="Installed apps">
+                            <SignedInApp store=store id=CODEX_ID brand=models::CODEX hint="Use your ChatGPT account." />
+                            <SignedInApp store=store id=CLAUDE_CODE_ID brand=models::CLAUDE_CODE hint="Use your Claude account." />
+                            <p class="welcome__hint">
+                                "Sign in to the command-line app on this computer, then switch it on here."
+                            </p>
+                        </section>
+                    }.into_any(),
+                    Source::Local => view! { <LocalServer store=store /> }.into_any(),
+                    Source::Cloud => view! {
+                        <section class="welcome__part welcome__cloud" aria-label="Cloud provider">
+                            <div class="choice-row welcome__providers" role="group" aria-label="Provider">
+                                {brand_choices(&CLOUD, steps.provider)}
+                            </div>
+                            {move || view! { <CloudKey store=store id=steps.provider.get() /> }}
+                        </section>
+                    }.into_any(),
+                }}
+            </div>
         </Panel>
     }
 }
 
-/// A model on this machine, or a key for a cloud provider.
 #[component]
-fn Connect(store: Store, steps: Steps) -> impl IntoView {
-    // Looks for a local server straight away, unless one has been found
-    if store.discovered_local_models.with_untracked(Vec::is_empty) {
-        store.test_local_server();
+fn LocalServer(store: Store) -> impl IntoView {
+    // Startup already probes the configured address if discovery is enabled.
+    let check = Memo::new(move |_| store.check_status("local"));
+    let state = Signal::derive(move || check.get().map_or(State::Idle, |c| c.state));
+    let message = Signal::derive(move || match check.get() {
+        Some(c) => c.message,
+        None if !backend::is_tauri() => "Local discovery requires the desktop app.".into(),
+        None => "Start your server, then check for models.".into(),
+    });
+    let test = Callback::new(move |()| store.test_local_server());
+    view! {
+        <section class="welcome__part" aria-label="Local server">
+            <h3 class="welcome__label">"Server address"</h3>
+            <code class="welcome__address">{move || store.settings.with(|s| s.local_server.base_url.clone())}</code>
+            <div class="welcome__row">
+                <Status state=state label=message />
+                <Button
+                    label="Check server"
+                    size=Size::Small
+                    icon=Glyph::Refresh
+                    disabled=Signal::derive(move || state.get() == State::Working)
+                    on_press=test
+                />
+            </div>
+            <p class="welcome__hint">"Using a different address? Skip setup and open Settings → Providers."</p>
+        </section>
     }
-    let local_count = Memo::new(move |_| store.discovered_local_models.with(Vec::len));
-    let local_check = Memo::new(move |_| store.check_status("local"));
-    let local_state = Signal::derive(move || match local_check.get() {
-        Some(check) if check.state == State::Working => State::Working,
-        _ if local_count.get() > 0 => State::Idle,
-        Some(check) => check.state,
-        None => State::Idle,
-    });
-    let local_label = Signal::derive(move || match (local_count.get(), local_check.get()) {
-        (_, Some(check)) if check.state == State::Working => "Looking for a local server…".into(),
-        (0, _) if !backend::is_tauri() => "Local models are found by the desktop app".into(),
-        (0, _) => "No local server found at the usual address".into(),
-        (1, _) => "Found 1 local model".into(),
-        (n, _) => format!("Found {n} local models"),
-    });
-    let look_again = Callback::new(move |()| store.test_local_server());
+}
 
-    // The key shown is the chosen provider's, and what is typed is saved to it
-    let provider = RwSignal::new(CLOUD[0].2);
-    let key = RwSignal::new(String::new());
-    Effect::new(move |_| {
-        let id = provider.get();
-        let saved = store.settings.with_untracked(|s| {
-            s.providers
-                .iter()
-                .find(|p| p.id == id)
-                .map(|p| p.api_key.clone())
-                .unwrap_or_default()
-        });
-        key.set(saved);
-    });
+/// Bind both the secret and its visibility to one provider. Switching providers
+/// mounts a fresh, masked input instead of repurposing the previous one.
+#[component]
+fn CloudKey(store: Store, id: &'static str) -> impl IntoView {
+    let key = RwSignal::new(store.settings.with_untracked(|s| {
+        s.providers
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.api_key.clone())
+            .unwrap_or_default()
+    }));
     Effect::new(move |_| {
         let typed = key.get();
-        let id = provider.get_untracked();
-        let changed = store.settings.with_untracked(|s| {
-            s.providers
-                .iter()
-                .find(|p| p.id == id)
-                .is_some_and(|p| p.api_key != typed)
-        });
+        let changed = store
+            .settings
+            .with_untracked(|s| s.providers.iter().any(|p| p.id == id && p.api_key != typed));
         if changed {
+            store.invalidate_check(id);
             store.settings.update(|s| {
                 if let Some(p) = s.providers.iter_mut().find(|p| p.id == id) {
                     p.enabled = !typed.trim().is_empty();
@@ -298,98 +353,47 @@ fn Connect(store: Store, steps: Steps) -> impl IntoView {
             });
         }
     });
-    let check = Memo::new(move |_| store.check_status(provider.get()));
-    let key_state = Signal::derive(move || check.get().map_or(State::Idle, |c| c.state));
-    let key_label = Signal::derive(move || match check.get() {
+    let check = Memo::new(move |_| store.check_status(id));
+    let state = Signal::derive(move || check.get().map_or(State::Idle, |c| c.state));
+    let empty = Signal::derive(move || key.with(|k| k.trim().is_empty()));
+    let message = Signal::derive(move || match check.get() {
+        Some(c)
+            if id == OPENCODE_GO_ID
+                && c.state == State::Idle
+                && store.go_models.with(Vec::is_empty) =>
+        {
+            "No models returned. Check the key and try again.".into()
+        }
         Some(c) => c.message,
-        None if key.with(|k| k.trim().is_empty()) => "Paste a key to use this provider".into(),
-        None => "Key saved · test it to be sure".into(),
+        None if empty.get() => "Use a key from this provider.".into(),
+        None if id == OPENCODE_GO_ID => "Test the key to load your models.".into(),
+        None => "Key entered. Test it or continue.".into(),
     });
-    let has_key = Signal::derive(move || !key.with(|k| k.trim().is_empty()));
-    let test = Callback::new(move |()| store.test_provider(provider.get_untracked().to_string()));
-
-    let ready = Signal::derive(move || connected(store));
-    let back = steps.go(Stage::Look);
-    let later = steps.go(Stage::Freedom);
-    let next = steps.go(Stage::Model);
+    let blocked = Signal::derive(move || empty.get() || state.get() == State::Working);
+    let test = Callback::new(move |()| {
+        if !blocked.get_untracked() {
+            store.test_provider(id.to_string());
+        }
+    });
 
     view! {
-        <Panel
-            title="Connect a model"
-            subtitle="One on this machine, an app you already pay for, or a cloud API key"
-            footer=move || view! {
-                <Button label="Back" tone=Tone::Quiet size=Size::Small on_press=back />
-                <Show when=move || !ready.get()>
-                    <Button label="Set up later" tone=Tone::Quiet size=Size::Small on_press=later />
-                </Show>
-                <Button
-                    label="Continue"
-                    tone=Tone::Primary
-                    size=Size::Small
-                    disabled=Signal::derive(move || !ready.get())
-                    on_press=next
-                />
-            }
-        >
-            <div class="welcome__body">
-                <section class="welcome__part" aria-label="On this machine">
-                    <h2 class="welcome__label">"On this machine"</h2>
-                    <div class="welcome__row">
-                        <Status state=local_state label=local_label />
-                        <Button
-                            label="Look again"
-                            tone=Tone::Quiet
-                            size=Size::Small
-                            icon=Glyph::Refresh
-                            on_press=look_again
-                        />
-                    </div>
-                    <p class="welcome__hint">
-                        "Free and private. Ollama is looked for at localhost:11434; LM Studio, vLLM and llama.cpp are set up in Settings."
-                    </p>
-                </section>
-                <section class="welcome__part" aria-label="Apps you are signed in to">
-                    <h2 class="welcome__label">"Apps you are signed in to"</h2>
-                    <SignedInApp store=store id=CLAUDE_CODE_ID hint="Your Claude plan, through the Claude Code app" />
-                    <SignedInApp store=store id=CODEX_ID hint="Your ChatGPT plan, through the Codex app" />
-                    <p class="welcome__hint">
-                        "Runs the official program under your own sign-in, which Nil Agent never reads or copies."
-                    </p>
-                </section>
-                <section class="welcome__part" aria-label="In the cloud">
-                    <h2 class="welcome__label">"In the cloud"</h2>
-                    <div class="choice-row" role="group" aria-label="Provider">
-                        {brand_choices(&CLOUD, provider)}
-                    </div>
-                    <TextField
-                        label="API key"
-                        value=key
-                        icon=Glyph::Key
-                        secret=true
-                        mono=true
-                        on_submit=test
-                    />
-                    <div class="welcome__row">
-                        <Status state=key_state label=key_label />
-                        <Button
-                            label="Test"
-                            size=Size::Small
-                            disabled=Signal::derive(move || !has_key.get())
-                            on_press=test
-                        />
-                    </div>
-                    <p class="welcome__hint">"Keys stay on this machine and go only to their provider."</p>
-                </section>
-            </div>
-        </Panel>
+        <TextField label="API key" value=key icon=Glyph::Key secret=true mono=true on_submit=test />
+        <div class="welcome__row">
+            <p class="welcome__hint" role="status" class:is-fault=move || state.get() == State::Fault>{move || message.get()}</p>
+            <Button label="Test key" size=Size::Small disabled=blocked on_press=test />
+        </div>
     }
 }
 
 /// The model new chats use, and how it answers.
 #[component]
-fn ChooseModel(store: Store, steps: Steps) -> impl IntoView {
-    let models_memo = Memo::new(move |_| usable(store));
-    let models: Signal<Vec<crate::components::Model>> = models_memo.into();
+fn ChooseModel(
+    store: Store,
+    steps: Steps,
+    available: Memo<Vec<Model>>,
+    appearance: Appearance,
+) -> impl IntoView {
+    let models: Signal<Vec<Model>> = available.into();
     // Starts on a model that can answer
     let chosen = store.chat_access.model;
     Effect::new(move |_| {
@@ -403,86 +407,72 @@ fn ChooseModel(store: Store, steps: Steps) -> impl IntoView {
     });
     let choice = store.choice_of(models, chosen);
     let reasoning = bind_copy(store.settings, |s| s.reasoning, |s, v| s.reasoning = v);
+    // Keep the highlighted level consistent with the picker when switching
+    // from an optional-reasoning model to one whose lowest level is Low.
+    Effect::new(move |_| {
+        let id = chosen.get();
+        models.with(|all| {
+            if let Some(model) = all.iter().find(|m| m.id == id) {
+                if let Some(&first) = model.efforts.first() {
+                    if !model.efforts.contains(&reasoning.get_untracked()) {
+                        reasoning.set(first);
+                    }
+                }
+            }
+        });
+    });
     let style = bind_copy(
         store.settings,
         |s| s.response_style,
         |s, v| s.response_style = v,
     );
     let back = steps.go(Stage::Connect);
-    let next = steps.go(Stage::Freedom);
+    let next = steps.go(Stage::Workspace);
 
     view! {
         <Panel
             title="Choose a model"
-            subtitle="New chats start with it. You can switch any time from the message box."
+            subtitle="You can switch models in any chat."
             footer=move || view! {
-                <Button label="Back" tone=Tone::Quiet size=Size::Small on_press=back />
-                <Button label="Continue" tone=Tone::Primary size=Size::Small on_press=next />
+                <Button label="Back" tone=Tone::Quiet on_press=back />
+                <Button label="Continue" tone=Tone::Primary disabled=Signal::derive(move || available.with(Vec::is_empty)) on_press=next />
             }
         >
             <div class="welcome__body">
-                <section class="welcome__part" aria-label="Default model">
-                    <div class="welcome__row">
+                <section class="welcome__part welcome__line" aria-label="Default model">
+                    <div>
                         <h2 class="welcome__label">"Default model"</h2>
-                        <ModelPicker choice=choice framed=true />
+                        <p class="welcome__hint">
+                            {move || match models.with(Vec::len) {
+                                0 => "Go back and check the connection.".to_string(),
+                                1 => "1 model available".to_string(),
+                                n => format!("{n} models available"),
+                            }}
+                        </p>
                     </div>
-                    <p class="welcome__hint">
-                        {move || match models.with(Vec::len) {
-                            1 => "1 model is ready to use.".to_string(),
-                            n => format!("{n} models are ready to use."),
-                        }}
-                    </p>
+                    <ModelPicker choice=choice framed=true />
                 </section>
-                <section class="welcome__part" aria-label="Thinking">
-                    <h2 class="welcome__label">"Thinking"</h2>
-                    <div class="choice-row" role="group" aria-label="Thinking">
-                        {choices(&REASONING_EFFORTS, reasoning)}
-                    </div>
-                    <p class="welcome__hint">"More thinking is slower, and better at hard problems. Models that cannot think ignore it."</p>
-                </section>
-                <section class="welcome__part" aria-label="Answers">
-                    <h2 class="welcome__label">"Answers"</h2>
+                {move || {
+                    let supported = models.with(|all| all.iter()
+                        .find(|model| model.id == chosen.get())
+                        .map_or(&[][..], |model| model.efforts));
+                    let options = REASONING_EFFORTS.into_iter().filter(|(_, effort)| supported.contains(effort)).collect::<Vec<_>>();
+                    (!options.is_empty()).then(|| view! {
+                        <section class="welcome__part welcome__line" aria-label="Thinking">
+                            <h2 class="welcome__label">"Thinking"</h2>
+                            <div class="choice-row" role="group" aria-label="Thinking">
+                                {choices(&options, reasoning)}
+                            </div>
+                        </section>
+                    })
+                }}
+                <section class="welcome__part welcome__line" aria-label="Answers">
+                    <h2 class="welcome__label">"Response style"</h2>
                     <div class="choice-row" role="group" aria-label="Answers">
                         {choices(&RESPONSE_STYLES, style)}
                     </div>
-                    <p class="welcome__hint">"Focused keeps to the point; Creative tries more ideas."</p>
                 </section>
-            </div>
-        </Panel>
-    }
-}
-
-/// What it may do without asking first.
-#[component]
-fn Freedom(store: Store, steps: Steps) -> impl IntoView {
-    let back = Callback::new(move |()| {
-        let to = if connected(store) {
-            Stage::Model
-        } else {
-            Stage::Connect
-        };
-        steps.go(to).run(());
-    });
-    let next = steps.go(Stage::Folder);
-
-    view! {
-        <Panel
-            title="What it does on its own"
-            subtitle="Anything else, it asks you first"
-            footer=move || view! {
-                <Button label="Back" tone=Tone::Quiet size=Size::Small on_press=back />
-                <Button label="Continue" tone=Tone::Primary size=Size::Small on_press=next />
-            }
-        >
-            <div class="welcome__body">
-                <AccessModes
-                    edit=store.chat_access.edit_freely
-                    run=store.chat_access.run_freely
-                    web=store.chat_access.web_freely
-                />
-                <p class="welcome__hint">
-                    "Can be changed any time in Settings. Each bot has its own permissions too."
-                </p>
+                <Look store=store appearance=appearance />
             </div>
         </Panel>
     }
@@ -491,7 +481,7 @@ fn Freedom(store: Store, steps: Steps) -> impl IntoView {
 /// A program on this machine with its own sign-in, switched on here and looked
 /// for at once.
 #[component]
-fn SignedInApp(store: Store, id: &'static str, hint: &'static str) -> impl IntoView {
+fn SignedInApp(store: Store, id: &'static str, brand: Brand, hint: &'static str) -> impl IntoView {
     let saved = move |s: &AppSettings| s.providers.iter().any(|p| p.id == id && p.enabled);
     let on = RwSignal::new(store.settings.with_untracked(saved));
     Effect::new(move |_| {
@@ -503,19 +493,16 @@ fn SignedInApp(store: Store, id: &'static str, hint: &'static str) -> impl IntoV
     Effect::new(move |_| {
         let want = on.get();
         if store.settings.with_untracked(saved) != want {
+            store.invalidate_check(id);
             store.settings.update(|s| {
                 if let Some(p) = s.providers.iter_mut().find(|p| p.id == id) {
                     p.enabled = want;
                 }
             });
+            if want {
+                store.test_provider(id.to_string());
+            }
         }
-    });
-    Effect::new(move |was_on: Option<bool>| {
-        let now = on.get();
-        if now && was_on == Some(false) {
-            store.test_provider(id.to_string());
-        }
-        now
     });
     let name = store.settings.with_untracked(|s| {
         s.providers
@@ -524,14 +511,23 @@ fn SignedInApp(store: Store, id: &'static str, hint: &'static str) -> impl IntoV
             .map_or_else(|| id.to_string(), |p| p.name.clone())
     });
     let check = Memo::new(move |_| store.check_status(id));
+    let retry = Callback::new(move |()| store.test_provider(id.to_string()));
     view! {
-        <Setting label=format!("Use {name}") hint=hint on=on />
-        <Show when=move || on.get() && check.with(Option::is_some)>
-            <Status
-                state=Signal::derive(move || check.get().map_or(State::Idle, |c| c.state))
-                label=Signal::derive(move || check.get().map(|c| c.message).unwrap_or_default())
-            />
-        </Show>
+        <div class="welcome__app">
+            <BrandMark brand=Some(brand) />
+            <Setting label=name hint=hint on=on />
+            <Show when=move || on.get() && check.with(Option::is_some)>
+                <div class="welcome__row">
+                    <Status
+                        state=Signal::derive(move || check.get().map_or(State::Idle, |c| c.state))
+                        label=Signal::derive(move || check.get().map(|c| c.message).unwrap_or_default())
+                    />
+                    <Show when=move || check.get().is_some_and(|c| c.state == State::Fault)>
+                        <Button label="Retry" size=Size::Small icon=Glyph::Refresh on_press=retry />
+                    </Show>
+                </div>
+            </Show>
+        </div>
     }
 }
 
@@ -552,19 +548,17 @@ fn ChooseFolder(store: Store, steps: Steps, finish: Callback<()>) -> impl IntoVi
             finish.run(());
         }
     });
-    let back = steps.go(Stage::Freedom);
+    let back = steps.go(Stage::Model);
 
     view! {
         <Panel
-            title="Choose a folder"
-            subtitle="New chats work here: it is where they read and write files"
+            title="Set up your workspace"
+            subtitle="Choose a folder and what Nil can do without asking."
             footer=move || view! {
-                <Button label="Back" tone=Tone::Quiet size=Size::Small on_press=back />
+                <Button label="Back" tone=Tone::Quiet on_press=back />
                 <Button
                     label="Start chatting"
                     tone=Tone::Primary
-                    size=Size::Small
-                    icon=Glyph::Send
                     disabled=empty
                     on_press=start
                 />
@@ -577,14 +571,16 @@ fn ChooseFolder(store: Store, steps: Steps, finish: Callback<()>) -> impl IntoVi
                         value=folder
                         icon=Glyph::Folder
                         mono=true
-                        autofocus=true
-                        on_submit=start
                     />
                     <Show when=move || store.backend_connected.get()>
                         <Button label="Browse" size=Size::Small on_press=browse />
                     </Show>
                 </div>
-                <p class="welcome__hint">"Each chat can use a different folder from its Details."</p>
+                <AccessModes
+                    edit=store.chat_access.edit_freely
+                    run=store.chat_access.run_freely
+                    web=store.chat_access.web_freely
+                />
             </div>
         </Panel>
     }

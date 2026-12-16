@@ -4,36 +4,20 @@
 use leptos::prelude::*;
 
 use super::{
-    cards::{sessions_where, Link, PageHead, ProviderNotice, SessionGroup},
+    cards::{sessions_where, Link, PageHead, SessionGroup},
+    chats::{NewChat, WorkspaceToggle},
     settings::SettingsTab,
     store::{Store, Talk},
     Frame, View,
 };
-use crate::components::{
-    Button, Composer, Glyph, Mark, Panel, Size, State, Submission, TextField, Tone,
-};
+use crate::components::{Button, Glyph, Mark, Panel, Size, State, Tone};
 
 /// How many quiet chats the dashboard keeps in view.
 const RECENT_SHOWN: usize = 4;
 
 #[component]
 pub fn Dashboard(store: Store, frame: Frame) -> impl IntoView {
-    let custom_workspace = RwSignal::new(String::new());
     let picking_ws = RwSignal::new(false);
-    let active_workspace = Signal::derive(move || {
-        let custom = custom_workspace.get();
-        if custom.trim().is_empty() {
-            store.default_workspace()
-        } else {
-            custom
-        }
-    });
-
-    let start = Callback::new(move |submission: Submission| {
-        let ws = custom_workspace.get_untracked();
-        let chat = store.start_in(submission, (!ws.trim().is_empty()).then_some(ws));
-        frame.open_chat(store, chat);
-    });
     let needs = sessions_where(store, |_, state| {
         matches!(state, State::Waiting | State::Fault)
     });
@@ -53,10 +37,6 @@ pub fn Dashboard(store: Store, frame: Frame) -> impl IntoView {
         }
     };
 
-    let browse_ws = Callback::new(move |()| {
-        store.pick_folder_into(Callback::new(move |path| custom_workspace.set(path)));
-    });
-
     view! {
         <div class="page dashboard">
             <div class="dash">
@@ -65,51 +45,9 @@ pub fn Dashboard(store: Store, frame: Frame) -> impl IntoView {
                         title=Signal::stored("What should Nil Agent work on?".to_string())
                         subtitle=Signal::derive(summary)
                     >
-                        <Button
-                            label=Signal::derive(move || {
-                                if picking_ws.get() { "Done" } else { "Workspace" }.to_string()
-                            })
-                            tone=Signal::derive(move || {
-                                if picking_ws.get() { Tone::Secondary } else { Tone::Quiet }
-                            })
-                            size=Size::Small
-                            pressed=picking_ws.into()
-                            icon=Glyph::Folder
-                            on_press=Callback::new(move |()| picking_ws.update(|open| *open = !*open))
-                        />
+                        <WorkspaceToggle open=picking_ws />
                     </PageHead>
-                    <div class="composer-stack">
-                        <Show when=move || picking_ws.get()>
-                            <div class="inline-add">
-                                <TextField
-                                    label="Workspace for new chat"
-                                    hide_label=true
-                                    value=custom_workspace
-                                    placeholder=store.default_workspace()
-                                    icon=Glyph::Folder
-                                    mono=true
-                                    clearable=true
-                                    size=Size::Small
-                                />
-                                <Show when=move || store.backend_connected.get()>
-                                    <Button label="Browse…" size=Size::Small on_press=browse_ws />
-                                </Show>
-                            </div>
-                        </Show>
-                        <Composer
-                            working=false
-                            model=store.model_choice(None)
-                            detail=active_workspace
-                            send_on_enter=store.send_on_enter()
-                            on_send=start
-                            on_stop=Callback::new(|()| {})
-                        />
-                        <ProviderNotice
-                            store=store
-                            frame=frame
-                            model=Signal::derive(move || store.chat_access.model.get())
-                        />
-                    </div>
+                    <NewChat store=store frame=frame page=View::Dashboard open=picking_ws />
                     <SessionGroup store=store frame=frame name="Needs you" sessions=needs />
                     <SessionGroup store=store frame=frame name="Working" sessions=working />
                     <SessionGroup store=store frame=frame name="Recent chats" sessions=recent limit=RECENT_SHOWN />

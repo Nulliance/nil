@@ -6,6 +6,7 @@ mod cards;
 mod chat;
 mod chats;
 mod dashboard;
+mod drafts;
 mod groups;
 mod layout;
 mod memory;
@@ -60,6 +61,7 @@ pub enum View {
 #[derive(Clone, Copy)]
 pub struct Frame {
     pub view: RwSignal<View>,
+    drafts: drafts::Drafts,
     pub review_by_chat: RwSignal<std::collections::HashSet<u32>>,
     /// The finder, over whatever is showing.
     pub finding: RwSignal<bool>,
@@ -79,6 +81,17 @@ impl Frame {
     pub(crate) fn show(&self, view: View) {
         self.finding.set(false);
         self.view.set(view);
+        // Ctrl/Cmd+N must work when Chats is already mounted or scrolled away.
+        if view == View::Chats {
+            let frame = *self;
+            leptos::leptos_dom::helpers::queue_microtask(move || {
+                if frame.view.try_get_untracked() == Some(View::Chats)
+                    && frame.finding.try_get_untracked() == Some(false)
+                {
+                    chats::focus_new_chat();
+                }
+            });
+        }
     }
 
     pub fn open_settings(&self, tab: SettingsTab) {
@@ -131,6 +144,7 @@ pub fn App() -> impl IntoView {
     let store = Store::new();
     let frame = Frame {
         view: RwSignal::new(View::Dashboard),
+        drafts: drafts::Drafts::new(),
         review_by_chat: RwSignal::new(Default::default()),
         finding: RwSignal::new(false),
         menu: RwSignal::new(None),
@@ -155,10 +169,16 @@ pub fn App() -> impl IntoView {
 
     // Lives as long as the app does
     let _shortcut = window_event_listener(ev::keydown, move |event| {
+        if event.is_composing() || event.default_prevented() {
+            return;
+        }
         let accel = event.ctrl_key() || event.meta_key();
         if let Some(how) = zoom::Zoom::from_key(&event.key()).filter(|_| accel) {
             event.prevent_default();
             zoom::change(store, how);
+        } else if store.starting.get_untracked() || store.welcoming.get_untracked() {
+            // Do not open hidden pages or queue a Find dialog during setup.
+            return;
         } else if accel && event.key().eq_ignore_ascii_case("f") {
             // Finding a message is finding, wherever you are
             event.prevent_default();
@@ -174,7 +194,9 @@ pub fn App() -> impl IntoView {
             frame.go(View::NewGroup);
         } else if accel && event.key().eq_ignore_ascii_case("n") {
             event.prevent_default();
-            frame.go(View::Chats);
+            // A view transition waits for a snapshot. Typing immediately after
+            // the shortcut must go into this draft, not the previous page.
+            frame.show(View::Chats);
         }
     });
 
@@ -183,7 +205,14 @@ pub fn App() -> impl IntoView {
         <TitleBar />
         <div class="window__body">
         {move || {
-            if on_bench.get() {
+            if store.starting.get() {
+                view! {
+                    <main class="window__opening" aria-busy="true">
+                        <span class="logo__name" aria-hidden="true">"Nil Agent"</span>
+                        <span class="visually-hidden" role="status">"Opening Nil Agent…"</span>
+                    </main>
+                }.into_any()
+            } else if on_bench.get() {
                 let back = Callback::new(move |()| frame.go(View::Settings));
                 let home = Callback::new(move |()| frame.go(View::Dashboard));
                 view! { <Bench appearance=appearance on_back=back on_home=home /> }.into_any()
@@ -289,6 +318,7 @@ fn Shell(store: Store, frame: Frame, appearance: Appearance) -> impl IntoView {
         let valid_sessions: std::collections::HashSet<u32> = store
             .sessions
             .with(|all| all.iter().map(|s| s.id).collect());
+        frame.drafts.retain(&valid_sessions);
         if recent_chats.with_untracked(|all| all.iter().any(|id| !valid_sessions.contains(id))) {
             recent_chats.update(|all| all.retain(|id| valid_sessions.contains(id)));
             lru_chats.update_value(|all| all.retain(|id| valid_sessions.contains(id)));

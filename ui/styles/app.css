@@ -18,6 +18,12 @@
   overflow-y: auto;
 }
 
+.window__opening {
+  display: grid;
+  place-items: center;
+  height: 100%;
+}
+
 /* The top edge to hold and drag, laid over the top of the window so the rail
    can run up beside it; its buttons sit to the right */
 .titlebar {
@@ -2274,14 +2280,14 @@
 
 /* ---------- Welcome ---------- */
 
-/* Stands in place of the app the first time, on the room itself. It hangs
-   from a fixed height, so the head stays put as the steps change size. */
+/* Keep navigation in reach, even in a short window: only the interior
+   scrolls. The title bar never covers a field or the current step. */
 .welcome {
   display: grid;
   place-items: start center;
-  grid-template-columns: minmax(0, 1fr);
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   height: 100%;
-  padding: max(var(--space-6), 10vh) var(--space-4) var(--space-6);
+  padding: max(var(--titlebar), 12vh) var(--space-4) var(--space-5);
   overflow-y: auto;
 }
 
@@ -2289,8 +2295,9 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--space-5);
-  width: min(540px, 100%);
+  gap: var(--space-4);
+  width: min(624px, 100%);
+  height: 100%;
   animation: welcome-in var(--calm) var(--ease);
 }
 
@@ -2304,69 +2311,193 @@
 .welcome__head {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-5);
   text-align: center;
 }
 
 .welcome__title {
   display: flex;
-  flex-direction: column;
   align-items: center;
+  justify-content: center;
   margin: 0;
   font-weight: var(--weight-regular);
 }
 
 .welcome__hello {
   color: var(--ink-2);
-  font-size: var(--size-md);
+  font-size: var(--size-lg);
   font-weight: var(--weight-medium);
 }
 
-.welcome__lede {
-  margin: 0;
-  color: var(--ink-3);
-  font-size: var(--size-sm);
-}
-
-/* How far along: a lamp for each step, lit up to the one being done */
 .welcome__progress {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-}
-
-.welcome__bar {
-  display: flex;
-  flex: 1;
-  gap: var(--space-1);
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-2);
 }
 
 .welcome__seg {
-  flex: 1;
+  display: grid;
+  gap: var(--space-2);
+  color: var(--ink-3);
+  font-size: var(--size-sm);
+  font-weight: var(--weight-medium);
+}
+
+.welcome__seg::after {
+  content: "";
   height: var(--lamp-thick);
   border-radius: var(--radius-xs);
   background: var(--fill-lamp);
   transition: background var(--glide) var(--ease);
 }
 
-.welcome__seg.is-done {
+.welcome__seg.is-done::after {
   background: rgb(var(--key) / 0.55);
 }
 
 .welcome__seg.is-current {
+  color: var(--ink);
+  font-weight: var(--weight-strong);
+}
+
+.welcome__seg.is-current::after {
   background: rgb(var(--key));
 }
 
-.welcome__where {
+.welcome .panel {
+  max-height: 100%;
+  padding: var(--space-4);
+}
+
+.welcome .panel__head,
+.welcome .panel__foot {
   flex: none;
-  color: var(--ink-3);
+}
+
+.welcome .panel__title {
+  font-size: var(--size-heading);
+  line-height: 1.25;
+}
+
+.welcome .panel__subtitle {
+  color: var(--ink-2);
+  font-size: var(--size-md);
+  line-height: 1.5;
+  margin-top: var(--space-1);
+}
+
+.welcome .panel__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-top: var(--space-4);
+  scroll-padding-block: var(--space-3);
+}
+
+.welcome .panel__foot {
+  align-items: center;
+  padding-top: var(--space-4);
+}
+
+.welcome__sources {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: var(--space-1);
+  background: var(--fill-field);
+  box-shadow: var(--edge-field);
+  border-radius: var(--radius-md);
+}
+
+.welcome__sources .button {
+  min-height: var(--control-md);
+}
+
+.welcome__app {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding-block: var(--space-1);
+}
+
+.welcome__app .brand-mark {
+  width: var(--space-5);
+  height: var(--space-5);
+}
+
+.welcome__app .setting__name {
+  color: var(--ink);
+  font-size: var(--size-md);
+  font-weight: var(--weight-medium);
+}
+
+.welcome__app .setting__name small {
+  font-weight: var(--weight-regular);
+  font-size: var(--size-sm);
+}
+
+.welcome__app .welcome__row {
+  grid-column: 2;
+}
+
+.welcome__part.welcome__line {
+  flex-flow: row wrap;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.welcome__line .welcome__label {
+  font-size: var(--size-md);
+  color: var(--ink);
+}
+
+.welcome__line .model-trigger {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.welcome .access {
+  gap: var(--space-3);
+}
+
+.welcome .access__each {
+  padding-top: var(--space-2);
+}
+
+.welcome__more {
+  background: var(--fill-seam) top / 100% 2px no-repeat;
+}
+
+.welcome__more summary {
+  padding-block: var(--space-3) var(--space-1);
+  color: var(--ink-2);
+  cursor: pointer;
+  font-weight: var(--weight-medium);
+}
+
+.welcome__more summary:hover {
+  color: var(--ink);
+}
+
+.welcome__more[open] summary {
+  margin-bottom: var(--space-2);
+}
+
+.welcome__address {
+  overflow-wrap: anywhere;
   font-family: var(--font-mono);
-  font-size: var(--size-xs);
+  color: var(--ink);
+}
+
+.welcome__hint.is-fault {
+  color: rgb(var(--fault));
 }
 
 /* Each step comes in from the side it lies on */
 .welcome__stage {
+  min-height: 0;
+  flex: 1;
   animation: welcome-next var(--glide) var(--ease);
 }
 
@@ -2425,7 +2556,9 @@
   gap: var(--space-3);
 }
 
-.welcome__row .status {
+.welcome__row :is(.status, .welcome__hint) {
+  flex: 1 1 160px;
+  min-width: 0;
   white-space: normal;
   overflow-wrap: anywhere;
 }
@@ -2434,6 +2567,96 @@
   margin: 0;
   color: var(--ink-3);
   font-size: var(--size-sm);
+}
+
+@media (max-width: 650px) {
+  .welcome .option-cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .welcome .welcome__providers {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 540px), (max-height: 640px) {
+  .welcome {
+    padding: var(--titlebar) var(--space-3) var(--space-3);
+  }
+
+  .welcome__head,
+  .welcome__plate,
+  .welcome__body {
+    gap: var(--space-3);
+  }
+
+  .welcome .panel {
+    padding: var(--space-2);
+  }
+
+  .welcome .panel__body,
+  .welcome .panel__foot {
+    padding-top: var(--space-2);
+  }
+
+  .welcome__sources .button {
+    min-height: var(--control-sm);
+    padding-inline: var(--space-1);
+  }
+}
+
+@media (max-height: 540px) {
+  .welcome__head {
+    gap: var(--space-1);
+  }
+
+  .welcome .panel__head,
+.welcome .panel__foot {
+  flex: none;
+}
+
+.welcome .panel__title {
+    font-size: var(--size-lg);
+  }
+
+  .welcome .panel__subtitle {
+    font-size: var(--size-sm);
+  }
+
+  .welcome .panel:has(.welcome__cloud) .panel__subtitle,
+  .welcome .panel:has(.welcome__line) .panel__subtitle {
+    display: none;
+  }
+
+  .welcome__part.welcome__line {
+    padding-top: var(--space-2);
+  }
+
+  .welcome__line :is(.welcome__label, .welcome__hint) {
+    font-size: var(--size-sm);
+  }
+
+  .welcome__line .choice-row {
+    gap: 0;
+  }
+
+  .welcome__line .button {
+    padding-inline: var(--space-2);
+  }
+
+  .welcome__app {
+    padding-block: 0;
+  }
+
+  .welcome__cloud {
+    gap: var(--space-1);
+  }
+
+  .welcome .option-card {
+    gap: var(--space-1);
+    padding: var(--space-2);
+  }
 }
 
 /* ---------- Providers: grouped lines that open one at a time ---------- */

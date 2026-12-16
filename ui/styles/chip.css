@@ -33,12 +33,13 @@
 }
 
 .chip--removable {
-  padding-right: calc((var(--control-sm) - var(--control-xs)) / 2);
+  --remove-size: max(var(--control-xs), var(--space-5));
+  padding-right: calc((var(--control-sm) - var(--remove-size)) / 2);
 }
 
 .chip .button {
-  width: var(--control-xs);
-  height: var(--control-xs);
+  width: var(--remove-size);
+  height: var(--remove-size);
   border-radius: var(--radius-xs);
 }
 

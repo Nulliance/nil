@@ -877,6 +877,14 @@ fn LocalServerRow(store: Store, open: RwSignal<Option<String>>) -> impl IntoView
         })
     });
 
+    Effect::new(move |previous: Option<()>| {
+        protocol.track();
+        local_url.track();
+        local_key.track();
+        if previous.is_some() {
+            store.invalidate_check(LOCAL_KEY);
+        }
+    });
     let local_check = Memo::new(move |_| store.check_status(LOCAL_KEY));
     let state = Signal::derive(move || {
         if let Some(check) = local_check.get() {
@@ -959,6 +967,7 @@ fn LocalServerRow(store: Store, open: RwSignal<Option<String>>) -> impl IntoView
                     label="Test & refresh models"
                     size=Size::Small
                     icon=Glyph::Refresh
+                    disabled=Signal::derive(move || state.get() == State::Working || local_url_error.get().is_some())
                     on_press=test_local
                 />
             </div>
@@ -1024,6 +1033,7 @@ fn ProviderRow(
                     .is_some_and(|p| p.enabled != en || p.api_key != key || p.base_url != url)
             });
             if changed {
+                store.invalidate_check(&id);
                 store.settings.update(|s| {
                     if let Some(p) = s.providers.iter_mut().find(|p| p.id == id) {
                         p.enabled = en;
@@ -1165,7 +1175,7 @@ fn ProviderRow(
                     label=if program { "Check" } else { "Test connection" }
                     size=Size::Small
                     icon=Glyph::Refresh
-                    disabled=Signal::derive(move || !enabled.get() || (!program && !has_key.get()))
+                    disabled=Signal::derive(move || !enabled.get() || state.get() == State::Working || url_error.get().is_some() || (!program && !has_key.get()))
                     on_press=test
                 />
             </div>

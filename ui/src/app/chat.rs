@@ -253,29 +253,33 @@ pub fn ChatView(store: Store, frame: Frame, id: u32) -> impl IntoView {
     });
 
     // What is being written, answered, edited, and the message a menu is open on
-    let draft = RwSignal::new(String::new());
-    let replying = RwSignal::new(None::<u32>);
-    // Words picked out of a reply, which are what is being answered
-    let quoting = RwSignal::new(None::<String>);
-    let editing = RwSignal::new(None::<u32>);
+    let writing = frame.drafts.for_session(id);
+    let draft = writing.text;
+    let replying = writing.replying;
+    let quoting = writing.quoting;
+    let editing = writing.editing;
     let menu = RwSignal::new(None::<Picked>);
     let answer_to = Callback::new(move |entry: u32| {
         if editing.get_untracked().is_some() {
-            editing.set(None);
-            draft.set(String::new());
+            store.toast("Save or cancel your edit before replying.", false);
+            return;
         }
         quoting.set(None);
         replying.set(Some(entry));
     });
     let answer_words = Callback::new(move |(entry, words): (u32, String)| {
         if editing.get_untracked().is_some() {
-            editing.set(None);
-            draft.set(String::new());
+            store.toast("Save or cancel your edit before replying.", false);
+            return;
         }
         quoting.set(Some(words));
         replying.set(Some(entry));
     });
     let edit_entry = Callback::new(move |entry: u32| {
+        if writing.occupied() {
+            store.toast("Finish your draft before editing another message.", false);
+            return;
+        }
         let said = untrack(|| {
             store.read(id, |s| match s.entry(entry).map(|e| &e.kind) {
                 Some(Kind::Said { text, .. }) => Some(text.clone()),
@@ -323,10 +327,14 @@ pub fn ChatView(store: Store, frame: Frame, id: u32) -> impl IntoView {
         submission
     };
     let send = Callback::new(move |submission: Submission| {
-        let edit_target = editing
-            .get_untracked()
-            .filter(|&entry| untrack(|| store.words(id, entry)).is_some());
+        let edit_target = editing.get_untracked();
         editing.set(None);
+        if edit_target.is_some_and(|entry| untrack(|| store.words(id, entry)).is_none()) {
+            // A removed message must never turn Save edit into a new send.
+            draft.set(submission.text);
+            store.toast("The original message is gone. Your edit is now a draft.", true);
+            return;
+        }
         match edit_target {
             Some(entry) => store.rewrite(id, entry, submission.text),
             None => {
@@ -556,7 +564,7 @@ pub fn ChatView(store: Store, frame: Frame, id: u32) -> impl IntoView {
             class:is-showing-work=move || reviewing.get()
             on:nilshowconversation=move |_: web_sys::Event| showing.choose_side(Side::Talk)
         >
-            <section class="talk" aria-label="Conversation">
+            <section class="talk" data-active=move || (frame.view.get() == View::Chat && store.current_chat.get() == id).then_some("") aria-label="Conversation">
                 <div class="thread" node_ref=scroll on:scroll=on_scroll>
                     <div class="thread__column" aria-live="polite">
                         <For
@@ -622,13 +630,23 @@ pub fn ChatView(store: Store, frame: Frame, id: u32) -> impl IntoView {
                                             store.send_queued_now(id, qid);
                                         });
                                         let edit_item = Callback::new(move |()| {
+                                            if writing.occupied() {
+                                                store.toast("Finish your draft before editing a queued message.", false);
+                                                return;
+                                            }
                                             if let Some(removed) = store.cancel_queued(id, qid) {
                                                 let (words, answer) = unquoted(&removed.text);
                                                 quoting.set(words);
                                                 draft.set(answer.to_string());
-                                                if removed.reply_to.is_some() {
-                                                    replying.set(removed.reply_to);
-                                                }
+                                                writing.attachments.files.set(removed.files);
+                                                replying.set(removed.reply_to);
+                                                request_animation_frame(move || {
+                                                    if let Ok(Some(active)) = document().query_selector(
+                                                        ".talk[data-active] .composer__input"
+                                                    ) {
+                                                        let _ = active.unchecked_into::<web_sys::HtmlElement>().focus();
+                                                    }
+                                                });
                                             }
                                         });
                                         let remove_item = Callback::new(move |()| {
@@ -706,6 +724,9 @@ pub fn ChatView(store: Store, frame: Frame, id: u32) -> impl IntoView {
                             working=working
                             model=store.model_choice(None)
                             draft=draft
+                            attachments=writing.attachments
+                            editing=Signal::derive(move || editing.get().is_some())
+                            active=Signal::derive(move || frame.view.get() == View::Chat && store.current_chat.get() == id)
                             context=context
                             commands=slash_commands
                             on_command=on_command

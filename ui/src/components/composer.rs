@@ -26,6 +26,23 @@ pub struct Submission {
     pub files: Vec<String>,
 }
 
+/// File state is bound to the same draft as the text. Background imports use
+/// the Arc handles so they can finish even if the original view is evicted.
+#[derive(Clone, Copy, Default)]
+pub struct Attachments {
+    pub files: RwSignal<Vec<String>>,
+    pub pending: RwSignal<usize>,
+    pub failed: RwSignal<bool>,
+}
+
+fn append_paths(existing: &mut Vec<String>, paths: Vec<String>) {
+    for path in paths {
+        if !path.trim().is_empty() && !existing.contains(&path) {
+            existing.push(path);
+        }
+    }
+}
+
 /// A slash command offered when typing `/` at the start of the composer.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SlashCommand {
@@ -88,6 +105,11 @@ pub fn Composer(
     /// The text being written, where something else needs to set it.
     #[prop(optional)]
     draft: Option<RwSignal<String>>,
+    #[prop(optional)] attachments: Attachments,
+    /// Rewriting a sent message changes words only, never its files.
+    #[prop(into, optional)] editing: Signal<bool>,
+    /// A cached, hidden composer must not keep the microphone open.
+    #[prop(into, optional)] active: Option<Signal<bool>>,
     /// What the next message answers or changes: a heading and a line of it.
     #[prop(into, optional)]
     context: Signal<Option<(String, String)>>,
@@ -125,7 +147,8 @@ pub fn Composer(
     let send_on_enter = send_on_enter.unwrap_or_else(|| Signal::stored(true));
     let draft = draft.unwrap_or_else(|| RwSignal::new(String::new()));
     // Full OS paths when picked via Tauri `pick_files`, or filenames in browser preview.
-    let files = RwSignal::new(Vec::<String>::new());
+    let Attachments { files, pending, failed } = attachments;
+    let importing = Memo::new(move |_| pending.get() > 0);
     let dropping = RwSignal::new(false);
 
     let root = NodeRef::<html::Div>::new();
@@ -138,8 +161,10 @@ pub fn Composer(
     let marked = RwSignal::new(0usize);
     let waved = RwSignal::new(false);
 
-    let empty =
-        Memo::new(move |_| draft.with(|d| d.trim().is_empty()) && files.with(Vec::is_empty));
+    let empty = Memo::new(move |_| {
+        importing.get() || failed.get()
+            || (draft.with(|d| d.trim().is_empty()) && files.with(Vec::is_empty))
+    });
 
     let focus_input = move || {
         if let Some(el) = input.get_untracked() {
@@ -250,11 +275,19 @@ pub fn Composer(
     });
     on_cleanup(cancel_voice);
 
-    // Opening any conversation (a new chat, a chat, a bot or a group) puts the
-    // keyboard in the box, so typing can start at once. Each of those views is
-    // built afresh when it opens, so this runs every time one is opened.
+    // Hidden pages stay mounted. Release a microphone on navigation rather
+    // than waiting for cache eviction, and never put focus in a hidden field.
     Effect::new(move |_| {
-        request_animation_frame(move || {
+        if active.is_some_and(|a| !a.get()) {
+            dropping.set(false);
+            if matches!(voice.get_untracked(), Voice::Asking | Voice::Listening) {
+                cancel_voice();
+            }
+            return;
+        }
+        // Wait only for reactive DOM updates. A delayed animation frame can
+        // otherwise steal focus back from a search field the user just chose.
+        leptos::leptos_dom::helpers::queue_microtask(move || {
             if let Some(el) = input.try_get_untracked().flatten() {
                 let _ = el.focus();
             }
@@ -318,7 +351,7 @@ pub fn Composer(
 
     // Slash commands that finish a leading `/` in the draft
     let suggested_cmds = Memo::new(move |_| {
-        if waved.get() {
+        if editing.get() || waved.get() {
             return Vec::new();
         }
         let needle = draft.with(|draft| {
@@ -392,7 +425,10 @@ pub fn Composer(
     };
 
     let submit_with = move |forced: Option<BusySendMode>| {
-        if let Some(cb) = on_command {
+        if importing.get_untracked() || failed.get_untracked() {
+            return;
+        }
+        if let Some(cb) = on_command.filter(|_| !editing.get_untracked()) {
             let trimmed = draft.with_untracked(|d| d.trim().to_string());
             if let Some(cmd_name) = trimmed.strip_prefix('/') {
                 if let Some(found) = commands
@@ -405,7 +441,7 @@ pub fn Composer(
                 }
             }
         }
-        let is_working = working.get_untracked();
+        let is_working = working.get_untracked() && !editing.get_untracked();
         if is_working && on_queue.is_none() && on_steer.is_none() {
             return;
         }
@@ -549,7 +585,13 @@ pub fn Composer(
     };
 
     let attach = Callback::new(move |()| {
+        if editing.get_untracked() {
+            return;
+        }
         if backend::is_tauri() {
+            let files = ArcRwSignal::from(files);
+            let pending = ArcRwSignal::from(pending);
+            pending.update(|n| *n += 1);
             let picker_fallback = picker;
             wasm_bindgen_futures::spawn_local(async move {
                 match backend::invoke::<_, Vec<String>>(
@@ -559,13 +601,7 @@ pub fn Composer(
                 .await
                 {
                     Ok(paths) if !paths.is_empty() => {
-                        files.update(|existing| {
-                            for path in paths {
-                                if !path.trim().is_empty() && !existing.contains(&path) {
-                                    existing.push(path);
-                                }
-                            }
-                        });
+                        files.update(|existing| append_paths(existing, paths));
                     }
                     Ok(_) => {}
                     Err(_) => {
@@ -575,6 +611,7 @@ pub fn Composer(
                         }
                     }
                 }
+                pending.update(|n| *n -= 1);
             });
         } else if let Some(el) = picker.get_untracked() {
             el.click();
@@ -583,24 +620,23 @@ pub fn Composer(
 
     let on_dragover = move |event: ev::DragEvent| {
         event.prevent_default();
-        dropping.set(true);
+        dropping.set(!editing.get_untracked());
     };
     let on_dragleave = move |_event: ev::DragEvent| {
         dropping.set(false);
     };
     let add_paths = move |paths: Vec<String>| {
-        files.update(|existing| {
-            for path in paths {
-                if !path.trim().is_empty() && !existing.contains(&path) {
-                    existing.push(path);
-                }
-            }
-        });
+        if !editing.get_untracked() {
+            files.update(|existing| append_paths(existing, paths));
+        }
     };
     // Files handed to the page itself, by a paste or a drop. The desktop app
     // keeps each on disk, so it can be attached; the browser preview can only
     // name them.
     let take_files = move |list: web_sys::FileList| {
+        if editing.get_untracked() {
+            return;
+        }
         let picked: Vec<web_sys::File> = (0..list.length()).filter_map(|i| list.get(i)).collect();
         for file in picked {
             let raw = file.name();
@@ -611,10 +647,18 @@ pub fn Composer(
                 raw
             };
             if backend::is_tauri() {
+                let files = ArcRwSignal::from(files);
+                let pending = ArcRwSignal::from(pending);
+                let failed = ArcRwSignal::from(failed);
+                pending.update(|n| *n += 1);
                 wasm_bindgen_futures::spawn_local(async move {
-                    if let Ok(path) = keep_file(file, name).await {
-                        add_paths(vec![path]);
+                    match keep_file(file, name).await {
+                        Ok(path) if !path.is_empty() => {
+                            files.update(|existing| append_paths(existing, vec![path]));
+                        }
+                        _ => failed.set(true),
                     }
+                    pending.update(|n| *n -= 1);
                 });
             } else {
                 add_paths(vec![name]);
@@ -643,17 +687,26 @@ pub fn Composer(
     // The desktop window takes dropped files itself, with their real paths. A
     // drop goes to the composer it lands on, or to the only one there is.
     let lands_here = move |detail: &JsValue| -> bool {
-        let only = document()
-            .query_selector_all(".composer")
-            .map_or(true, |all| all.length() <= 1);
-        if only {
+        let Some(el) = root.get_untracked() else { return false };
+        let rect = el.get_bounding_client_rect();
+        if rect.width() <= 0.0 || rect.height() <= 0.0 || editing.get_untracked() {
+            return false;
+        }
+        // Cached pages also contain composers. Only count the visible ones.
+        let visible = document().query_selector_all(".composer").ok().map(|all| {
+            (0..all.length())
+                .filter_map(|i| all.get(i)?.dyn_into::<web_sys::Element>().ok())
+                .filter(|el| el.client_width() > 0 && el.client_height() > 0)
+                .take(2)
+                .count()
+        });
+        if visible == Some(1) {
             return true;
         }
         let read = |key: &str| Reflect::get(detail, &key.into()).ok().and_then(|v| v.as_f64());
-        let (Some(x), Some(y), Some(el)) = (read("x"), read("y"), root.get_untracked()) else {
+        let (Some(x), Some(y)) = (read("x"), read("y")) else {
             return false;
         };
-        let rect = el.get_bounding_client_rect();
         x >= rect.left() && x <= rect.right() && y >= rect.top() && y <= rect.bottom()
     };
     let listeners = StoredValue::new_local(Vec::<WindowListenerHandle>::new());
@@ -663,6 +716,7 @@ pub fn Composer(
             dropping.set(!detail.is_null() && lands_here(&detail));
         });
         let drop = window_event_listener_untyped(backend::FILE_DROP, move |event| {
+            dropping.set(false);
             let detail = event.unchecked_ref::<web_sys::CustomEvent>().detail();
             if !lands_here(&detail) {
                 return;
@@ -833,8 +887,30 @@ pub fn Composer(
                     />
                 </div>
             </Show>
-            <Show when=move || !files.with(Vec::is_empty)>
+            <Show when=move || importing.get() || failed.get() || !files.with(Vec::is_empty)>
                 <div class="composer__attachments">
+                    <Show when=move || importing.get() || failed.get()>
+                        <div class="composer__transfer" role="status">
+                            {move || if failed.get() {
+                                "A file couldn’t be attached. Dismiss this message to try again."
+                            } else {
+                                "Attaching files…"
+                            }}
+                            <Show when=move || failed.get()>
+                                <Button
+                                    label="Dismiss attachment error"
+                                    size=Size::Small
+                                    icon=Glyph::Close
+                                    icon_only=true
+                                    tone=Tone::Quiet
+                                    on_press=Callback::new(move |()| {
+                                        failed.set(false);
+                                        focus_input();
+                                    })
+                                />
+                            </Show>
+                        </div>
+                    </Show>
                     <Show when=move || { files.with(Vec::len) > 1 }>
                         <span class="composer__count" role="status">
                             {move || format!("{} files", files.with(Vec::len))}
@@ -924,6 +1000,7 @@ pub fn Composer(
                         tone=Tone::Quiet
                         icon=Glyph::Attach
                         icon_only=true
+                        disabled=editing
                         on_press=attach
                     />
                     <Button
@@ -945,7 +1022,7 @@ pub fn Composer(
                 {(!compact).then(|| view! {
                     <ModelPicker choice=model on_close=Callback::new(move |()| focus_input()) />
                 })}
-                <span class="composer__detail">{move || detail.get()}</span>
+                <span class="composer__detail" title=move || detail.get()>{move || detail.get()}</span>
                 {compact.then(|| view! {
                     <span class="composer__emoji" node_ref=smile>
                         <Button
@@ -959,10 +1036,10 @@ pub fn Composer(
                 })}
                 <span class="composer__send">
                     <Show
-                        when=move || working.get()
+                        when=move || working.get() && !editing.get()
                         fallback=move || view! {
                             <Button
-                                label="Send"
+                                label=Signal::derive(move || if editing.get() { "Save edit" } else { "Send" }.to_string())
                                 tone=Tone::Primary
                                 icon=Glyph::Send
                                 icon_only=true

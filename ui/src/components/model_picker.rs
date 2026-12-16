@@ -285,9 +285,13 @@ fn ModelList(choice: ModelChoice, on_done: Callback<()>) -> impl IntoView {
     let query = RwSignal::new(String::new());
     let searching = Memo::new(move |_| !query.with(|q| q.trim().is_empty()));
 
-    // Opens on the favorites if there are any, and else where the chosen one is
+    // A filtered catalog (e.g. during setup) can exclude every favorite.
+    // Land on the current provider rather than opening a blank list.
     let start = untrack(|| {
-        if choice.favorites.with(Vec::is_empty) {
+        let favorites_available = choice.favorites.with(|favorites| {
+            choice.models.with(|models| models.iter().any(|m| favorites.contains(&m.id)))
+        });
+        if !favorites_available {
             let own = choice.current().provider.name;
             providers.with(|all| {
                 all.iter()
