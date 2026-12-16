@@ -971,9 +971,58 @@ fn record_and_emit_diff(
     });
 }
 
+fn common_diff_edges<'a>(old: &'a str, new: &'a str) -> (&'a str, &'a str) {
+    // Skip equal blocks without visiting each short line in a large file. A
+    // block may end mid-character; only ever slice text immediately after LF.
+    const CHUNK: usize = 256;
+    let a = old.as_bytes();
+    let b = new.as_bytes();
+    let len = a.len().min(b.len());
+    if len < CHUNK {
+        return (old, new);
+    }
+    let mut prefix = 0;
+    while prefix + CHUNK <= len && a[prefix..prefix + CHUNK] == b[prefix..prefix + CHUNK] {
+        prefix += CHUNK;
+    }
+    while prefix < len && a[prefix] == b[prefix] {
+        prefix += 1;
+    }
+    if prefix == a.len() && prefix == b.len() {
+        return ("", "");
+    }
+    let start = a[..prefix]
+        .iter()
+        .rposition(|&c| c == b'\n')
+        .map_or(0, |i| i + 1);
+    let (old, new) = (&old[start..], &new[start..]);
+
+    let matched = old
+        .as_bytes()
+        .rchunks_exact(CHUNK)
+        .zip(new.as_bytes().rchunks_exact(CHUNK))
+        .take_while(|(a, b)| a == b)
+        .count()
+        * CHUNK;
+    // Prefix wins for repeated lines. When the first byte difference is just
+    // line endings, leave the remaining comparison to str::lines below.
+    if matched == 0 || old.lines().next() == new.lines().next() {
+        return (old, new);
+    }
+    let Some(line_end) = old.as_bytes()[old.len() - matched..]
+        .iter()
+        .position(|&c| c == b'\n')
+    else {
+        return (old, new);
+    };
+    let tail = matched - line_end - 1;
+    (&old[..old.len() - tail], &new[..new.len() - tail])
+}
+
 pub fn compute_simple_diff(old: &str, new: &str) -> (Vec<String>, Vec<String>) {
     // Only a short preview is displayed. Walk in from both ends instead of
     // building two file-sized line indexes for a one-line change.
+    let (old, new) = common_diff_edges(old, new);
     let mut before = old.lines().peekable();
     let mut after = new.lines().peekable();
     while before.peek().is_some() && before.peek() == after.peek() {
@@ -3426,6 +3475,40 @@ mod tests {
         let (_, added) = compute_simple_diff("", &long);
         assert_eq!(added.len(), 16);
         assert_eq!(added[15], "15");
+    }
+
+    #[test]
+    fn diff_fast_path_preserves_line_endings_unicode_and_prefix_precedence() {
+        // Keep the indexed definition independent of chunk alignment and utf8.
+        let prefix = "café 猫\r\n".repeat(80);
+        let suffix = "😀\nλ\r\n".repeat(80);
+        for offset in [0, 1, 254, 255, 256, 257, 511] {
+            let pad = "x".repeat(offset);
+            for (from, to) in [
+                ("α", "β"),
+                ("x\n", ""),
+                ("", "x\r\n"),
+                ("a\r\na\nb\n", "a\na\na\nb\n"),
+                ("a\r\n", "a\n"),
+                ("a\n\r", "a\r\n"),
+                ("\n", "\n"),
+            ] {
+                let old = format!("{prefix}{pad}{from}{suffix}");
+                let new = format!("{prefix}{pad}{to}{suffix}");
+                let a: Vec<_> = old.lines().collect();
+                let b: Vec<_> = new.lines().collect();
+                let start = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+                let end = a[start..]
+                    .iter()
+                    .rev()
+                    .zip(b[start..].iter().rev())
+                    .take_while(|(x, y)| x == y)
+                    .count();
+                let (removed, added) = compute_simple_diff(&old, &new);
+                assert_eq!(removed, a[start..a.len() - end]);
+                assert_eq!(added, b[start..b.len() - end]);
+            }
+        }
     }
 
     #[test]
