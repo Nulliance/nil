@@ -243,7 +243,8 @@
   }
 
   .rail__body {
-    min-height: 92px;
+    /* Leave room for a native scroll track during a narrow WebKit resize. */
+    min-height: 80px;
   }
 
   .rail__group,
