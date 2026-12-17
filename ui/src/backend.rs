@@ -1295,6 +1295,10 @@ pub struct BootstrapState {
     /// own above it, and above every id here, so that the two never hand out
     /// an id already in use.
     pub next_id: u32,
+    /// Sessions with an active backend run at bootstrap time so a reloaded UI
+    /// restores their working state and Stop controls immediately.
+    #[serde(default)]
+    pub active_sessions: Vec<u32>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1343,6 +1347,8 @@ pub struct SessionDto {
     pub title: String,
     pub workspace: String,
     pub when: String,
+    #[serde(default)]
+    pub updated_at: Option<i64>,
     pub files: Vec<String>,
     pub entries: Vec<EntryDto>,
     pub plan: Vec<PlanStepDto>,

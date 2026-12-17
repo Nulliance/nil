@@ -136,11 +136,11 @@
 .composer__input {
   grid-area: 1 / 1;
   min-width: 0;
-  min-height: 44px;
-  padding: var(--space-2) var(--space-2);
+  min-height: 54px;
+  padding: var(--space-2) var(--space-3);
   font-family: var(--font-text);
   font-size: var(--size-lg);
-  line-height: 22px;
+  line-height: 23px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -170,7 +170,7 @@
 @container main (max-width: 340px) {
   .composer__grow::after,
   .composer__input {
-    min-height: calc(44px + var(--space-4));
+    min-height: calc(54px + var(--space-4));
   }
 }
 

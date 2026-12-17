@@ -436,6 +436,15 @@ pub fn ChatView(store: Store, frame: Frame, id: u32) -> impl IntoView {
 
     view! {
         <Header title=title subtitle=subtitle>
+            <Show when=move || working.get()>
+                <Button
+                    label="Stop"
+                    tone=Tone::Working
+                    size=Size::Small
+                    icon=Glyph::Stop
+                    on_press=stop
+                />
+            </Show>
             <Show when=move || has_work.get()>
                 <span class="header__anchor" node_ref=work_switch><Button
                     label="Work"

@@ -50,13 +50,13 @@
 }
 
 .row__title {
-  line-height: 18px;
+  line-height: 20px;
 }
 
 .row__meta {
   color: var(--ink-3);
   font-size: var(--size-xs);
-  line-height: 15px;
+  line-height: 17px;
 }
 
 .row:hover,

@@ -282,7 +282,7 @@ fn start_background_job(
             cron,
         } => {
             let now = Local::now();
-            let last_run = now.format("Today %H:%M").to_string();
+            let last_run = crate::state::AppState::format_stamp(now);
             let next = scheduler::describe_next_run(&cron, now);
             let note_id = state.next_id();
             let prompt_id = state.next_id();
@@ -308,7 +308,7 @@ fn start_background_job(
                     s.entries.push(Arc::new(EntryDto {
                         id: note_id,
                         body: EntryKindDto::Routine { name: name.clone() },
-                        at: Some("Now".into()),
+                        at: Some(crate::state::AppState::format_stamp(Local::now())),
                         read: true,
                         from: Some(bot_id),
                         reactions: Vec::new(),
@@ -367,7 +367,7 @@ fn start_background_job(
                     s.entries.push(Arc::new(EntryDto {
                         id: handoff_id,
                         body: EntryKindDto::Handoff { from: from_bot },
-                        at: Some("Now".into()),
+                        at: Some(crate::state::AppState::format_stamp(Local::now())),
                         read: true,
                         from: Some(target_bot),
                         reactions: Vec::new(),
@@ -567,7 +567,7 @@ pub fn spawn_session_turn(
                             text: next_q.text,
                             files: next_q.files,
                         },
-                        at: Some("Now".into()),
+                        at: Some(crate::state::AppState::format_stamp(Local::now())),
                         read: true,
                         from: None,
                         reactions: Vec::new(),
@@ -987,7 +987,7 @@ async fn run_single_turn(
                         text: steered.text.clone(),
                         files: steered.files.clone(),
                     },
-                    at: Some("Now".into()),
+                    at: Some(crate::state::AppState::format_stamp(Local::now())),
                     read: true,
                     from: None,
                     reactions: Vec::new(),

@@ -459,7 +459,7 @@ fn Shell(store: Store, frame: Frame, appearance: Appearance) -> impl IntoView {
             <div class="app__sidebar">
                 <div class="app__nav-toggle">
                     <Button label=Signal::derive(move || if nav_closed.get() { "Show navigation".to_string() } else { "Hide navigation".to_string() })
-                        size=Size::Small tone=Tone::Quiet icon=Glyph::Sidebar icon_only=true on_press=toggle_nav />
+                        tone=Tone::Quiet icon=Glyph::Sidebar icon_only=true on_press=toggle_nav />
                 </div>
                 <nav class="app__nav" aria-label="Places">
                     <Rail store=store frame=frame />

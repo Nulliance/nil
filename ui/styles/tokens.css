@@ -197,12 +197,12 @@
   --radius-round: 50%;
 
   /* ---------- Sizes ---------- */
-  --control-md: 34px;
-  --control-sm: 28px;
+  --control-md: 36px;
+  --control-sm: 30px;
   --control-xs: 22px; /* a control inside a small control */
-  --icon-lg: 18px; /* an icon that leads, over a name */
-  --icon-md: 15px;
-  --icon-sm: 13px;
+  --icon-lg: 19px; /* an icon that leads, over a name */
+  --icon-md: 16px;
+  --icon-sm: 14px;
   --icon-stroke: 1.5px;
   --lamp-long: 14px;
   --lamp-thick: 4px;
@@ -211,8 +211,8 @@
   --mark-sm: 8px; /* a dot on an icon */
 
   /* ---------- Measure ---------- */
-  --width-page: 960px; /* every page, so nothing shifts between tabs */
-  --width-read: 720px; /* every conversation */
+  --width-page: 1240px; /* every page, so nothing shifts between tabs */
+  --width-read: 820px; /* every conversation */
   --scrollbar: 10px; /* the one scrollbar's thickness, room kept for it */
 
   /* ---------- Type ---------- */
@@ -221,14 +221,14 @@
   --font-mono: "Geist Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
   --font-emoji: "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif;
 
-  --size-control: 13px; /* button labels */
-  --size-control-sm: 12px;
-  --size-xs: 11.5px; /* mono labels */
-  --size-sm: 12.5px; /* hints */
-  --size-md: 14px; /* body */
-  --size-lg: 15px; /* what the person types */
-  --size-xl: 17px; /* page headings */
-  --size-logo: 31px;
+  --size-control: 13.5px; /* button labels */
+  --size-control-sm: 12.5px;
+  --size-xs: 12px; /* mono labels */
+  --size-sm: 13.5px; /* hints */
+  --size-md: 14.5px; /* body */
+  --size-lg: 15.5px; /* what the person types */
+  --size-xl: 20px; /* page headings */
+  --size-logo: 34px;
   --size-heading: var(--size-xl);
   --size-emoji: 20px;
   --size-display: clamp(30px, 5vw, 44px);

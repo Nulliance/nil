@@ -80,8 +80,8 @@ pub fn state_word(state: State) -> &'static str {
 /// Cards are redrawn when the state changes, so give them it as part of the key.
 #[component]
 pub fn SessionCard(store: Store, frame: Frame, id: u32, state: State) -> impl IntoView {
-    let (bot, group, when) =
-        untrack(|| store.read(id, |s| (s.bot, s.group.is_some(), s.when.clone())));
+    let (bot, group) = untrack(|| store.read(id, |s| (s.bot, s.group.is_some())));
+    let when = Memo::new(move |_| store.session_when(id));
     // A bot or group goes by its name; a chat by what it is about (reactive to live renames)
     let title = Signal::derive(move || match bot {
         Some(bot) => store.bot_name(bot),
@@ -136,7 +136,12 @@ pub fn SessionCard(store: Store, frame: Frame, id: u32, state: State) -> impl In
             view! { <Button label="Stop" tone=Tone::Working size=Size::Small on_press=stop /> }
                 .into_any()
         }
-        State::Idle => view! { <span class="card__when">{when.clone()}</span> }.into_any(),
+        State::Idle => view! {
+            <Show when=move || !when.with(String::is_empty)>
+                <span class="card__when">{move || when.get()}</span>
+            </Show>
+        }
+        .into_any(),
     };
 
     view! {

@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use chrono::Local;
+use chrono::{Datelike, DateTime, Local, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -68,6 +68,7 @@ impl Default for PersistedState {
             web_freely: settings.permissions.web_freely,
             skill_enabled: skill_flags,
         };
+        let now_ts = Utc::now().timestamp();
         let bot_session = SessionDto {
             id: 11,
             bot: Some(1),
@@ -75,7 +76,8 @@ impl Default for PersistedState {
             group_members: Vec::new(),
             title: "Atlas".into(),
             workspace: ws.clone(),
-            when: "Today".into(),
+            when: "Just now".into(),
+            updated_at: Some(now_ts),
             files: Vec::new(),
             entries: Vec::new(),
             plan: Vec::new(),
@@ -93,6 +95,7 @@ impl Default for PersistedState {
             title: "New chat".into(),
             workspace: ws,
             when: "Just now".into(),
+            updated_at: Some(now_ts),
             files: Vec::new(),
             entries: Vec::new(),
             plan: Vec::new(),
@@ -113,6 +116,7 @@ impl Default for PersistedState {
                 skills,
                 primary_bot: Some(1),
                 next_id: 0,
+                active_sessions: Vec::new(),
             },
             next_id: 2000,
             file_snapshots: HashMap::new(),
@@ -803,6 +807,15 @@ impl AppState {
             .contains_key(&session_id)
     }
 
+    pub fn active_run_sessions(&self) -> Vec<u32> {
+        self.runs
+            .lock()
+            .expect("runs mutex poisoned")
+            .keys()
+            .copied()
+            .collect()
+    }
+
     pub fn cancel_run(&self, session_id: u32) -> Option<BackgroundJob> {
         let mut runs = self.runs.lock().expect("runs mutex poisoned");
         if let Some(active) = runs.remove(&session_id) {
@@ -1008,10 +1021,42 @@ impl AppState {
                 .find(|s| s.id == session_id)
             {
                 session.entries.push(Arc::new(entry));
+                session.updated_at = Some(Utc::now().timestamp());
                 session.when = "Just now".into();
             }
         }
         self.save();
+    }
+
+    pub fn format_stamp(now: DateTime<Local>) -> String {
+        format!("{} {}, {}", now.format("%b"), now.day(), now.format("%H:%M"))
+    }
+
+    pub fn format_relative_when(updated_at: i64, now: DateTime<Local>) -> String {
+        let diff = now.timestamp().saturating_sub(updated_at);
+        if diff < 60 {
+            return "Just now".into();
+        }
+        if diff < 3600 {
+            return format!("{}m ago", diff / 60);
+        }
+        let Some(dt) = Local.timestamp_opt(updated_at, 0).single() else {
+            return format!("{}h ago", diff / 3600);
+        };
+        let today = now.date_naive();
+        let date = dt.date_naive();
+        let days = today.signed_duration_since(date).num_days();
+        if days == 0 {
+            format!("{}h ago", (diff / 3600).max(1))
+        } else if days == 1 {
+            "Yesterday".into()
+        } else if days > 1 && days < 7 {
+            format!("{days}d ago")
+        } else if dt.year() == now.year() {
+            format!("{} {}", dt.format("%b"), dt.day())
+        } else {
+            format!("{} {}, {}", dt.format("%b"), dt.day(), dt.year())
+        }
     }
 
     pub fn record_work_log(&self, bot_id: Option<u32>, what: impl Into<String>) {

@@ -7,7 +7,7 @@
 /* ---------- Window: the app's own title bar over whatever is shown ---------- */
 
 .window {
-  --titlebar: calc(var(--control-md) + var(--space-2));
+  --titlebar: calc(var(--control-sm) + var(--space-1));
 
   position: relative;
   height: 100%;
@@ -50,7 +50,7 @@
 }
 
 .app {
-  --rail-actual: clamp(180px, var(--rail-width, 240px), calc(100vw - 420px));
+  --rail-actual: clamp(180px, var(--rail-width, 260px), calc(100vw - 420px));
 
   position: relative;
   display: grid;
@@ -63,8 +63,9 @@
   padding: var(--app-pad);
 }
 
-/* Keep both sides below native window controls. In a wide rail the toggle
-   sits beside the wordmark, not in its own empty row above it. */
+/* Keep both sides flush below the slim title bar so the wordmark, collapsed
+   toggle, and main plate share one clean top edge on every platform. In a wide
+   rail the toggle sits beside the wordmark, not in its own empty row above it. */
 .app__sidebar {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -80,7 +81,10 @@
 }
 
 .app__nav-toggle {
+  position: relative;
+  z-index: 3;
   display: flex;
+  align-items: center;
   justify-content: center;
   padding-bottom: 2px;
 }
@@ -96,14 +100,19 @@
   }
 
   .app:not(.app--nav-closed) .app__nav-toggle {
-    z-index: 3;
     place-self: start end;
-    margin: var(--space-4) var(--space-1) 0 0;
+    margin: var(--space-2) var(--space-1) 0 0;
+    padding-bottom: 0;
   }
 }
 
 .app.app--nav-closed {
-  grid-template-columns: 32px minmax(0, 1fr);
+  grid-template-columns: var(--control-md) minmax(0, 1fr);
+}
+
+.app--nav-closed .app__nav-toggle {
+  align-self: start;
+  padding-bottom: 0;
 }
 
 .app--nav-closed .app__nav {
@@ -190,7 +199,7 @@
   flex-direction: column;
   gap: 2px;
   min-height: 0;
-  padding: var(--space-2) var(--space-1) var(--space-1);
+  padding: 0 var(--space-1) var(--space-1);
   overflow-y: auto;
 }
 
@@ -205,7 +214,7 @@
 }
 
 .rail > .logo {
-  margin: var(--space-1) 0 var(--space-2);
+  margin: 0 0 var(--space-2);
 }
 
 .rail__group,
@@ -260,7 +269,7 @@
   }
 
   .app:not(.app--nav-closed) .app__nav-toggle {
-    margin-top: var(--space-3);
+    margin-top: var(--space-2);
   }
 }
 
@@ -305,7 +314,7 @@
   flex: none;
   align-items: center;
   gap: var(--space-3);
-  padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4);
+  padding: var(--space-3) var(--space-4) var(--space-3) var(--space-5);
   background: var(--fill-seam) bottom / 100% 2px no-repeat;
 }
 
@@ -323,9 +332,9 @@
 }
 
 .head__titles h1 {
-  font-size: var(--size-md);
-  font-weight: var(--weight-medium);
-  line-height: 18px;
+  font-size: var(--size-lg);
+  font-weight: var(--weight-strong);
+  line-height: 20px;
 }
 
 .head__titles p {
@@ -333,7 +342,7 @@
   color: var(--ink-3);
   font-family: var(--font-mono);
   font-size: var(--size-xs);
-  line-height: 16px;
+  line-height: 17px;
 }
 
 /* ---------- Page heading ---------- */
@@ -410,12 +419,12 @@
 /* Every page shares one width, and keeps room for a scrollbar whether or not it
    needs one, so that edges stay put from tab to tab */
 .page {
-  --page-inset: clamp(var(--space-3), 2.5cqi, var(--space-5));
+  --page-inset: clamp(var(--space-4), 3cqi, var(--space-6));
   display: flex;
   flex: 1;
   flex-direction: column;
   align-items: center;
-  gap: var(--space-4);
+  gap: var(--space-5);
   min-height: 0;
   padding: var(--page-inset);
   overflow-y: auto;
@@ -430,17 +439,17 @@
 .page__slot {
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
+  gap: var(--space-5);
 }
 
 .cards {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));
-  gap: var(--space-3);
+  grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr));
+  gap: var(--space-4);
 }
 
 .cards--wide {
-  grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(380px, 100%), 1fr));
 }
 
 .group {
@@ -484,8 +493,8 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: var(--space-1) var(--space-3);
-  padding: var(--space-3) var(--space-4);
+  gap: var(--space-1) var(--space-4);
+  padding: var(--space-4) var(--space-5);
 }
 
 .group[data-sessions] .panel__head {
@@ -524,36 +533,7 @@
   margin-top: var(--space-2);
 }
 
-:root[data-skin="modern"] .group[data-sessions] .panel {
-  border-radius: inherit;
-  box-shadow: none;
-}
-
-:root[data-skin="modern"] .group[data-sessions] .panel:first-of-type {
-  border-top-left-radius: var(--radius-lg);
-  border-top-right-radius: var(--radius-lg);
-}
-
-:root[data-skin="modern"] .group[data-sessions] .panel:last-of-type {
-  border-bottom-left-radius: var(--radius-lg);
-  border-bottom-right-radius: var(--radius-lg);
-}
-
-:root[data-skin="modern"] .group[data-sessions] .panel:not(:focus-within, :hover)::before {
-  content: none;
-}
-
-:root[data-skin="modern"] .group[data-sessions] .panel + .panel {
-  background: var(--fill-seam) top / calc(100% - 2 * var(--space-4)) 2px no-repeat,
-    var(--fill-panel);
-}
-
-:root[data-skin="modern"] .group[data-sessions] .panel__open:focus-visible::after {
-  border-radius: var(--radius-sm);
-  outline-offset: -2px;
-}
-
-:root[data-skin="classic"] .group[data-sessions] .panel + .panel {
+.group[data-sessions] .panel + .panel {
   margin-top: var(--space-2);
 }
 
@@ -639,15 +619,17 @@
 .choice-row:has(.button__swatch) {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  max-width: 420px;
+  gap: var(--space-2);
+  max-width: 460px;
 }
 
 .choice-row:has(.button__swatch) .button {
   justify-content: flex-start;
+  gap: var(--space-2);
   min-width: 0;
   min-height: var(--control-sm);
   height: auto;
-  padding-inline: var(--space-1);
+  padding: var(--space-2) var(--space-3);
   white-space: normal;
   overflow-wrap: anywhere;
   line-height: 1.3;
@@ -688,11 +670,12 @@
 }
 
 .memory__filters .button,
-.form .choice-row .button:not(.button--icon-only),
-.panel__body .choice-row .button:not(.button--icon-only) {
+.form .choice-row:not(:has(.button__swatch)) .button:not(.button--icon-only),
+.panel__body .choice-row:not(:has(.button__swatch)) .button:not(.button--icon-only) {
   max-width: 100%;
   height: auto;
   min-height: var(--control-sm);
+  padding-block: var(--space-1);
   white-space: normal;
   overflow-wrap: anywhere;
   line-height: 1.3;
@@ -709,7 +692,7 @@
   .choice-row--balanced > .button {
     grid-column: span 2;
     min-width: 0;
-    padding-inline: var(--space-1);
+    padding: var(--space-1) var(--space-2);
   }
 
   .choice-row--balanced:has(> :last-child:nth-child(4)) > .button,
@@ -740,7 +723,7 @@
   display: block;
   color: var(--ink-3);
   font-size: var(--size-xs);
-  line-height: 15px;
+  line-height: 17px;
 }
 
 .panel__foot {
@@ -894,9 +877,9 @@
 
 .dash {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) clamp(240px, 30%, 300px);
+  grid-template-columns: minmax(0, 1fr) clamp(280px, 28%, 340px);
   align-items: start;
-  gap: var(--space-5);
+  gap: var(--space-6);
 }
 
 .dash__main {
@@ -909,12 +892,10 @@
 .dash__side {
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
+  gap: var(--space-4);
   min-width: 0;
 }
 
-/* The active queue owns the surface. Keep passive machine/team summaries
-   quieter, separated by the same seams as the navigation. */
 .dashboard .page-head {
   align-items: flex-start;
   gap: var(--space-2);
@@ -928,32 +909,17 @@
   margin-top: 2px;
 }
 
-.dash__side > .panel {
-  padding-block: 0 var(--space-1);
-  background: none;
-  box-shadow: none;
-}
-
 .dash__side .panel__head {
   align-items: center;
-  padding-inline: 0;
 }
 
-.dash__side .panel__titles {
+.dash__side .panel__head:has(.panel__actions) .panel__titles {
   padding-top: 0;
 }
 
-.dash__side .panel__body {
-  padding-inline: 0;
-}
-
-.dash__side .list {
-  margin-inline: 0;
-}
-
 .dash__side .row {
-  gap: var(--space-2);
-  padding: var(--space-1);
+  gap: var(--space-3);
+  padding: var(--space-2);
 }
 
 .dash__side .row__title {
@@ -969,17 +935,7 @@
   white-space: normal;
   overflow-wrap: anywhere;
   font-size: var(--size-control-sm);
-  line-height: 16px;
-}
-
-.dash__side > .panel::before,
-.dash__side > .panel::after {
-  content: none;
-}
-
-.dash__side > .panel + .panel {
-  padding-top: var(--space-2);
-  background: var(--fill-seam) top / 100% 2px no-repeat;
+  line-height: 18px;
 }
 
 .dash__main .panel.is-waiting:not(:focus-within, :hover) {
@@ -992,7 +948,7 @@
   -webkit-line-clamp: unset;
 }
 
-@container main (max-width: 775px) {
+@container main (max-width: 820px) {
   .dash {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -1001,7 +957,7 @@
 /* ---------- A chat: conversation and work ---------- */
 
 .chat {
-  --side-actual: clamp(240px, var(--side-width, 320px), calc(100% - 360px));
+  --side-actual: clamp(240px, var(--side-width, 380px), calc(100% - 360px));
 
   position: relative;
   display: grid;
@@ -1437,7 +1393,7 @@
 }
 
 .messenger.is-detailing {
-  --side-actual: clamp(240px, var(--side-width, 320px), calc(100% - 360px));
+  --side-actual: clamp(240px, var(--side-width, 380px), calc(100% - 360px));
 
   grid-template-columns: minmax(0, 1fr) var(--side-actual);
 }

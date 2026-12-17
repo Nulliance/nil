@@ -6,7 +6,7 @@ use std::{
     sync::Arc,
 };
 
-use chrono::Local;
+use chrono::{Local, Utc};
 use tauri::State;
 use tokio::process::Command;
 
@@ -30,13 +30,23 @@ type Shared = Arc<AppState>;
 pub async fn bootstrap(state: State<'_, Shared>) -> Result<tauri::ipc::Response, String> {
     let state = state.inner().clone();
     let bytes = tokio::task::spawn_blocking(move || {
-        let payload = {
+        let active_sessions = state.active_run_sessions();
+        let now = Local::now();
+        let mut payload = {
             let guard = state.data.lock().expect("state mutex poisoned");
             BootstrapState {
                 next_id: guard.next_id,
+                active_sessions,
                 ..guard.bootstrap.clone()
             }
         };
+        for session in &mut payload.sessions {
+            if let Some(ts) = session.updated_at {
+                session.when = crate::state::AppState::format_relative_when(ts, now);
+            } else if matches!(session.when.as_str(), "Just now" | "Today" | "Now") {
+                session.when.clear();
+            }
+        }
         serde_json::to_vec(&payload).map_err(|e| e.to_string())
     })
     .await
@@ -301,6 +311,7 @@ pub fn create_chat(
                     title: "New chat".into(),
                     workspace,
                     when: "Just now".into(),
+                    updated_at: Some(Utc::now().timestamp()),
                     files: Vec::new(),
                     entries: Vec::new(),
                     plan: Vec::new(),
@@ -348,6 +359,7 @@ pub fn branch_chat(
             id,
             title,
             when: "Just now".into(),
+            updated_at: Some(Utc::now().timestamp()),
             entries: from.entries[..=upto].to_vec(),
             plan: Vec::new(),
             subagents: Vec::new(),
@@ -506,6 +518,7 @@ pub fn send_message(
             }
         }
         session.fault = None;
+        session.updated_at = Some(Utc::now().timestamp());
         session.when = "Just now".into();
         session.entries.push(Arc::new(EntryDto {
             id: entry_id,
@@ -513,7 +526,7 @@ pub fn send_message(
                 text,
                 files,
             },
-            at: Some("Now".into()),
+            at: Some(crate::state::AppState::format_stamp(Local::now())),
             read: false,
             from: targets
                 .as_ref()
@@ -983,7 +996,8 @@ pub fn create_bot(
             group_members: Vec::new(),
             title: name,
             workspace: ws,
-            when: "Today".into(),
+            when: "Just now".into(),
+            updated_at: Some(Utc::now().timestamp()),
             files: Vec::new(),
             entries: Vec::new(),
             plan: Vec::new(),
@@ -1111,7 +1125,8 @@ pub fn create_group(
             group_members: members,
             title: name,
             workspace: ws,
-            when: "Today".into(),
+            when: "Just now".into(),
+            updated_at: Some(Utc::now().timestamp()),
             files: Vec::new(),
             entries: Vec::new(),
             plan: Vec::new(),

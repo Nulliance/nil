@@ -419,7 +419,12 @@ pub fn Palette(store: Store, frame: Frame) -> impl IntoView {
                     Hit::Chat(id) => {
                         let title = Signal::derive(move || store.read(id, |s| s.title.clone()));
                         let meta = Signal::derive(move || {
-                            format!("Chat · {}", store.read(id, |s| s.when.clone()))
+                            let when = store.session_when(id);
+                            if when.is_empty() {
+                                "Chat".to_string()
+                            } else {
+                                format!("Chat · {when}")
+                            }
                         });
                         let state = Signal::derive(move || store.read(id, |s| s.state()));
                         view! {

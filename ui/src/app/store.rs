@@ -260,6 +260,8 @@ pub struct Session {
     pub title: String,
     pub workspace: String,
     pub when: String,
+    /// Unix epoch seconds of the most recent activity in this session.
+    pub updated_at: Option<i64>,
     pub files: Vec<String>,
     pub entries: Vec<Entry>,
     pub plan: Vec<PlanStep>,
@@ -547,6 +549,8 @@ pub struct Store {
     catalog_memo: Memo<Vec<Model>>,
     /// True while hydrating backend bootstrap state so settings aren't written right back to disk.
     hydrating: StoredValue<bool>,
+    /// Current wall-clock epoch seconds, updated every minute so relative timestamps age live.
+    clock: RwSignal<i64>,
 }
 
 /// The sample bots, and the conversation of each.
@@ -658,6 +662,16 @@ impl Store {
             ]
         };
         let hydrating = StoredValue::new(false);
+        let clock = RwSignal::new(now_unix_secs());
+        #[cfg(target_arch = "wasm32")]
+        {
+            leptos::leptos_dom::helpers::set_interval(
+                move || {
+                    let _ = clock.try_set(now_unix_secs());
+                },
+                Duration::from_secs(60),
+            );
+        }
         let store = Self {
             bots: RwSignal::new(Vec::new()),
             sessions: RwSignal::new(initial_sessions),
@@ -689,6 +703,7 @@ impl Store {
             session_ticks: StoredValue::new(HashMap::new()),
             catalog_memo,
             hydrating,
+            clock,
         };
 
         // Debounced settings persistence: skips initial mount & hydrate() so boot fires
@@ -1172,6 +1187,7 @@ impl Store {
                 })
                 .collect()
         });
+        let active_sessions: HashSet<u32> = state.active_sessions.into_iter().collect();
         let sessions: Vec<Session> = owner.with(|| {
             state
                 .sessions
@@ -1335,6 +1351,7 @@ impl Store {
                         title: s.title,
                         workspace: s.workspace,
                         when: s.when,
+                        updated_at: s.updated_at,
                         files: s.files,
                         entries,
                         plan,
@@ -1342,7 +1359,7 @@ impl Store {
                         queue: Vec::new(),
                         background_queue: Vec::new(),
                         active_routine: None,
-                        busy: false,
+                        busy: active_sessions.contains(&s.id),
                         fault: s.fault,
                         usage: s.usage,
                         pinned: s.pinned,
@@ -2421,8 +2438,19 @@ impl Store {
         if !session.is_chat() && !session.entries.iter().any(Entry::is_today) {
             entry.at = Some("Now".into());
         }
+        session.updated_at = Some(now_unix_secs());
+        session.when = "Just now".into();
         session.entries.push(entry);
         id
+    }
+
+    /// Formats a session's last-activity timestamp relative to the live clock.
+    pub fn session_when(&self, id: u32) -> String {
+        let now = self.clock.get();
+        self.read(id, |s| match s.updated_at {
+            Some(ts) => format_when_relative(ts, now, &s.when),
+            None => s.when.clone(),
+        })
     }
 
     /// Adds something a particular bot said or did.
@@ -2490,6 +2518,8 @@ impl Store {
         let title = format!("{} (branch)", from.title);
         let mut branch = blank(branch_id, None, &from.workspace);
         branch.title = title.clone();
+        branch.updated_at = Some(now_unix_secs());
+        branch.when = "Just now".into();
         branch.files = from.files.clone();
         branch.category = from.category.clone();
         branch.entries = from.entries[..=upto].to_vec();
@@ -3379,9 +3409,17 @@ impl Store {
                 });
                 if let Some(block) = showing {
                     block.push(chunk);
+                    if !untrack(|| self.read(session_id, |s| s.busy)) {
+                        self.edit(session_id, |s| {
+                            s.busy = true;
+                            s.fault = None;
+                        });
+                    }
                     return;
                 }
                 self.edit(session_id, |s| {
+                    s.busy = true;
+                    s.fault = None;
                     let block = store.owner.get_value().with(ThinkingStream::new);
                     block.push(chunk);
                     let mut entry = Entry::new(entry_id, Kind::Thinking(block));
@@ -3417,9 +3455,19 @@ impl Store {
                 });
                 if let Some(stream) = showing {
                     stream.push(chunk);
+                    if !untrack(|| self.read(session_id, |s| s.busy)) {
+                        self.edit(session_id, |s| {
+                            s.busy = true;
+                            s.fault = None;
+                        });
+                    }
                     return;
                 }
                 self.edit(session_id, |s| {
+                    s.busy = true;
+                    s.fault = None;
+                    s.updated_at = Some(now_unix_secs());
+                    s.when = "Just now".into();
                     let stream = store.owner.get_value().with(TextStream::new);
                     stream.push(chunk);
                     let mut entry = Entry::new(entry_id, Kind::Streaming(stream));
@@ -3436,11 +3484,25 @@ impl Store {
                 interim,
             } => {
                 self.edit(session_id, |s| {
+                    s.updated_at = Some(now_unix_secs());
+                    s.when = "Just now".into();
                     // Text written before using tools is finished, but the run
                     // goes on, so the chat stays working and can still be stopped
                     if !interim {
                         s.busy = false;
                         s.typing = None;
+                        for entry in &mut s.entries {
+                            match &mut entry.kind {
+                                Kind::Thinking(block) => block.finish(None),
+                                Kind::Steps(steps) => {
+                                    for step in steps.iter_mut().filter(|st| st.state == State::Working) {
+                                        step.state = State::Idle;
+                                        entry.revision += 1;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
                     }
                     if usage.is_some() {
                         s.usage = usage;
@@ -3521,6 +3583,10 @@ impl Store {
                     tool,
                 };
                 self.edit(session_id, |s| {
+                    if working {
+                        s.busy = true;
+                        s.fault = None;
+                    }
                     if let Some(entry) = s.entries.last_mut() {
                         if let Kind::Steps(steps) = &mut entry.kind {
                             if let Some(existing) =
@@ -3615,6 +3681,27 @@ impl Store {
                     s.busy = false;
                     s.typing = None;
                     s.fault = Some(message);
+                    for entry in &mut s.entries {
+                        match &mut entry.kind {
+                            Kind::Thinking(block) => block.stop(),
+                            Kind::Streaming(stream) if stream.is_streaming_untracked() => {
+                                stream.stop();
+                            }
+                            Kind::Plan(plan) => plan.stop(),
+                            Kind::Steps(steps) => {
+                                for step in steps.iter_mut().filter(|st| st.state == State::Working) {
+                                    step.state = State::Fault;
+                                    entry.revision += 1;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    for sa in s.subagents.iter_mut().filter(|a| a.state == State::Working) {
+                        sa.state = State::Fault;
+                        sa.detail = "Stopped on error".into();
+                    }
+                    pause(&mut s.plan);
                 });
             }
             BackendEvent::ScheduleStatus {
@@ -3783,6 +3870,7 @@ impl Store {
                 model,
             } => {
                 self.edit(session_id, |s| {
+                    s.busy = true;
                     if !s.subagents.iter().any(|a| a.id == subagent_id) {
                         s.subagents.push(Subagent {
                             id: subagent_id.clone(),
@@ -3905,6 +3993,10 @@ impl Store {
                     }
                     _ => {}
                 }
+            }
+            for sa in t.subagents.iter_mut().filter(|a| a.state == State::Working) {
+                sa.state = State::Idle;
+                sa.detail = "Stopped".into();
             }
             pause(&mut t.plan);
             store.record(speaker, "Stopped when you asked");
@@ -4376,6 +4468,69 @@ fn next_odd(after: u32) -> u32 {
     }
 }
 
+fn now_unix_secs() -> i64 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        (web_sys::js_sys::Date::now() / 1000.0) as i64
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0)
+    }
+}
+
+fn format_when_relative(updated_at: i64, now: i64, fallback: &str) -> String {
+    let diff = now.saturating_sub(updated_at);
+    if diff < 60 {
+        return "Just now".into();
+    }
+    if diff < 3600 {
+        return format!("{}m ago", diff / 60);
+    }
+    if diff < 86400 {
+        return format!("{}h ago", diff / 3600);
+    }
+    if diff < 172_800 {
+        return "Yesterday".into();
+    }
+    if diff < 604_800 {
+        return format!("{}d ago", diff / 86400);
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        const MONTHS: [&str; 12] = [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ];
+        let date = web_sys::js_sys::Date::new(&leptos::wasm_bindgen::JsValue::from_f64(
+            (updated_at as f64) * 1000.0,
+        ));
+        let now_date = web_sys::js_sys::Date::new(&leptos::wasm_bindgen::JsValue::from_f64(
+            (now as f64) * 1000.0,
+        ));
+        let month = MONTHS
+            .get(date.get_month() as usize)
+            .copied()
+            .unwrap_or("");
+        let day = date.get_date();
+        let year = date.get_full_year();
+        if !month.is_empty() {
+            return if year == now_date.get_full_year() {
+                format!("{month} {day}")
+            } else {
+                format!("{month} {day}, {year}")
+            };
+        }
+    }
+    if !fallback.is_empty() && !matches!(fallback, "Just now" | "Today" | "Now") {
+        fallback.to_string()
+    } else {
+        format!("{}d ago", diff / 86400)
+    }
+}
+
 /// The highest id the backend has used or kept.
 fn highest_id(state: &BootstrapState) -> u32 {
     let sessions = state.sessions.iter().flat_map(|s| {
@@ -4770,7 +4925,8 @@ pub(super) fn blank(id: u32, bot: Option<u32>, workspace: &str) -> Session {
         typing: None,
         title: String::new(),
         workspace: workspace.into(),
-        when: "Now".into(),
+        when: "Just now".into(),
+        updated_at: Some(now_unix_secs()),
         files: Vec::new(),
         entries: Vec::new(),
         plan: Vec::new(),
@@ -4798,6 +4954,7 @@ fn session(
     Session {
         title: title.into(),
         when: when.into(),
+        updated_at: None,
         entries: kinds
             .into_iter()
             .zip(1..)

@@ -9,7 +9,7 @@ use leptos::{ev, leptos_dom::helpers::set_timeout_with_handle, prelude::*, task:
 
 use crate::{
     backend::{on_mac, window_action, window_is_maximized, WindowAction},
-    components::{Button, Glyph, Tone},
+    components::{Button, Glyph, Size, Tone},
 };
 
 #[component]
@@ -47,6 +47,7 @@ pub fn TitleBar() -> impl IntoView {
                 <div class="titlebar__controls">
                     <Button
                         label="Minimize"
+                        size=Size::Small
                         icon=Glyph::Minimize
                         icon_only=true
                         tone=Tone::Quiet
@@ -61,6 +62,7 @@ pub fn TitleBar() -> impl IntoView {
                         view! {
                             <Button
                                 label=label
+                                size=Size::Small
                                 icon=glyph
                                 icon_only=true
                                 tone=Tone::Quiet
@@ -71,6 +73,7 @@ pub fn TitleBar() -> impl IntoView {
                     <span class="titlebar__close">
                         <Button
                             label="Close"
+                            size=Size::Small
                             icon=Glyph::Close
                             icon_only=true
                             tone=Tone::Quiet

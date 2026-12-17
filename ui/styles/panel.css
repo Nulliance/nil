@@ -112,14 +112,14 @@
   font-size: var(--size-md);
   font-weight: var(--weight-medium);
   letter-spacing: -0.006em;
-  line-height: 18px;
+  line-height: 20px;
 }
 
 .panel__subtitle {
   margin: 2px 0 0;
   color: var(--ink-3);
   font-size: var(--size-control-sm);
-  line-height: 16px;
+  line-height: 18px;
 }
 
 .panel__actions {
@@ -135,7 +135,7 @@
   padding: var(--space-2);
   color: var(--ink-2);
   font-size: var(--size-control);
-  line-height: 20px;
+  line-height: 21px;
 }
 
 .panel__body p {

@@ -2,13 +2,13 @@
 
 use leptos::{ev, html, prelude::*, wasm_bindgen::{closure::Closure, JsCast}};
 
-pub const DEFAULT_RAIL: f64 = 240.0;
+pub const DEFAULT_RAIL: f64 = 260.0;
 pub const MIN_RAIL: f64 = 180.0;
-pub const MAX_RAIL: f64 = 380.0;
+pub const MAX_RAIL: f64 = 400.0;
 
-pub const DEFAULT_SIDE: f64 = 320.0;
+pub const DEFAULT_SIDE: f64 = 380.0;
 pub const MIN_SIDE: f64 = 240.0;
-pub const MAX_SIDE: f64 = 560.0;
+pub const MAX_SIDE: f64 = 640.0;
 
 const RAIL_KEY: &str = "null-agent.rail-width";
 const SIDE_KEY: &str = "null-agent.side-width";

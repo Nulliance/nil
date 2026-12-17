@@ -811,6 +811,10 @@ pub struct BootstrapState {
     /// own above it, and above every id here, so that the two never hand out
     /// an id already in use.
     pub next_id: u32,
+    /// Sessions with an active backend run at bootstrap time so a reloaded UI
+    /// restores their working state and Stop controls immediately.
+    #[serde(default)]
+    pub active_sessions: Vec<u32>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -859,6 +863,9 @@ pub struct SessionDto {
     pub title: String,
     pub workspace: String,
     pub when: String,
+    /// Unix epoch seconds of the most recent activity in this session.
+    #[serde(default)]
+    pub updated_at: Option<i64>,
     pub files: Vec<String>,
     /// Disk saves, UI snapshots and branched chats share unchanged history.
     /// Arc::make_mut isolates later edits; serde still reads/writes plain entries.

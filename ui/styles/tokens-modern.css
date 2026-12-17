@@ -124,7 +124,7 @@
   --font-mono: "Geist Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
   --track-body: -0.008em;
   --track-title: -0.022em;
-  --size-heading: 22px;
+  --size-heading: 26px;
   --eyebrow-width: 0px;
   --eyebrow-gap: 0px;
   --fill-logo: linear-gradient(var(--ink), var(--ink));
